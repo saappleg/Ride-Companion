@@ -1,5 +1,10 @@
 # Changelog
 
+## Version 0.5.50
+
+- Adds a GitHub Releases update feed, low-frequency background checks, APK verification and an Android installer handoff for both phone and tablet.
+- Adds tag-triggered signed APK releases for both existing signing certificates. Android still requires the user to approve each install or update.
+
 ## Unreleased
 
 - Created a standalone Ride Companion Android repository from the existing tablet launcher source.

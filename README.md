@@ -14,6 +14,14 @@ The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The project u
 
 The repository intentionally excludes device-specific debug signing keys. A locally built debug APK may need the same signing key as an existing installation before Android will install it as an update.
 
+## GitHub releases and app updates
+
+Stable releases use tags matching the app version, such as `v0.5.50`. Pushing a matching tag builds and publishes signed APKs on the [GitHub Releases page](https://github.com/saappleg/Ride-Companion/releases). The release carries one APK for each existing signing certificate; the app selects the matching asset so the phone and REVVL tablet can update without uninstalling. GitHub Actions needs `ANDROID_SIGNING_KEYSTORE_BASE64` (5389 key), `ANDROID_SIGNING_ALT_KEYSTORE_BASE64` (0bc8 key), `ANDROID_SIGNING_STORE_PASSWORD`, `ANDROID_SIGNING_KEY_ALIAS`, and `ANDROID_SIGNING_KEY_PASSWORD`. Keep both keystores and their passwords in Actions secrets, never in the repository. Keep the package name and signing keys unchanged so Android can update existing installs.
+
+Ride Companion checks for a newer release at startup and on a low-frequency background schedule. When it finds one, it validates the package, version and signing certificate before offering the update. The phone or tablet downloads the APK and opens Android's package installer; tap **Install** to finish. Android requires that confirmation for sideloaded apps, and the first update may ask you to allow Ride Companion to install apps from this source. A denied notification permission can delay the update notice until notifications are enabled.
+
+To publish a later release, increment both `versionCode` and `versionName` in `app/build.gradle.kts`, update this changelog, commit the changes, create a matching `v<versionName>` tag, and push the tag. If a device was installed with another signing key, add that key as a compatible release asset and Actions secret. Removing a signing key requires a one-time uninstall/reinstall on devices that use it.
+
 ## Material 3 Expressive foundation
 
 The tablet Home, Music, Comfort, Fun and Info tabs now use Compose Material 3 Expressive, with Ride Companion's forest green, warm cream, photo-led welcome page, and Android Auto charcoal dock. Music, comfort requests, profile, settings and games still call the existing app logic; the Fun lobby launches the existing offline games and high-score board. The native ad screensaver remains separate and keeps its local ad rotation, QR cards, dimming and presence behavior.
