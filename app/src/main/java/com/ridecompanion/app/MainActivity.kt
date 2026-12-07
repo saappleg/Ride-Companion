@@ -49,9 +49,12 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.graphics.asImageBitmap
@@ -94,6 +97,10 @@ import com.ridecompanion.app.ui.expressive.PassengerScreenCopy
 import com.ridecompanion.app.ui.expressive.PassengerTab
 import com.ridecompanion.app.ui.expressive.PassengerWeatherDetail
 import com.ridecompanion.app.ui.expressive.PassengerWeatherUi
+import com.ridecompanion.app.ui.expressive.PhoneConsoleCopy
+import com.ridecompanion.app.ui.expressive.PhoneDriverConsole
+import com.ridecompanion.app.ui.expressive.PhoneDriverConsoleActions
+import com.ridecompanion.app.ui.expressive.PhoneDriverConsoleState
 import com.ridecompanion.app.ui.expressive.RideCompanionExpressiveTheme
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -276,7 +283,19 @@ class MainActivity : ComponentActivity() {
     private var weatherAreaValue = ""
     private var weatherSummaryValue = ""
     private var weatherTipValue = ""
-    private var phoneWeatherStatusView: TextView? = null
+    private val phoneConsoleState = mutableStateOf(
+        PhoneDriverConsoleState(
+            pairingCode = "",
+            accessStatus = "",
+            accessLabel = "",
+            bridgeStatus = "",
+            passengerNotificationStatus = "",
+            passengerNotificationLabel = "",
+            resetStatus = "",
+            automaticResetEnabled = false,
+            weatherStatus = "",
+        ),
+    )
     private val weatherExpiryHandler = Handler(Looper.getMainLooper())
     private val weatherExpiryCheck = Runnable { expirePassengerWeatherIfNeeded() }
     private var driverProfileValues = mapOf(
@@ -287,14 +306,6 @@ class MainActivity : ComponentActivity() {
         "driver_ask_about" to "",
         "driver_tip_goal" to "",
     )
-    private var pixelResetStatus: TextView? = null
-    private var pixelAccessStatus: TextView? = null
-    private var pixelAccessButton: Button? = null
-    private var pixelBridgeStatus: TextView? = null
-    private var passengerNotificationStatus: TextView? = null
-    private var passengerNotificationButton: Button? = null
-    private var autoResetSwitch: Switch? = null
-    private var suppressAutoResetChange = false
     private var pixelResetReceiverRegistered = false
     private var pendingBridgeStartAfterPermissions = false
     private var pendingAutoResetEnable = false
@@ -307,11 +318,15 @@ class MainActivity : ComponentActivity() {
         override fun onReceive(context: android.content.Context?, intent: Intent?) {
             when (intent?.action) {
                 BridgeProtocol.ACTION_RESET_STATUS -> {
-                    pixelResetStatus?.text = intent.getStringExtra(BridgeProtocol.EXTRA_RESET_STATUS).orEmpty()
+                    phoneConsoleState.value = phoneConsoleState.value.copy(
+                        resetStatus = intent.getStringExtra(BridgeProtocol.EXTRA_RESET_STATUS).orEmpty(),
+                    )
                 }
                 PixelBridgeService.ACTION_BRIDGE_STATUS -> {
                     val status = intent.getStringExtra(PixelBridgeService.EXTRA_BRIDGE_STATUS).orEmpty()
-                    pixelBridgeStatus?.text = normalizeLegacyDeviceCopy(status)
+                    phoneConsoleState.value = phoneConsoleState.value.copy(
+                        bridgeStatus = normalizeLegacyDeviceCopy(status),
+                    )
                 }
             }
         }
@@ -340,11 +355,9 @@ class MainActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this, phoneTabletPreviewBackCallback)
         window.requestFeature(android.view.Window.FEATURE_NO_TITLE)
         renderedNightMode = PassengerDisplaySettings.isNightMode(this)
-        window.statusBarColor = backgroundColor(PAGE)
-        window.navigationBarColor = backgroundColor(PAGE)
         if (!isTablet) {
-            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
-                View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            WindowCompat.enableEdgeToEdge(window)
+            applyPhoneSystemBarAppearance()
         }
 
         if (isTablet) showPassengerLauncher() else showPixelSetup()
@@ -380,12 +393,24 @@ class MainActivity : ComponentActivity() {
     private fun restorePhoneSystemBars() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.decorView.windowInsetsController?.show(
-                android.view.WindowInsets.Type.statusBars() or android.view.WindowInsets.Type.navigationBars(),
+                android.view.WindowInsets.Type.statusBars() or
+                    android.view.WindowInsets.Type.navigationBars() or
+                    android.view.WindowInsets.Type.captionBar(),
             )
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+                View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         }
-        @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
-            View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        WindowCompat.enableEdgeToEdge(window)
+        applyPhoneSystemBarAppearance()
+    }
+
+    private fun applyPhoneSystemBarAppearance() {
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !renderedNightMode
+            isAppearanceLightNavigationBars = !renderedNightMode
+        }
     }
 
     private fun showPhoneTabletPreview() {
@@ -3041,7 +3066,7 @@ class MainActivity : ComponentActivity() {
         weatherCardView?.visibility = View.GONE
         weatherTipView?.text = ""
         weatherTipView?.visibility = View.GONE
-        phoneWeatherStatusView?.text = phoneWeatherStatusText(prefs)
+        phoneConsoleState.value = phoneConsoleState.value.copy(weatherStatus = phoneWeatherStatusText(prefs))
     }
 
     private fun weatherCardText(): String = if (weatherSummaryValue.isBlank()) {
@@ -3233,10 +3258,11 @@ class MainActivity : ComponentActivity() {
             updateScreensaverStatus()
             updateScreensaverDiagnostics()
         } else {
-            pixelBridgeStatus?.text = normalizeLegacyDeviceCopy(
+            val bridgeStatus = normalizeLegacyDeviceCopy(
                 getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
                     .getString("pixel_bridge_status", "Bridge has not been started yet.").orEmpty(),
             )
+            phoneConsoleState.value = phoneConsoleState.value.copy(bridgeStatus = bridgeStatus)
             updatePassengerNotificationStatus()
             val notificationAccessEnabled = isNotificationAccessEnabled()
             val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
@@ -3253,36 +3279,44 @@ class MainActivity : ComponentActivity() {
                     )
                     .apply()
                 pendingAutoResetEnable = false
+                phoneConsoleState.value = phoneConsoleState.value.copy(
+                    automaticResetEnabled = false,
+                    resetStatus = "Notification access was turned off. Automatic reset is off; use Next passenger to reset manually.",
+                )
             }
             updateNotificationAccessUi(notificationAccessEnabled)
             if (notificationAccessSettingsPending) {
                 notificationAccessSettingsPending = false
                 if (notificationAccessEnabled) {
-                    pixelAccessStatus?.text = "Access enabled. Refreshing MySpoti playback access…"
+                    phoneConsoleState.value = phoneConsoleState.value.copy(
+                        accessStatus = "Access enabled. Refreshing MySpoti playback access…",
+                    )
                     startPixelBridgeFromSetup()
                 } else {
-                    pixelAccessStatus?.text = "Access is still off. In Android's Notification access list, select Ride Companion and turn on its switch, then return here."
+                    phoneConsoleState.value = phoneConsoleState.value.copy(
+                        accessStatus = "Access is still off. In Android's Notification access list, select Ride Companion and turn on its switch, then return here.",
+                    )
                 }
             }
-            suppressAutoResetChange = true
-            try {
-                autoResetSwitch?.isChecked = prefs.getBoolean("auto_reset_enabled", false)
-            } finally {
-                suppressAutoResetChange = false
-            }
-            pixelResetStatus?.text = if (autoResetWasDisabledByRevocation) {
-                "Notification access was turned off. Automatic reset is off; use Next passenger to reset manually."
-            } else {
-                prefs.getString("tablet_reset_status", "Tap Next passenger after the rider exits to reset the tablet.")
-            }
+            phoneConsoleState.value = phoneConsoleState.value.copy(
+                automaticResetEnabled = prefs.getBoolean("auto_reset_enabled", false),
+                resetStatus = if (autoResetWasDisabledByRevocation) {
+                    "Notification access was turned off. Automatic reset is off; use Next passenger to reset manually."
+                } else {
+                    prefs.getString("tablet_reset_status", "Tap Next passenger after the rider exits to reset the tablet.").orEmpty()
+                },
+            )
 
             if (pendingAutoResetEnable) {
                 if (!isNotificationAccessEnabled()) {
                     pendingAutoResetEnable = false
-                    pixelResetStatus?.text = "Notification access was not enabled. Ride-end notice reset remains off."
+                    phoneConsoleState.value = phoneConsoleState.value.copy(
+                        automaticResetEnabled = false,
+                    )
+                    setPhoneResetStatus("Notification access was not enabled. Ride-end notice reset remains off.")
                 } else if (hasBluetoothPermissions(advertise = true)) {
                     pendingAutoResetEnable = false
-                    if (autoResetSwitch?.isChecked != true) autoResetSwitch?.isChecked = true
+                    setAutomaticRideEndReset(true)
                 } else {
                     requestBluetoothPermissions(advertise = true)
                 }
@@ -4932,233 +4966,70 @@ class MainActivity : ComponentActivity() {
     private fun showPixelSetup() {
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
         loadFreshWeather(prefs)
-        val pin = prefs.getString("pairing_pin", null) ?: (100000 + kotlin.random.Random.nextInt(900000)).toString().also {
-            prefs.edit().putString("pairing_pin", it).apply()
-        }
-        val root = column().apply {
-            setPadding(dp(22), dp(24), dp(22), dp(30))
-            setBackgroundColor(backgroundColor(PAGE))
-        }
-        root.addView(text("Ride Companion", 28f, INK, bold = true))
-        root.addView(text("Driver setup · phone bridge", 15f, MUTED).apply {
-            setPadding(0, dp(3), 0, dp(14))
-        })
-
-        val welcomeCard = panel().apply {
-            background = roundedBackground(MUSIC_CARD, 22)
-            elevation = dp(2).toFloat()
-        }
-        welcomeCard.addView(text("Music, ready for the ride", 21f, Color.WHITE, bold = true))
-        welcomeCard.addView(text(
-            "Keep MySpoti playing on this phone and send its audio to Android Auto. The tablet connects over Bluetooth, so it does not need your hotspot.",
-            15f,
-            Color.rgb(220, 231, 221),
-        ).apply { setPadding(0, dp(6), 0, 0) })
-        root.addView(welcomeCard, panelParams(top = 2))
-
-        val tipsCard = panel()
-        tipsCard.addView(sectionHeading("First-time setup", "Connect MySpoti, then bring the passenger tablet online."))
-        tipsCard.addView(text(
-            "1. Open MySpoti on this phone, connect Android Auto, and start playback.\n2. Enable Notification access for MySpoti controls and optional ride-end reset.\n3. Start the phone bridge and allow Nearby devices when Android asks.\n4. Enter the six-digit pairing code on the tablet. Keep this bridge running during rides.",
-            14f,
-            MUTED,
-        ).apply { setPadding(0, dp(10), 0, 0) })
-        root.addView(tipsCard, panelParams(top = 10))
-
-        val previewCard = panel()
-        previewCard.addView(sectionHeading(
-            tr("Preview the passenger tablet"),
-            tr("See what riders see on this phone. Preview taps won't change the tablet."),
-        ))
-        previewCard.addView(Switch(this).apply {
-            text = tr("Show preview")
-            textSize = scaled(15f)
-            setTextColor(color(INK))
-            setOnCheckedChangeListener { _, enabled ->
-                if (enabled) showPhoneTabletPreview()
+        val pin = prefs.getString("pairing_pin", null)
+            ?: (100000 + kotlin.random.Random.nextInt(900000)).toString().also {
+                prefs.edit().putString("pairing_pin", it).apply()
             }
-        }, LinearLayout.LayoutParams(-1, dp(54)).apply { topMargin = dp(9) })
-        root.addView(previewCard, panelParams(top = 12))
+        phoneConsoleState.value = PhoneDriverConsoleState(
+            pairingCode = pin,
+            accessStatus = "",
+            accessLabel = "",
+            bridgeStatus = normalizeLegacyDeviceCopy(
+                prefs.getString("pixel_bridge_status", "Bridge has not been started yet.").orEmpty(),
+            ),
+            passengerNotificationStatus = "",
+            passengerNotificationLabel = "",
+            resetStatus = prefs.getString(
+                "tablet_reset_status",
+                "Tap Next passenger after the rider exits to reset the tablet.",
+            ).orEmpty(),
+            automaticResetEnabled = prefs.getBoolean("auto_reset_enabled", false),
+            weatherStatus = phoneWeatherStatusText(prefs),
+        )
+        updateNotificationAccessUi()
+        updatePassengerNotificationStatus()
 
-        val pairingCard = panel()
-        pairingCard.addView(text("TABLET PAIRING", 13f, GREEN, bold = true).apply {
-            letterSpacing = .09f
-        })
-        val codeLabel = text(pin, 32f, INK, bold = true).apply {
-            tag = "pair-code"
-            letterSpacing = .08f
-            setPadding(0, dp(6), 0, dp(2))
-        }
-        pairingCard.addView(codeLabel)
-        pairingCard.addView(text("Enter this six-digit code on the tablet.", 14f, MUTED))
-        val musicAccessCard = panel()
-        musicAccessCard.addView(sectionHeading("Notification access", "Needed for MySpoti playback controls and optional ride-end reset. Android asks you to enable this access on its own screen."))
-        val accessStatus = text("", 14f, MUTED).apply {
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = roundedBackground(PAGE, 14, LINE)
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        }
-        pixelAccessStatus = accessStatus
-        musicAccessCard.addView(accessStatus, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
-        pixelAccessButton = secondaryButton(if (isNotificationAccessEnabled()) "Manage notification access" else "Enable notification access") {
-            explainNotificationAccess()
-        }
-        musicAccessCard.addView(pixelAccessButton, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(9) })
-        root.addView(musicAccessCard, panelParams(top = 12))
-
-        val bridgeCard = panel()
-        bridgeCard.addView(sectionHeading("Connect the tablet", "Start the bridge, then enter the pairing code on the passenger screen."))
-        pixelBridgeStatus = text("", 14f, MUTED).apply {
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = roundedBackground(PAGE, 14, LINE)
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        }
-        bridgeCard.addView(pixelBridgeStatus, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(11) })
-        bridgeCard.addView(primaryButton("Start / retry phone bridge") {
-            startPixelBridgeFromSetup()
-        }, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(12) })
-        bridgeCard.addView(secondaryButton("Create a new pairing code") {
-            val nextPin = (100000 + kotlin.random.Random.nextInt(900000)).toString()
-            prefs.edit().putString("pairing_pin", nextPin).remove("paired_addresses").apply()
-            stopService(Intent(this, PixelBridgeService::class.java))
-            root.findViewWithTag<TextView>("pair-code")?.text = nextPin
-            pixelBridgeStatus?.text = "The previous tablet pairing was cleared. Start the bridge again, then enter the new code on the tablet."
-        }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(8) })
-        passengerNotificationStatus = text("", 13f, MUTED).apply {
-            setPadding(0, dp(11), 0, dp(4))
-        }
-        bridgeCard.addView(passengerNotificationStatus)
-        passengerNotificationButton = secondaryButton("Set up request notifications") {
-            requestPassengerNotificationPermission()
-        }
-        bridgeCard.addView(passengerNotificationButton, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(4) })
-        bridgeCard.addView(text("Optional: notifications alert you when a passenger sends a comfort request. Bluetooth pairing and MySpoti controls can still run without this permission.", 12f, MUTED).apply {
-            setPadding(0, dp(6), 0, 0)
-        })
-        root.addView(bridgeCard, panelParams(top = 12))
-        root.addView(pairingCard, panelParams(top = 12))
-
-        val resetCard = panel().apply { background = roundedBackground(SOFT_GREEN, 21) }
-        resetCard.addView(sectionHeading("Ready for the next passenger?", "Clear rider choices on the tablet without stopping MySpoti."))
-        val resetStatus = text(
-            prefs.getString("tablet_reset_status", "Tap Next passenger after the rider exits to reset the tablet.").orEmpty(),
-            14f,
-            MUTED,
-        ).apply {
-            setPadding(0, dp(9), 0, dp(3))
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        }
-        pixelResetStatus = resetStatus
-        val automaticReset = Switch(this).apply {
-            text = "Reset on a ride-end notice"
-            textSize = scaled(15f)
-            tag = 15f
-            setTextColor(color(INK))
-            isChecked = prefs.getBoolean("auto_reset_enabled", false)
-            setOnCheckedChangeListener { button, enabled ->
-                if (suppressAutoResetChange) return@setOnCheckedChangeListener
-                if (enabled) {
-                    if (!isNotificationAccessEnabled()) {
-                        pendingAutoResetEnable = true
-                        button.isChecked = false
-                        pixelResetStatus?.text = "Allow notification access, then turn ride-end notice reset on again."
-                        explainNotificationAccess()
-                        return@setOnCheckedChangeListener
-                    }
-                    if (!hasBluetoothPermissions(advertise = true)) {
-                        pendingAutoResetEnable = true
-                        button.isChecked = false
-                        requestBluetoothPermissions(advertise = true)
-                        pixelResetStatus?.text = "Allow the Android permissions to finish enabling ride-end notice reset."
-                        return@setOnCheckedChangeListener
-                    }
-                    prefs.edit()
-                        .putBoolean("auto_reset_enabled", true)
-                        .putBoolean("auto_reset_pending", false)
-                        .remove("auto_reset_pending_at_ms")
-                        .apply()
-                    try {
-                        ContextCompat.startForegroundService(this@MainActivity, Intent(this@MainActivity, PixelBridgeService::class.java))
-                        pixelResetStatus?.text = "Ride-end notice reset is on. Keep the phone bridge running during rides."
-                    } catch (_: Exception) {
-                        prefs.edit()
-                            .putBoolean("auto_reset_enabled", false)
-                            .putBoolean("auto_reset_pending", false)
-                            .remove("auto_reset_pending_at_ms")
-                            .apply()
-                        button.isChecked = false
-                        pixelResetStatus?.text = "Could not start the phone bridge. Start it, then enable ride-end notice reset again."
-                    }
-                } else {
-                    prefs.edit()
-                        .putBoolean("auto_reset_enabled", false)
-                        .putBoolean("auto_reset_pending", false)
-                        .remove("auto_reset_pending_at_ms")
-                        .apply()
-                    pixelResetStatus?.text = "Ride-end notice reset is off. Use Next passenger to reset manually."
+        WindowCompat.enableEdgeToEdge(window)
+        applyPhoneSystemBarAppearance()
+        val console = ComposeView(this).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                RideCompanionExpressiveTheme(isDark = renderedNightMode) {
+                    PhoneDriverConsole(
+                        state = phoneConsoleState.value,
+                        copy = PhoneConsoleCopy(::tr),
+                        actions = PhoneDriverConsoleActions(
+                            onPreviewTablet = ::showPhoneTabletPreview,
+                            onNotificationAccess = ::explainNotificationAccess,
+                            onStartBridge = ::startPixelBridgeFromSetup,
+                            onCreatePairingCode = ::createPhonePairingCode,
+                            onRequestNotifications = ::requestPassengerNotificationPermission,
+                            onAutomaticResetChanged = ::setAutomaticRideEndReset,
+                            onNextPassenger = ::resetTabletFromPixel,
+                            onEditProfile = ::editPixelDriverProfile,
+                            onEditMusicPicks = ::editPixelMusicPicks,
+                            onEditLocalGuide = ::editPixelLocalGuide,
+                            onRefreshWeather = ::refreshLocalWeather,
+                        ),
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
             }
         }
-        autoResetSwitch = automaticReset
-        resetCard.addView(automaticReset, LinearLayout.LayoutParams(-1, dp(54)).apply { topMargin = dp(7) })
-        resetCard.addView(text(
-            "Best effort: if Uber Driver or Lyft Driver posts a ride-end notice, Ride Companion uses it to reset the tablet. Notice text is checked on this phone and is not saved or sent. These apps may not post a matching notice, so use Next passenger when needed.",
-            13f,
-            MUTED,
-        ).apply { setPadding(0, dp(2), 0, dp(6)) })
-        root.addView(resetCard, panelParams(top = 12))
+        setContentView(console)
+    }
 
-        val profileCard = panel()
-        profileCard.addView(sectionHeading("Passenger experience", "Personalize the welcome screen and useful ride information."))
-        profileCard.addView(secondaryButton("Edit passenger-facing profile") { editPixelDriverProfile() },
-            LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(12) })
-        profileCard.addView(secondaryButton("Set quick MySpoti picks") { editPixelMusicPicks() },
-            LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(8) })
-        profileCard.addView(secondaryButton("Edit local recommendations") { editPixelLocalGuide() },
-            LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(8) })
-        root.addView(profileCard, panelParams(top = 12))
-
-        val weatherCard = panel()
-        weatherCard.addView(sectionHeading("Local weather", "Refresh weather for the passenger tablet."))
-        val weatherStatus = text(phoneWeatherStatusText(prefs), 14f, MUTED).apply {
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = roundedBackground(PAGE, 14, LINE)
-        }
-        phoneWeatherStatusView = weatherStatus
-        weatherCard.addView(weatherStatus, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(11) })
-        weatherCard.addView(secondaryButton("Refresh local weather") { refreshLocalWeather(weatherStatus) },
-            LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(8) })
-        weatherCard.addView(text("Weather uses this phone's internet connection; only the weather summary goes to the tablet. A free WeatherAPI.com key stays on the phone.", 13f, MUTED).apply {
-            setPadding(0, dp(9), 0, 0)
-        })
-        root.addView(weatherCard, panelParams(top = 12))
-
-        val setupShell = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(backgroundColor(PAGE))
-        }
-        setupShell.addView(ScrollView(this).apply {
-            isFillViewport = true
-            addView(root)
-        }, LinearLayout.LayoutParams(-1, 0, 1f))
-        val resetAction = column().apply {
-            setPadding(dp(16), dp(8), dp(16), dp(12))
-            background = roundedBackground(SOFT_GREEN, 18, LINE)
-        }
-        resetAction.addView(resetStatus, LinearLayout.LayoutParams(-1, -2).apply {
-            bottomMargin = dp(6)
-        })
-        resetAction.addView(primaryButton("Next passenger · reset tablet") { resetTabletFromPixel() },
-            LinearLayout.LayoutParams(-1, dp(54)))
-        setupShell.addView(resetAction, LinearLayout.LayoutParams(-1, -2).apply {
-            setMargins(dp(12), dp(6), dp(12), dp(10))
-        })
-        setContentView(setupShell)
-        updateNotificationAccessUi()
-        pixelBridgeStatus?.text = normalizeLegacyDeviceCopy(
-            prefs.getString("pixel_bridge_status", "Bridge has not been started yet.").orEmpty(),
+    private fun createPhonePairingCode() {
+        val nextPin = (100000 + kotlin.random.Random.nextInt(900000)).toString()
+        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
+            .putString("pairing_pin", nextPin)
+            .remove("paired_addresses")
+            .apply()
+        stopService(Intent(this, PixelBridgeService::class.java))
+        phoneConsoleState.value = phoneConsoleState.value.copy(
+            pairingCode = nextPin,
+            bridgeStatus = "The previous tablet pairing was cleared. Start the bridge again, then enter the new code on the tablet.",
         )
-        updatePassengerNotificationStatus()
     }
 
     private fun requestBluetoothPermissions(advertise: Boolean) {
@@ -5198,25 +5069,91 @@ class MainActivity : ComponentActivity() {
 
     private fun startPixelBridge() {
         if (!hasBluetoothPermissions(advertise = true)) {
-            pixelBridgeStatus?.text = "Nearby devices access is needed to start the Bluetooth bridge. Tap Start / retry phone bridge after allowing it."
+            phoneConsoleState.value = phoneConsoleState.value.copy(
+                bridgeStatus = "Nearby devices access is needed to start the Bluetooth bridge. Tap Start / retry phone bridge after allowing it.",
+            )
             return
         }
         try {
             ContextCompat.startForegroundService(this, Intent(this, PixelBridgeService::class.java))
-            pixelBridgeStatus?.text = "Starting bridge… Pair the tablet when it appears as connected."
-            pixelAccessStatus?.text = if (isNotificationAccessEnabled()) {
-                "Notification access is enabled for MySpoti playback controls and optional ride-end reset."
-            } else {
-                "Bluetooth bridge can run now. Set up notification access separately for MySpoti playback controls and optional ride-end reset."
-            }
-            pixelResetStatus?.text = if (getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).getBoolean("auto_reset_enabled", false)) {
+            val resetStatus = if (getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+                    .getBoolean("auto_reset_enabled", false)
+            ) {
                 "Ride-end notice reset is on. Keep the phone bridge running during rides."
             } else {
                 "Tap Next passenger after the rider exits, or optionally enable ride-end notice reset."
             }
+            phoneConsoleState.value = phoneConsoleState.value.copy(
+                bridgeStatus = "Starting bridge… Pair the tablet when it appears as connected.",
+                accessStatus = if (isNotificationAccessEnabled()) {
+                    "Notification access is enabled for MySpoti playback controls and optional ride-end reset."
+                } else {
+                    "Bluetooth bridge can run now. Set up notification access separately for MySpoti playback controls and optional ride-end reset."
+                },
+            )
+            setPhoneResetStatus(resetStatus)
         } catch (_: Exception) {
-            pixelBridgeStatus?.text = "Could not start the phone bridge. Check Nearby devices permission and tap Start / retry again."
+            phoneConsoleState.value = phoneConsoleState.value.copy(
+                bridgeStatus = "Could not start the phone bridge. Check Nearby devices permission and tap Start / retry again.",
+            )
         }
+    }
+
+    private fun setAutomaticRideEndReset(enabled: Boolean) {
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        if (!enabled) {
+            pendingAutoResetEnable = false
+            prefs.edit()
+                .putBoolean("auto_reset_enabled", false)
+                .putBoolean("auto_reset_pending", false)
+                .remove("auto_reset_pending_at_ms")
+                .apply()
+            phoneConsoleState.value = phoneConsoleState.value.copy(automaticResetEnabled = false)
+            setPhoneResetStatus("Ride-end notice reset is off. Use Next passenger to reset manually.")
+            return
+        }
+
+        if (!isNotificationAccessEnabled()) {
+            pendingAutoResetEnable = true
+            phoneConsoleState.value = phoneConsoleState.value.copy(automaticResetEnabled = false)
+            setPhoneResetStatus("Allow notification access, then turn ride-end notice reset on again.")
+            explainNotificationAccess()
+            return
+        }
+        if (!hasBluetoothPermissions(advertise = true)) {
+            pendingAutoResetEnable = true
+            phoneConsoleState.value = phoneConsoleState.value.copy(automaticResetEnabled = false)
+            setPhoneResetStatus("Allow the Android permissions to finish enabling ride-end notice reset.")
+            requestBluetoothPermissions(advertise = true)
+            return
+        }
+
+        prefs.edit()
+            .putBoolean("auto_reset_enabled", true)
+            .putBoolean("auto_reset_pending", false)
+            .remove("auto_reset_pending_at_ms")
+            .apply()
+        try {
+            ContextCompat.startForegroundService(this, Intent(this, PixelBridgeService::class.java))
+            phoneConsoleState.value = phoneConsoleState.value.copy(automaticResetEnabled = true)
+            setPhoneResetStatus("Ride-end notice reset is on. Keep the phone bridge running during rides.")
+        } catch (_: Exception) {
+            pendingAutoResetEnable = false
+            prefs.edit()
+                .putBoolean("auto_reset_enabled", false)
+                .putBoolean("auto_reset_pending", false)
+                .remove("auto_reset_pending_at_ms")
+                .apply()
+            phoneConsoleState.value = phoneConsoleState.value.copy(automaticResetEnabled = false)
+            setPhoneResetStatus("Could not start the phone bridge. Start it, then enable ride-end notice reset again.")
+        }
+    }
+
+    private fun setPhoneResetStatus(status: String) {
+        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
+            .putString("tablet_reset_status", status)
+            .apply()
+        phoneConsoleState.value = phoneConsoleState.value.copy(resetStatus = status)
     }
 
     private fun requestPassengerNotificationPermission() {
@@ -5229,7 +5166,9 @@ class MainActivity : ComponentActivity() {
         try {
             startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
         } catch (_: Exception) {
-            passengerNotificationStatus?.text = "Open Android Settings → Apps → Ride Companion → Notifications to allow passenger request alerts."
+            phoneConsoleState.value = phoneConsoleState.value.copy(
+                passengerNotificationStatus = "Open Android Settings → Apps → Ride Companion → Notifications to allow passenger request alerts.",
+            )
         }
     }
 
@@ -5241,12 +5180,18 @@ class MainActivity : ComponentActivity() {
             notificationManager.getNotificationChannel("ride-companion-passenger-requests")?.importance !=
             android.app.NotificationManager.IMPORTANCE_NONE
         val enabled = permissionGranted && notificationManager.areNotificationsEnabled() && requestChannelEnabled
-        passengerNotificationStatus?.text = if (enabled) {
-            "Passenger request alerts are available."
-        } else {
-            "Passenger request alerts are off. The bridge and MySpoti controls can still run."
-        }
-        passengerNotificationButton?.text = if (enabled) "Manage request notifications" else "Allow request notifications (optional)"
+        phoneConsoleState.value = phoneConsoleState.value.copy(
+            passengerNotificationStatus = if (enabled) {
+                "Passenger request alerts are available."
+            } else {
+                "Passenger request alerts are off. The bridge and MySpoti controls can still run."
+            },
+            passengerNotificationLabel = if (enabled) {
+                "Manage request notifications"
+            } else {
+                "Allow request notifications (optional)"
+            },
+        )
     }
 
     private fun explainNotificationAccess() {
@@ -5260,7 +5205,9 @@ class MainActivity : ComponentActivity() {
                 notificationAccessSettingsPending = true
                 if (!openNotificationListenerSettings()) {
                     notificationAccessSettingsPending = false
-                    pixelAccessStatus?.text = "Android couldn't open Notification access. Open Settings → Notifications → Device & app notifications → Ride Companion, then turn on access."
+                    phoneConsoleState.value = phoneConsoleState.value.copy(
+                        accessStatus = "Android couldn't open Notification access. Open Settings → Notifications → Device & app notifications → Ride Companion, then turn on access.",
+                    )
                 }
             }
             .show()
@@ -5286,17 +5233,21 @@ class MainActivity : ComponentActivity() {
                 return true
             } catch (_: Exception) { }
         }
-        pixelAccessStatus?.text = "Android couldn't open Notification access. Open Settings → Notifications → Device & app notifications → Ride Companion, then turn on access."
+        phoneConsoleState.value = phoneConsoleState.value.copy(
+            accessStatus = "Android couldn't open Notification access. Open Settings → Notifications → Device & app notifications → Ride Companion, then turn on access.",
+        )
         return false
     }
 
     private fun updateNotificationAccessUi(enabled: Boolean = isNotificationAccessEnabled()) {
-        pixelAccessStatus?.text = if (enabled) {
-            "Enabled. MySpoti playback controls can connect, and optional ride-end reset is available."
-        } else {
-            "Off. Tap Enable notification access, select Ride Companion in Android Settings, and turn on its switch."
-        }
-        pixelAccessButton?.text = if (enabled) "Manage notification access" else "Enable notification access"
+        phoneConsoleState.value = phoneConsoleState.value.copy(
+            accessStatus = if (enabled) {
+                "Enabled. MySpoti playback controls can connect, and optional ride-end reset is available."
+            } else {
+                "Off. Tap Enable notification access, select Ride Companion in Android Settings, and turn on its switch."
+            },
+            accessLabel = if (enabled) "Manage notification access" else "Enable notification access",
+        )
     }
 
     private fun hasBluetoothPermissions(advertise: Boolean): Boolean {
@@ -5644,20 +5595,17 @@ class MainActivity : ComponentActivity() {
     private fun resetTabletFromPixel() {
         if (!hasBluetoothPermissions(advertise = true)) {
             requestBluetoothPermissions(advertise = true)
-            pixelResetStatus?.text = "Allow Nearby devices, then tap Next passenger again."
+            setPhoneResetStatus("Allow Nearby devices, then tap Next passenger again.")
             return
         }
-        pixelResetStatus?.text = "Sending next-passenger reset to the tablet…"
-        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
-            .putString("tablet_reset_status", "Sending next-passenger reset to the tablet…")
-            .apply()
+        setPhoneResetStatus("Sending next-passenger reset to the tablet…")
         try {
             ContextCompat.startForegroundService(
                 this,
                 Intent(this, PixelBridgeService::class.java).setAction(BridgeProtocol.ACTION_RESET_TABLET),
             )
         } catch (_: Exception) {
-            pixelResetStatus?.text = "Could not reach the phone bridge. Start it and try again."
+            setPhoneResetStatus("Could not reach the phone bridge. Start it and try again.")
         }
     }
 
@@ -5847,19 +5795,23 @@ class MainActivity : ComponentActivity() {
             .show()
     }
 
-    private fun refreshLocalWeather(status: TextView) {
+    private fun refreshLocalWeather() {
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
         val city = prefs.getString("weather_city", "").orEmpty().trim()
         val apiKey = prefs.getString("weather_api_key", "").orEmpty().trim()
         if (city.isBlank()) {
-            status.text = "Set a weather city in the passenger-facing profile first."
+            phoneConsoleState.value = phoneConsoleState.value.copy(
+                weatherStatus = "Set a weather city in the passenger-facing profile first.",
+            )
             return
         }
         if (apiKey.isBlank()) {
-            status.text = "Add a free WeatherAPI.com API key in the passenger-facing profile to enable weather."
+            phoneConsoleState.value = phoneConsoleState.value.copy(
+                weatherStatus = "Add a free WeatherAPI.com API key in the passenger-facing profile to enable weather.",
+            )
             return
         }
-        status.text = "Refreshing weather for $city…"
+        phoneConsoleState.value = phoneConsoleState.value.copy(weatherStatus = "Refreshing weather for $city…")
         weatherExecutor.execute {
             try {
                 val current = WeatherClient.currentForCity(city, apiKey)
@@ -5882,10 +5834,16 @@ class MainActivity : ComponentActivity() {
                     weatherTipView?.text = tr(tip)
                     weatherTipView?.visibility = if (tip.isBlank()) View.GONE else View.VISIBLE
                     scheduleWeatherExpiry(updatedAt)
-                    status.text = "$area · $summary · Updated now"
+                    phoneConsoleState.value = phoneConsoleState.value.copy(
+                        weatherStatus = "$area · $summary · Updated now",
+                    )
                 }
             } catch (error: Exception) {
-                runOnUiThread { status.text = "Weather unavailable: ${error.message ?: "try again later"}" }
+                runOnUiThread {
+                    phoneConsoleState.value = phoneConsoleState.value.copy(
+                        weatherStatus = "Weather unavailable: ${error.message ?: "try again later"}",
+                    )
+                }
             }
         }
     }
@@ -5907,7 +5865,9 @@ class MainActivity : ComponentActivity() {
             if (Build.VERSION.SDK_INT >= 33 &&
                 ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) {
-                passengerNotificationStatus?.text = "Request alerts remain off. The bridge and MySpoti controls are unaffected."
+                phoneConsoleState.value = phoneConsoleState.value.copy(
+                    passengerNotificationStatus = "Request alerts remain off. The bridge and MySpoti controls are unaffected.",
+                )
             }
             return
         }
@@ -5916,16 +5876,19 @@ class MainActivity : ComponentActivity() {
         if (!isTablet && pendingAutoResetEnable) {
             if (hasBluetoothPermissions(advertise = true)) {
                 pendingAutoResetEnable = false
-                if (autoResetSwitch?.isChecked != true) autoResetSwitch?.isChecked = true
+                setAutomaticRideEndReset(true)
             } else {
                 pendingAutoResetEnable = false
-                pixelResetStatus?.text = "The required permission was not granted. Ride-end notice reset remains off."
+                phoneConsoleState.value = phoneConsoleState.value.copy(automaticResetEnabled = false)
+                setPhoneResetStatus("The required permission was not granted. Ride-end notice reset remains off.")
             }
         }
         if (!isTablet && pendingBridgeStartAfterPermissions) {
             pendingBridgeStartAfterPermissions = false
             if (!hasBluetoothPermissions(advertise = true)) {
-                pixelBridgeStatus?.text = "Nearby devices permission was not granted. Allow it, then tap Start / retry phone bridge again."
+                phoneConsoleState.value = phoneConsoleState.value.copy(
+                    bridgeStatus = "Nearby devices permission was not granted. Allow it, then tap Start / retry phone bridge again.",
+                )
             } else startPixelBridge()
         }
     }

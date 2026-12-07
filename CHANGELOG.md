@@ -1,5 +1,12 @@
 # Changelog
 
+## Version 0.5.53
+
+- Replaces the phone's long setup page with Material 3 Expressive Overview, Connect, Ride, and Profile tabs, plus a pinned Next passenger action.
+- Handles edge-to-edge system bars and display cutouts on the phone while keeping the tablet launcher immersive.
+- Keeps bridge, permission, pairing, reset, profile, music-pick, local-guide, and weather actions connected; reset status now persists when returning to the app.
+- Adds Spanish labels for the phone console and uses the shared expressive motion scheme with Ride Companion's existing palette.
+
 ## Version 0.5.52
 
 - Brings the phone setup sequence and passenger reset action into easier reach, and routes pairing feedback to the pairing status.

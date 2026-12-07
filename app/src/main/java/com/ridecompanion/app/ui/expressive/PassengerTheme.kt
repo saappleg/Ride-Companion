@@ -2,6 +2,8 @@ package com.ridecompanion.app.ui.expressive
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -128,8 +130,9 @@ fun RideCompanionExpressiveTheme(
     isDark: Boolean,
     content: @Composable () -> Unit,
 ) {
-    MaterialTheme(
+    MaterialExpressiveTheme(
         colorScheme = if (isDark) DarkColors else LightColors,
+        motionScheme = MotionScheme.expressive(),
         typography = ExpressiveTypography,
         shapes = ExpressiveShapes,
     ) {
