@@ -1,0 +1,10 @@
+# Changelog
+
+## Unreleased
+
+- Created a standalone Ride Companion Android repository from the existing tablet launcher source.
+- Kept passenger music, Bluetooth bridge, comfort requests, offline games, profile/settings, and ad-roll runtime assets in the baseline.
+- Rebuilt the tablet Home, Music, Comfort, Fun and Info tabs and persistent Android Auto-inspired dock in Material 3 Expressive, routing actions through the existing BLE/music, comfort, game, profile, and display logic.
+- Preserved the native ad screensaver and its ad-roll, QR, dimming, and presence behavior.
+- Added an Android 17 QPR2 backdrop-blur surface with a high-contrast older-Android fallback, and connected album artwork updates without blocking the UI thread.
+- Upgraded the new repository to API 37.2 and added the Compose compiler/runtime dependencies without changing the original source project.

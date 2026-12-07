@@ -1,0 +1,3 @@
+<resources>
+    <string name="notification_listener_description">Required on this phone for MySpoti playback controls. When ride-end notice reset is enabled, Ride Companion checks Uber Driver and Lyft Driver notifications on this device; notice text is not saved or sent.</string>
+</resources>

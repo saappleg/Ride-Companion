@@ -1,0 +1,2328 @@
+package com.ridecompanion.app
+
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothStatusCodes
+import android.bluetooth.BluetoothGattServer
+import android.bluetooth.BluetoothGattServerCallback
+import android.bluetooth.BluetoothGattService
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadata
+import android.media.session.MediaSessionManager
+import android.content.pm.PackageManager
+import android.service.media.MediaBrowserService
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.util.Log
+import androidx.core.app.Person
+import androidx.core.app.RemoteInput
+import android.service.notification.NotificationListenerService
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem as Media3Item
+import androidx.media3.common.MediaMetadata as Media3Metadata
+import androidx.media3.common.Player as Media3Player
+import androidx.media3.session.MediaBrowser as Media3Browser
+import androidx.media3.session.MediaController as Media3Controller
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionToken
+import android.util.Base64
+import com.google.common.util.concurrent.ListenableFuture
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.nio.charset.StandardCharsets
+import java.text.Normalizer
+import java.util.ArrayDeque
+import java.util.Locale
+import java.security.SecureRandom
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+
+class PixelBridgeService : Service() {
+    private val handler = Handler(Looper.getMainLooper())
+    @Volatile private var destroyed = false
+    private val artworkExecutor = ThreadPoolExecutor(
+        1,
+        1,
+        0L,
+        TimeUnit.MILLISECONDS,
+        ArrayBlockingQueue<Runnable>(MAX_PENDING_ARTWORK_JOBS),
+        ThreadFactory { task ->
+            Thread(task, "RideCompanion-Artwork").apply {
+                priority = Thread.MIN_PRIORITY
+                isDaemon = true
+            }
+        },
+        ThreadPoolExecutor.AbortPolicy(),
+    )
+    private var server: BluetoothGattServer? = null
+    private var gattServerGeneration = 0
+    private var advertiser: android.bluetooth.le.BluetoothLeAdvertiser? = null
+    private var stateCharacteristic: BluetoothGattCharacteristic? = null
+    private var commandCharacteristic: BluetoothGattCharacteristic? = null
+    private var authCharacteristic: BluetoothGattCharacteristic? = null
+    private var currentController: android.media.session.MediaController? = null
+    private var currentMetadata: MediaMetadata? = null
+    @Volatile private var activeCatalogRequestId: String? = null
+    private var mediaSessionManager: MediaSessionManager? = null
+    private val activeSessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { refreshSession() }
+    private var activeSessionsListenerRegistered = false
+    private var libraryBrowser: Media3Browser? = null
+    private var libraryBrowserFuture: ListenableFuture<Media3Browser>? = null
+    private var browserConnecting = false
+    private var playbackSelectionGeneration = 0
+    private val nativeCatalogItems = linkedMapOf<String, Media3Item>()
+    private data class PendingBrowserAction(
+        val run: () -> Unit,
+        val onUnavailable: (() -> Unit)?,
+        val coalesceKey: String?,
+    )
+    private data class QueuedNotification(
+        val bytes: ByteArray,
+        val kind: String,
+        val requestId: String?,
+        var retries: Int = 0,
+    )
+    private data class InFlightNotification(
+        val device: BluetoothDevice,
+        val notification: QueuedNotification,
+        val timeout: Runnable,
+    )
+    private val pendingBrowserActions = ArrayDeque<PendingBrowserAction>()
+    private data class PendingNativeSearch(val offset: Int, val requestId: String)
+    private data class ActiveNativeSearchPage(
+        val browser: Media3Browser,
+        val query: String,
+        val offset: Int,
+        val requestId: String,
+    )
+    private data class SearchFolder(val id: String, val parentText: String)
+    private var activeNativeSearchPage: ActiveNativeSearchPage? = null
+    private val pendingNativeSearches = mutableMapOf<String, PendingNativeSearch>()
+    private val nativeSearchTimeouts = mutableMapOf<String, Runnable>()
+    private val browserListener = object : Media3Browser.Listener {
+        override fun onDisconnected(controller: Media3Controller) {
+            if (destroyed || controller !== libraryBrowser) return
+            libraryBrowser = null
+            libraryBrowserFuture = null
+            nativeCatalogItems.clear()
+            nativeSearchUnavailableUntilMs = System.currentTimeMillis() + NATIVE_SEARCH_RETRY_AFTER_MS
+            val waiting = pendingNativeSearches.toMutableMap()
+            activeNativeSearchPage?.takeIf { it.browser === controller }?.let { page ->
+                waiting[page.query] = PendingNativeSearch(page.offset, page.requestId)
+                activeNativeSearchPage = null
+            }
+            pendingNativeSearches.clear()
+            nativeSearchTimeouts.values.forEach(handler::removeCallbacks)
+            nativeSearchTimeouts.clear()
+            waiting.entries.distinctBy { it.value.requestId }.forEach { (query, pending) ->
+                if (!isCurrentCatalogRequest(pending.requestId)) return@forEach
+                Log.i(TAG, "MySpoti native search disconnected; retrying with the library scan")
+                ensureBrowser(
+                    action = { fallbackSearch(query, pending.offset, pending.requestId) },
+                    onUnavailable = {
+                        publishError("MySpoti disconnected during search. Try again.", pending.requestId)
+                    },
+                    coalesceKey = "library-request",
+                )
+            }
+            Log.w(TAG, "MySpoti's native library disconnected; next request will reconnect")
+        }
+
+        override fun onSearchResultChanged(
+            browser: Media3Browser,
+            query: String,
+            itemCount: Int,
+            params: MediaLibraryService.LibraryParams?,
+        ) {
+            if (destroyed || browser !== libraryBrowser) return
+            val pending = pendingNativeSearches.remove(query) ?: return
+            nativeSearchTimeouts.remove(query)?.let(handler::removeCallbacks)
+            if (!isCurrentCatalogRequest(pending.requestId)) return
+            Log.i(TAG, "MySpoti native search ready for ${query.take(48)}: $itemCount items")
+            // MySpoti redoes its search for each requested page. Fetch only the prefix
+            // needed for this tablet page plus one item to determine hasMore.
+            requestNativeSearchPage(query, pending.offset, pending.requestId)
+        }
+    }
+    private val pairedAddresses = mutableSetOf<String>()
+    private val subscribers = mutableSetOf<BluetoothDevice>()
+    private val mtuByAddress = mutableMapOf<String, Int>()
+    private val notificationQueues = mutableMapOf<String, ArrayDeque<QueuedNotification>>()
+    private val notificationRetryRunnables = mutableMapOf<String, Runnable>()
+    private val notificationDeliveryBlocked = mutableSetOf<String>()
+    private var inFlightNotification: InFlightNotification? = null
+    private var transferSequence = 0
+    private var pairingCode = ""
+    private var badPairAttempts = 0
+    private var blockedUntilMs = 0L
+    private var lastCatalogState = JSONObject().put("kind", "idle")
+    private var lastPublishedPlaybackJson: String? = null
+    private var playbackArtworkCacheKey: String? = null
+    private var playbackArtworkCache: String? = null
+    private var playbackArtworkPendingKey: String? = null
+    private var playbackArtworkGeneration = 0
+    private var playbackArtworkRetryAtMs = 0L
+    private var nextRequestNotificationId = REQUEST_NOTIFICATION_ID
+    private var pendingTabletResetId: String? = null
+    private var pendingTabletResetAutomatic = false
+    private var nativeSearchUnavailableUntilMs = 0L
+    private var bridgeStartInProgress = false
+    private var bridgeRetryRequired = true
+    private var rideEndReceiverRegistered = false
+    private var bluetoothStateReceiverRegistered = false
+    private val rideEndReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+            if (intent?.action == BridgeProtocol.ACTION_RIDE_END_DETECTED && prefs.getBoolean("auto_reset_enabled", false)) {
+                requestTabletReset(automatic = true)
+            }
+        }
+    }
+    private val playbackArtworkReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            publishPlayback()
+        }
+    }
+    private val bluetoothStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            if (intent?.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+            when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, Int.MIN_VALUE)) {
+                BluetoothAdapter.STATE_TURNING_OFF,
+                BluetoothAdapter.STATE_OFF -> handleBluetoothAdapterOff()
+                BluetoothAdapter.STATE_ON -> {
+                    handler.removeCallbacks(bluetoothRestartRunnable)
+                    handler.postDelayed(bluetoothRestartRunnable, BLUETOOTH_RESTART_DELAY_MS)
+                }
+            }
+        }
+    }
+    private val bluetoothRestartRunnable = Runnable {
+        if (!destroyed && BluetoothAdapter.getDefaultAdapter()?.isEnabled == true) {
+            bridgeRetryRequired = true
+            startBluetoothBridge()
+        }
+    }
+    private val tabletResetTimeout = Runnable {
+        val commandId = pendingTabletResetId
+        if (commandId != null) {
+            pendingTabletResetId = null
+            val wasAutomatic = pendingTabletResetAutomatic
+            pendingTabletResetAutomatic = false
+            val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+            if (wasAutomatic && prefs.getBoolean("auto_reset_enabled", false)) {
+                prefs.edit().putBoolean("auto_reset_pending", true).apply()
+                publishPixelDriverStatus("Ride-end reset was not confirmed. Check the tablet; use Next passenger if it did not reset.")
+            } else {
+                publishPixelDriverStatus("Tablet reset was not confirmed. Check the tablet connection.")
+            }
+            publishPlayback()
+        }
+    }
+    private val passengerInfoKeys = setOf(
+        "driver_display_name", "driver_note", "driver_favorite", "weather_area", "weather_summary", "weather_tip", "weather_updated_at",
+        "driver_hometown", "driver_favorite_food", "driver_hobby", "driver_favorite_team", "driver_ask_about", "driver_tip_goal",
+        "driver_profile_photo_data", "driver_profile_photo_removed",
+        "music_pick_1_label", "music_pick_1_query", "music_pick_2_label", "music_pick_2_query", "music_pick_3_label", "music_pick_3_query",
+        "local_pick_2_title", "local_pick_2_note", "local_pick_3_title", "local_pick_3_note",
+    )
+    private val passengerInfoUpdate = Runnable { publishPassengerInfo() }
+    private val driverPhotoUpdate = Runnable { publishDriverPhoto() }
+    private val driverPhotoKeys = setOf("driver_profile_photo_data", "driver_profile_photo_removed")
+    private val passengerInfoPrefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key in driverPhotoKeys) {
+            handler.removeCallbacks(driverPhotoUpdate)
+            handler.postDelayed(driverPhotoUpdate, 100)
+        } else if (key in passengerInfoKeys) {
+            handler.removeCallbacks(passengerInfoUpdate)
+            handler.postDelayed(passengerInfoUpdate, 100)
+        }
+    }
+
+    private val mediaCallback = object : android.media.session.MediaController.Callback() {
+        override fun onMetadataChanged(metadata: MediaMetadata?) {
+            currentMetadata = metadata
+            publishPlayback()
+        }
+        override fun onPlaybackStateChanged(state: android.media.session.PlaybackState?) = publishPlayback()
+        override fun onSessionDestroyed() {
+            currentController = null
+            currentMetadata = null
+            clearPlaybackArtwork()
+            publishPlayback()
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        ensurePairingCode()
+        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(passengerInfoPrefsListener)
+        createNotificationChannel()
+        startForeground(NOTIFICATION_ID, bridgeNotification())
+        ContextCompat.registerReceiver(
+            this,
+            rideEndReceiver,
+            IntentFilter(BridgeProtocol.ACTION_RIDE_END_DETECTED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        rideEndReceiverRegistered = true
+        ContextCompat.registerReceiver(
+            this,
+            playbackArtworkReceiver,
+            IntentFilter(RideMediaListener.ACTION_MUSIC_ARTWORK_UPDATED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        ContextCompat.registerReceiver(
+            this,
+            bluetoothStateReceiver,
+            IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+            ContextCompat.RECEIVER_EXPORTED,
+        )
+        bluetoothStateReceiverRegistered = true
+        startBluetoothBridge()
+        mediaSessionManager = getSystemService(MediaSessionManager::class.java)
+        registerActiveSessionsListener()
+    }
+
+    private fun registerActiveSessionsListener() {
+        val manager = mediaSessionManager ?: return
+        if (activeSessionsListenerRegistered) {
+            refreshSession()
+            return
+        }
+        try {
+            manager.addOnActiveSessionsChangedListener(
+                activeSessionsListener,
+                ComponentName(this, RideMediaListener::class.java),
+                handler,
+            )
+            activeSessionsListenerRegistered = true
+            refreshSession()
+        } catch (error: SecurityException) {
+            currentController = null
+            currentMetadata = null
+            Log.i(TAG, "Notification access is needed for MySpoti playback controls", error)
+            publishPlayback()
+        }
+    }
+
+    private fun startBluetoothBridge() {
+        if (bridgeStartInProgress || !bridgeRetryRequired) return
+        bridgeStartInProgress = true
+        publishPixelBridgeStatus("Starting Bluetooth bridge…")
+        stopAdvertisingSafely()
+        closeGattServerSafely()
+        server = null
+        advertiser = null
+        if (Build.VERSION.SDK_INT >= 31 && (
+                ContextCompat.checkSelfPermission(this, android.Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED ||
+                    ContextCompat.checkSelfPermission(this, android.Manifest.permission.BLUETOOTH_ADVERTISE) != PackageManager.PERMISSION_GRANTED
+                )
+        ) {
+            failBluetoothBridgeStart("Allow Nearby devices access on the phone, then restart the bridge.")
+            return
+        }
+        val adapter = BluetoothAdapter.getDefaultAdapter()
+        if (adapter?.isEnabled != true) {
+            failBluetoothBridgeStart("Bluetooth is off on the phone. Turn it on, then tap Start phone bridge.")
+            return
+        }
+        advertiser = adapter.bluetoothLeAdvertiser
+        if (advertiser == null) {
+            failBluetoothBridgeStart("Bluetooth advertising is unavailable on this phone. Restart the bridge and try again.")
+            return
+        }
+        try {
+            val manager = getSystemService(BluetoothManager::class.java)
+            server = manager?.openGattServer(this, createGattCallback(gattServerGeneration))
+        } catch (_: SecurityException) {
+            failBluetoothBridgeStart("Allow Nearby devices access on the phone, then restart the bridge.")
+            return
+        }
+        if (server == null) {
+            failBluetoothBridgeStart("Couldn't open the phone Bluetooth server. Restart Ride Companion and try again.")
+            return
+        }
+        if (!addGattService()) {
+            failBluetoothBridgeStart("Couldn't register the phone Bluetooth service. Restart the bridge and try again.")
+            return
+        }
+    }
+
+    private fun failBluetoothBridgeStart(message: String) {
+        bridgeStartInProgress = false
+        bridgeRetryRequired = true
+        publishPixelBridgeStatus(message)
+    }
+
+    private fun handleBluetoothAdapterOff() {
+        handler.removeCallbacks(bluetoothRestartRunnable)
+        bridgeStartInProgress = false
+        bridgeRetryRequired = true
+        stopAdvertisingSafely()
+        closeGattServerSafely()
+        advertiser = null
+        server = null
+        stateCharacteristic = null
+        commandCharacteristic = null
+        authCharacteristic = null
+        subscribers.clear()
+        mtuByAddress.clear()
+        clearNotificationTransport()
+        publishPixelBridgeStatus("Bluetooth is off on the phone. The bridge will restart when Bluetooth is back on.")
+    }
+
+    private fun clearNotificationTransport() {
+        inFlightNotification?.let { handler.removeCallbacks(it.timeout) }
+        inFlightNotification = null
+        notificationRetryRunnables.values.forEach(handler::removeCallbacks)
+        notificationRetryRunnables.clear()
+        notificationDeliveryBlocked.clear()
+        notificationQueues.clear()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopAdvertisingSafely() {
+        if (Build.VERSION.SDK_INT >= 31 &&
+            ContextCompat.checkSelfPermission(this, android.Manifest.permission.BLUETOOTH_ADVERTISE) != PackageManager.PERMISSION_GRANTED
+        ) return
+        try {
+            advertiser?.stopAdvertising(advertiseCallback)
+        } catch (_: SecurityException) { }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun closeGattServerSafely() {
+        // Invalidate queued callbacks before closing or replacing this server.
+        gattServerGeneration++
+        if (Build.VERSION.SDK_INT >= 31 &&
+            ContextCompat.checkSelfPermission(this, android.Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) return
+        try {
+            server?.close()
+        } catch (_: SecurityException) { }
+    }
+
+    private fun ensurePairingCode() {
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        pairingCode = prefs.getString("pairing_pin", null) ?: (100000 + SecureRandom().nextInt(900000)).toString().also {
+            prefs.edit().putString("pairing_pin", it).apply()
+        }
+        prefs.getStringSet("paired_addresses", emptySet())?.let(pairedAddresses::addAll)
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "Ride Companion bridge", NotificationManager.IMPORTANCE_LOW),
+            )
+            getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(REQUEST_CHANNEL_ID, "Passenger requests", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Alerts the driver when a passenger sends a comfort request."
+                    enableVibration(true)
+                },
+            )
+        }
+    }
+
+    private fun bridgeNotification(status: String = "Bluetooth controls for MySpoti are available to your paired tablet."): Notification {
+        val resetIntent = Intent(this, PixelBridgeService::class.java).setAction(BridgeProtocol.ACTION_RESET_TABLET)
+        val resetPendingIntent = PendingIntent.getService(
+            this,
+            RESET_ACTION_REQUEST_CODE,
+            resetIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle("Ride Companion bridge")
+            .setContentText(status)
+            .addAction(android.R.drawable.ic_menu_revert, "Next passenger", resetPendingIntent)
+            .setOngoing(true)
+            .setSilent(true)
+            .build()
+    }
+
+    private fun publishPixelDriverStatus(status: String) {
+        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit().putString("tablet_reset_status", status).apply()
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, bridgeNotification(status))
+        sendBroadcast(Intent(BridgeProtocol.ACTION_RESET_STATUS)
+            .setPackage(packageName)
+            .putExtra(BridgeProtocol.EXTRA_RESET_STATUS, status))
+    }
+
+    private fun publishPixelBridgeStatus(status: String) {
+        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit().putString("pixel_bridge_status", status).apply()
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, bridgeNotification(status))
+        sendBroadcast(Intent(ACTION_BRIDGE_STATUS)
+            .setPackage(packageName)
+            .putExtra(EXTRA_BRIDGE_STATUS, status))
+    }
+
+    private fun requestTabletReset(automatic: Boolean = false) {
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        if (automatic && !prefs.getBoolean("auto_reset_enabled", false)) return
+        if (pendingTabletResetId != null) {
+            if (automatic) prefs.edit().putBoolean("auto_reset_pending", true).apply()
+            publishPixelDriverStatus("A tablet reset is already waiting for confirmation.")
+            return
+        }
+        if (subscribers.isEmpty()) {
+            if (automatic) {
+                prefs.edit().putBoolean("auto_reset_pending", true).apply()
+                publishPixelDriverStatus("Ride end detected while tablet was offline. Confirm the rider exited, then tap Next passenger after reconnecting.")
+            } else {
+                publishPixelDriverStatus("Tablet not connected. Reset it after Bluetooth reconnects.")
+            }
+            return
+        }
+        val commandId = System.currentTimeMillis().toString()
+        pendingTabletResetId = commandId
+        pendingTabletResetAutomatic = automatic
+        // Keep the in-flight reset marker durable for recovery, but never replay it
+        // after a disconnect: the queued event may belong to a later passenger.
+        if (automatic) prefs.edit().putBoolean("auto_reset_pending", true).apply()
+        publishPixelDriverStatus(if (automatic) "Ride end detected. Resetting the tablet…" else "Sending next-passenger reset to the tablet…")
+        publish(JSONObject()
+            .put("kind", "driverCommand")
+            .put("action", "resetForNextPassenger")
+            .put("commandId", commandId))
+        handler.removeCallbacks(tabletResetTimeout)
+        handler.postDelayed(tabletResetTimeout, TABLET_RESET_TIMEOUT_MS)
+    }
+
+    private fun handleTabletResetResult(command: JSONObject) {
+        if (command.optString("commandId") != pendingTabletResetId) return
+        handler.removeCallbacks(tabletResetTimeout)
+        pendingTabletResetId = null
+        val wasAutomatic = pendingTabletResetAutomatic
+        pendingTabletResetAutomatic = false
+        val succeeded = command.optBoolean("succeeded")
+        if (succeeded) {
+            getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
+                .putBoolean("auto_reset_pending", false)
+                .remove("auto_reset_pending_at_ms")
+                .apply()
+            val manager = getSystemService(NotificationManager::class.java)
+            for (id in REQUEST_NOTIFICATION_ID until nextRequestNotificationId) manager.cancel(id)
+            publishPixelDriverStatus(if (wasAutomatic) "Ride ended. Tablet reset and ready for the next passenger." else "Tablet reset. Ready for the next passenger.")
+            publishPlayback()
+        } else {
+            val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+            if (wasAutomatic && prefs.getBoolean("auto_reset_enabled", false)) {
+                prefs.edit().putBoolean("auto_reset_pending", true).apply()
+                publishPixelDriverStatus("Tablet did not confirm the ride-end reset. Confirm the rider exited, then tap Next passenger if needed.")
+            } else {
+                publishPixelDriverStatus("Tablet did not reset. Check its Bluetooth connection and try again.")
+            }
+            publishPlayback()
+        }
+    }
+
+    private fun addGattService(): Boolean {
+        val service = BluetoothGattService(BridgeProtocol.SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+        authCharacteristic = BluetoothGattCharacteristic(
+            BridgeProtocol.AUTH_UUID,
+            BluetoothGattCharacteristic.PROPERTY_WRITE,
+            BluetoothGattCharacteristic.PERMISSION_WRITE,
+        )
+        commandCharacteristic = BluetoothGattCharacteristic(
+            BridgeProtocol.COMMAND_UUID,
+            BluetoothGattCharacteristic.PROPERTY_WRITE,
+            BluetoothGattCharacteristic.PERMISSION_WRITE,
+        )
+        stateCharacteristic = BluetoothGattCharacteristic(
+            BridgeProtocol.STATE_UUID,
+            BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+            BluetoothGattCharacteristic.PERMISSION_READ,
+        ).apply {
+            addDescriptor(BluetoothGattDescriptor(
+                BridgeProtocol.CCCD_UUID,
+                BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE,
+            ))
+        }
+        service.addCharacteristic(authCharacteristic)
+        service.addCharacteristic(commandCharacteristic)
+        service.addCharacteristic(stateCharacteristic)
+        return try { server?.addService(service) == true } catch (_: SecurityException) { false }
+    }
+
+    private fun startAdvertising() {
+        val settings = AdvertiseSettings.Builder()
+            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER)
+            .setConnectable(true)
+            .setTimeout(0)
+            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_LOW)
+            .build()
+        val data = AdvertiseData.Builder().addServiceUuid(android.os.ParcelUuid(BridgeProtocol.SERVICE_UUID)).build()
+        try {
+            val bleAdvertiser = advertiser
+            if (bleAdvertiser == null || BluetoothAdapter.getDefaultAdapter()?.isEnabled != true) {
+                failBluetoothBridgeStart("Bluetooth advertising is unavailable. Turn on Bluetooth and restart the bridge.")
+                return
+            }
+            publishPixelBridgeStatus("Starting Bluetooth advertising…")
+            bleAdvertiser.startAdvertising(settings, data, advertiseCallback)
+        } catch (_: SecurityException) {
+            failBluetoothBridgeStart("Allow Nearby devices access on the phone, then restart the bridge.")
+        }
+    }
+
+    private val advertiseCallback = object : AdvertiseCallback() {
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+            if (!bridgeStartInProgress || server == null || advertiser == null ||
+                BluetoothAdapter.getDefaultAdapter()?.isEnabled != true
+            ) return
+            bridgeStartInProgress = false
+            bridgeRetryRequired = false
+            publishPixelBridgeStatus("Bluetooth is advertising. Open Ride Companion on the tablet and pair with this code.")
+            publishPlayback()
+        }
+        override fun onStartFailure(errorCode: Int) {
+            if (!bridgeStartInProgress || BluetoothAdapter.getDefaultAdapter()?.isEnabled != true) return
+            failBluetoothBridgeStart("Bluetooth advertising failed ($errorCode). Restart the bridge and try again.")
+        }
+    }
+
+    private fun isCurrentGattServer(generation: Int): Boolean =
+        !destroyed && server != null && generation == gattServerGeneration
+
+    private fun dispatchGattCallback(generation: Int, action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            if (isCurrentGattServer(generation)) action()
+        } else handler.post { if (isCurrentGattServer(generation)) action() }
+    }
+
+    private fun createGattCallback(generation: Int) = object : BluetoothGattServerCallback() {
+        override fun onNotificationSent(device: BluetoothDevice, status: Int) {
+            dispatchGattCallback(generation) { handleNotificationSent(device, status) }
+        }
+
+        override fun onServiceAdded(status: Int, service: BluetoothGattService) {
+            dispatchGattCallback(generation) {
+                if (!bridgeStartInProgress || BluetoothAdapter.getDefaultAdapter()?.isEnabled != true) return@dispatchGattCallback
+                if (service.uuid == BridgeProtocol.SERVICE_UUID) {
+                    if (status == BluetoothGatt.GATT_SUCCESS) startAdvertising()
+                    else failBluetoothBridgeStart("Bluetooth couldn't register the bridge service ($status). Restart it and try again.")
+                }
+            }
+        }
+
+        override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+            dispatchGattCallback(generation) {
+                if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    if (isPaired(device)) publishPixelBridgeStatus("Passenger tablet connected.")
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    subscribers.remove(device)
+                    mtuByAddress.remove(device.address)
+                    clearNotificationDevice(device.address)
+                    if (isPaired(device)) publishPixelBridgeStatus("Tablet disconnected. Bluetooth is ready to reconnect.")
+                    drainNextNotification()
+                }
+            }
+        }
+
+        override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
+            dispatchGattCallback(generation) {
+                mtuByAddress[device.address] = mtu.coerceIn(MIN_BLE_MTU, MAX_BLE_MTU)
+            }
+        }
+
+        override fun onCharacteristicReadRequest(device: BluetoothDevice, requestId: Int, offset: Int, characteristic: BluetoothGattCharacteristic) {
+            dispatchGattCallback(generation) {
+                if (characteristic.uuid != BridgeProtocol.STATE_UUID || !isPaired(device)) {
+                    sendGattResponse(device, requestId, BluetoothGatt.GATT_READ_NOT_PERMITTED, offset, null)
+                    return@dispatchGattCallback
+                }
+                val stateBytes = currentStateBytes()
+                val bytes = if (stateBytes.size <= MAX_NOTIFICATION_BYTES) stateBytes else JSONObject()
+                    .put("kind", "player")
+                    .put("statusOnly", true)
+                    .put("connected", pairedAddresses.isNotEmpty())
+                    .put("available", currentController != null)
+                    .toString()
+                    .toByteArray(StandardCharsets.UTF_8)
+                if (offset !in 0..bytes.size) sendGattResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null)
+                else sendGattResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, bytes.copyOfRange(offset, bytes.size))
+                if (offset == 0 && stateBytes.size > MAX_NOTIFICATION_BYTES) {
+                    // Covers use fragmented notifications; a short read response must
+                    // not replace the complete track with an empty title and image.
+                    handler.post {
+                        if (isCurrentGattServer(generation) && subscribers.contains(device)) sendState(device)
+                    }
+                }
+            }
+        }
+
+        override fun onCharacteristicWriteRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            characteristic: BluetoothGattCharacteristic,
+            preparedWrite: Boolean,
+            responseNeeded: Boolean,
+            offset: Int,
+            value: ByteArray,
+        ) {
+            val valueCopy = value.copyOf()
+            dispatchGattCallback(generation) {
+                val message = valueCopy.toString(StandardCharsets.UTF_8)
+                val result = when (characteristic.uuid) {
+                    BridgeProtocol.AUTH_UUID -> authenticate(device, message, generation)
+                    BridgeProtocol.COMMAND_UUID -> if (isPaired(device)) {
+                        // Confirm ATT first; execute the media command after this callback.
+                        handler.post { if (isCurrentGattServer(generation)) handleCommand(message) }
+                        BluetoothGatt.GATT_SUCCESS
+                    } else BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION
+                    else -> BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
+                }
+                if (responseNeeded) sendGattResponse(device, requestId, result, offset, null)
+            }
+        }
+
+        override fun onDescriptorWriteRequest(
+            device: BluetoothDevice,
+            requestId: Int,
+            descriptor: BluetoothGattDescriptor,
+            preparedWrite: Boolean,
+            responseNeeded: Boolean,
+            offset: Int,
+            value: ByteArray,
+        ) {
+            val valueCopy = value.copyOf()
+            dispatchGattCallback(generation) {
+                if (descriptor.uuid == BridgeProtocol.CCCD_UUID && isPaired(device)) {
+                    val enableNotifications = valueCopy.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                    val wasSubscribed = subscribers.contains(device)
+                    if (enableNotifications) {
+                        subscribers.add(device)
+                        notificationDeliveryBlocked.remove(device.address)
+                        notificationRetryRunnables.remove(device.address)?.let(handler::removeCallbacks)
+                        notificationQueues[device.address]?.peekFirst()?.retries = 0
+                    } else subscribers.remove(device)
+                    if (responseNeeded) sendGattResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, valueCopy)
+                    if (enableNotifications) {
+                        sendState(device)
+                        if (!wasSubscribed) {
+                            handler.postDelayed({
+                                if (isCurrentGattServer(generation) && subscribers.contains(device)) sendPassengerInfo(device)
+                            }, PASSENGER_INFO_DELAY_MS)
+                        }
+                        handleQueuedAutoResetOnReconnect()
+                    }
+                    else clearNotificationDevice(device.address)
+                } else if (responseNeeded) sendGattResponse(device, requestId, BluetoothGatt.GATT_WRITE_NOT_PERMITTED, offset, null)
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun sendGattResponse(
+        device: BluetoothDevice,
+        requestId: Int,
+        status: Int,
+        offset: Int,
+        value: ByteArray?,
+    ) {
+        if (Build.VERSION.SDK_INT >= 31 &&
+            ContextCompat.checkSelfPermission(this, android.Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) {
+            publishPixelBridgeStatus("Nearby devices permission was revoked. Allow it again to reconnect the tablet.")
+            return
+        }
+        try {
+            server?.sendResponse(device, requestId, status, offset, value)
+        } catch (_: SecurityException) {
+            publishPixelBridgeStatus("Nearby devices permission was revoked. Allow it again to reconnect the tablet.")
+        }
+    }
+
+    private fun authenticate(device: BluetoothDevice, pin: String, serverGeneration: Int): Int {
+        if (pairedAddresses.contains(device.address)) return BluetoothGatt.GATT_SUCCESS
+        if (System.currentTimeMillis() < blockedUntilMs) return BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION
+        if (pin != pairingCode) {
+            badPairAttempts++
+            if (badPairAttempts >= 5) { blockedUntilMs = System.currentTimeMillis() + 30_000; badPairAttempts = 0 }
+            return BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION
+        }
+        badPairAttempts = 0
+        pairedAddresses.add(device.address)
+        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit().putStringSet("paired_addresses", pairedAddresses.toSet()).apply()
+        publishPixelBridgeStatus("Passenger tablet paired and connected.")
+        publishPlayback()
+        handler.postDelayed({ if (isCurrentGattServer(serverGeneration)) publishPassengerInfo() }, 180)
+        return BluetoothGatt.GATT_SUCCESS
+    }
+
+    private fun isPaired(device: BluetoothDevice) = pairedAddresses.contains(device.address)
+
+    /** A reset queued while BLE was offline may refer to a later passenger. */
+    private fun handleQueuedAutoResetOnReconnect() {
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        if (!prefs.getBoolean("auto_reset_enabled", false) || !prefs.getBoolean("auto_reset_pending", false)) return
+        val queuedAt = prefs.getLong("auto_reset_pending_at_ms", 0L)
+        val ageMs = if (queuedAt > 0L) (System.currentTimeMillis() - queuedAt).coerceAtLeast(0L) else Long.MAX_VALUE
+        prefs.edit()
+            .putBoolean("auto_reset_pending", false)
+            .remove("auto_reset_pending_at_ms")
+            .apply()
+        val status = if (ageMs >= AUTO_RESET_PENDING_MAX_AGE_MS) {
+            "Queued ride-end reset expired while the tablet was offline. Confirm passengers have exited, then tap Next passenger."
+        } else {
+            "Ride-end reset was queued while the tablet was offline. Confirm passengers have exited, then tap Next passenger."
+        }
+        publishPixelDriverStatus(status)
+    }
+
+    private fun handleCommand(raw: String) {
+        var action = "unknown"
+        try {
+            val command = JSONObject(raw)
+            action = command.optString("action")
+            if (action in PLAYBACK_ACTIONS) playbackSelectionGeneration++
+            when (action) {
+                "play" -> activeSession()?.transportControls?.play()
+                "pause" -> activeSession()?.transportControls?.pause()
+                "toggle" -> {
+                    val session = activeSession()
+                    if (session?.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING) session.transportControls.pause()
+                    else session?.transportControls?.play()
+                }
+                "next" -> activeSession()?.transportControls?.skipToNext()
+                "previous" -> activeSession()?.transportControls?.skipToPrevious()
+                "browse" -> {
+                    val requestId = command.optString("requestId")
+                    beginCatalogRequest(requestId)
+                    browse(command.optString("id", "__root__"), command.optInt("offset", 0), requestId)
+                }
+                "search" -> {
+                    val requestId = command.optString("requestId")
+                    beginCatalogRequest(requestId)
+                    search(command.optString("query", ""), command.optInt("offset", 0), requestId)
+                }
+                "playItem" -> {
+                    cancelCatalogRequest()
+                    playItem(command.optString("id", ""))
+                }
+                "riderRequest" -> {
+                    val requestId = command.optString("requestId").take(48)
+                    val (delivered, message) = notifyPassengerRequest(
+                        requestId,
+                        command.optString("id", "Passenger request"),
+                    )
+                    publish(JSONObject()
+                        .put("kind", "requestResult")
+                        .put("requestId", requestId)
+                        .put("delivered", delivered)
+                        .put("message", message))
+                    handler.postDelayed(::publishPlayback, REQUEST_RESULT_HOLD_MS)
+                }
+                "driverCommandResult" -> handleTabletResetResult(command)
+            }
+            if (action != "riderRequest" && action != "driverCommandResult") handler.postDelayed(::publishPlayback, 250)
+        } catch (error: Exception) {
+            Log.e(TAG, "Couldn't handle MySpoti bridge command: $action", error)
+            publishError("MySpoti couldn't process that music request. Try Browse MySpoti again.")
+        }
+    }
+
+    private fun refreshSession(publishState: Boolean = true) {
+        val manager = mediaSessionManager ?: return
+        try {
+            val listener = ComponentName(this, RideMediaListener::class.java)
+            val sessions = manager.getActiveSessions(listener)
+                .filter { it.packageName in BridgeProtocol.MYSPOTI_PACKAGES }
+            val found = sessions.firstOrNull {
+                it.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING
+            } ?: sessions.firstOrNull()
+            if (found?.sessionToken != currentController?.sessionToken) {
+                currentController?.unregisterCallback(mediaCallback)
+                currentController = found
+                currentMetadata = found?.metadata
+                currentController?.registerCallback(mediaCallback, handler)
+                clearPlaybackArtwork()
+            }
+            if (publishState) publishPlayback()
+        } catch (_: SecurityException) { publishError("Enable music access in Notification access on the phone.") }
+    }
+
+    private fun activeSession(): android.media.session.MediaController? {
+        // Active-session changes are delivered by MediaSessionManager. Avoid querying
+        // the system service again for every playback callback and transport command.
+        return currentController
+    }
+
+    private fun publishPlayback() {
+        val controller = currentController
+        val metadata = currentMetadata
+        val state = controller?.playbackState
+        val playbackError = state?.state == android.media.session.PlaybackState.STATE_ERROR
+        val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
+        val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
+        val artwork = encodePlaybackArtwork(metadata)
+            ?: RideMediaListener.currentMusicArtwork(title, artist, controller?.sessionToken)
+        val json = JSONObject()
+            .put("kind", "player")
+            .put("connected", pairedAddresses.isNotEmpty())
+            .put("available", controller != null)
+            .put("title", title.take(160))
+            .put("artist", artist.take(120))
+            .put("isPlaying", state?.state == android.media.session.PlaybackState.STATE_PLAYING)
+            .put("playbackError", playbackError)
+        if (playbackError) json.put("playbackIssue", "This song couldn't play. Try another selection.")
+        if (!artwork.isNullOrBlank()) json.put("artwork", artwork)
+        val encoded = json.toString()
+        if (encoded == lastPublishedPlaybackJson && lastCatalogState.optString("kind") == "player") return
+        lastPublishedPlaybackJson = encoded
+        publish(json)
+    }
+
+    private fun encodePlaybackArtwork(metadata: MediaMetadata?): String? {
+        if (metadata == null) {
+            clearPlaybackArtwork()
+            return null
+        }
+        val key = playbackArtworkKey(metadata) ?: return null
+        if (key == playbackArtworkCacheKey && (playbackArtworkCache != null ||
+                android.os.SystemClock.elapsedRealtime() < playbackArtworkRetryAtMs)
+        ) return playbackArtworkCache
+        if (key == playbackArtworkPendingKey) return null
+        // A new track or new image invalidates both completed and queued covers.
+        clearPlaybackArtwork()
+
+        val source = listOf(
+            MediaMetadata.METADATA_KEY_ALBUM_ART,
+            MediaMetadata.METADATA_KEY_ART,
+            MediaMetadata.METADATA_KEY_DISPLAY_ICON,
+        ).firstNotNullOfOrNull { artKey ->
+            runCatching { metadata.getBitmap(artKey) }.getOrNull()
+        }
+        val artworkUri = listOf(
+            MediaMetadata.METADATA_KEY_ALBUM_ART_URI,
+            MediaMetadata.METADATA_KEY_ART_URI,
+            MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI,
+        ).firstNotNullOfOrNull { artKey -> metadata.getString(artKey)?.takeIf(String::isNotBlank) }
+        if (source == null && artworkUri.isNullOrBlank()) {
+            playbackArtworkCacheKey = key
+            playbackArtworkCache = null
+            playbackArtworkRetryAtMs = android.os.SystemClock.elapsedRealtime() + PLAYBACK_ARTWORK_RETRY_MS
+            return null
+        }
+
+        playbackArtworkPendingKey = key
+        val generation = playbackArtworkGeneration
+        try {
+            artworkExecutor.execute {
+                val bitmap = source ?: artworkUri?.let(::decodePlaybackArtworkUri)
+                val encoded = runCatching { bitmap?.let(::encodePlaybackBitmap) }.getOrNull()
+                if (bitmap !== source) bitmap?.recycle()
+                handler.post {
+                    if (destroyed || generation != playbackArtworkGeneration ||
+                        playbackArtworkKey(currentMetadata) != key
+                    ) return@post
+                    playbackArtworkPendingKey = null
+                    playbackArtworkCacheKey = key
+                    playbackArtworkCache = encoded
+                    playbackArtworkRetryAtMs = android.os.SystemClock.elapsedRealtime() + PLAYBACK_ARTWORK_RETRY_MS
+                    publishPlayback()
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            playbackArtworkPendingKey = null
+            playbackArtworkCacheKey = key
+            playbackArtworkCache = null
+            playbackArtworkRetryAtMs = android.os.SystemClock.elapsedRealtime() + PLAYBACK_ARTWORK_RETRY_MS
+        }
+        return null
+    }
+
+    private fun playbackArtworkKey(metadata: MediaMetadata?): String? = metadata?.let {
+        listOf(
+            it.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty(),
+            it.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty(),
+            it.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty(),
+            it.getString(MediaMetadata.METADATA_KEY_MEDIA_ID).orEmpty(),
+            listOf(MediaMetadata.METADATA_KEY_ALBUM_ART, MediaMetadata.METADATA_KEY_ART, MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+                .firstNotNullOfOrNull { artKey -> runCatching { it.getBitmap(artKey)?.generationId }.getOrNull() }
+                ?.toString().orEmpty(),
+            listOf(MediaMetadata.METADATA_KEY_ALBUM_ART_URI, MediaMetadata.METADATA_KEY_ART_URI, MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)
+                .firstNotNullOfOrNull { artKey -> it.getString(artKey)?.takeIf(String::isNotBlank) }.orEmpty(),
+        ).joinToString("\u001f")
+    }
+
+    private fun clearPlaybackArtwork() {
+        playbackArtworkCacheKey = null
+        playbackArtworkCache = null
+        playbackArtworkPendingKey = null
+        playbackArtworkRetryAtMs = 0L
+        playbackArtworkGeneration++
+    }
+
+    private fun decodePlaybackArtworkUri(uriText: String): Bitmap? {
+        val uri = runCatching { Uri.parse(uriText) }.getOrNull() ?: return null
+        if (uri.scheme !in setOf("content", "file", "android.resource")) return null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return null
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth > 8192 || bounds.outHeight > 8192) return null
+            var sampleSize = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sampleSize * 2) >= NowPlayingArtworkEncoder.TARGET_EDGE) {
+                sampleSize *= 2
+            }
+            contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                    inScaled = false
+                })
+            }
+        } catch (_: Exception) {
+            null
+        } catch (_: OutOfMemoryError) {
+            null
+        }
+    }
+
+    private fun encodePlaybackBitmap(source: Bitmap): String? = NowPlayingArtworkEncoder.encode(source)
+
+    private fun notifyPassengerRequest(requestId: String, request: String): Pair<Boolean, String> {
+        if (request.isBlank()) return false to "The request was empty."
+        if (requestId.isBlank()) return false to "The request could not be identified."
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return false to "Enable notifications on the phone to receive passenger requests."
+        }
+        val manager = getSystemService(NotificationManager::class.java)
+        if (!manager.areNotificationsEnabled() || (Build.VERSION.SDK_INT >= 26 &&
+                manager.getNotificationChannel(REQUEST_CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE)) {
+            return false to "Passenger request notifications are turned off on the phone."
+        }
+        val notificationId = nextRequestNotificationId++
+        val notification = passengerRequestNotification(notificationId, requestId, request)
+        try {
+            manager.notify(notificationId, notification)
+            return true to "Driver notification posted."
+        } catch (_: SecurityException) {
+            return false to "Enable notifications on the phone to receive passenger requests."
+        }
+    }
+
+    private fun passengerRequestNotification(
+        notificationId: Int,
+        requestId: String,
+        request: String,
+        driverReply: String? = null,
+    ): Notification {
+        val driver = Person.Builder().setName("Ride Companion").setKey("ride-companion-driver").build()
+        val passenger = Person.Builder().setName("Passenger").setKey("passenger-$requestId").build()
+        val style = NotificationCompat.MessagingStyle(driver)
+            .setConversationTitle("Passenger request")
+            .addMessage(NotificationCompat.MessagingStyle.Message(request.take(160), System.currentTimeMillis(), passenger))
+        driverReply?.takeIf(String::isNotBlank)?.let { reply ->
+            style.addMessage(NotificationCompat.MessagingStyle.Message(reply.take(MAX_DRIVER_REPLY_LENGTH), System.currentTimeMillis(), driver))
+        }
+
+        val replyIntent = Intent(this, PixelBridgeService::class.java)
+            .setAction(ACTION_PASSENGER_REPLY)
+            .putExtra(EXTRA_PASSENGER_REQUEST_ID, requestId)
+            .putExtra(EXTRA_PASSENGER_REQUEST_TEXT, request.take(160))
+            .putExtra(EXTRA_PASSENGER_NOTIFICATION_ID, notificationId)
+        val replyPendingIntent = PendingIntent.getService(
+            this,
+            notificationId * 2,
+            replyIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+        )
+        val replyInput = RemoteInput.Builder(EXTRA_REMOTE_REPLY)
+            .setLabel("Reply to passenger")
+            .build()
+        val replyAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_send,
+            "Reply",
+            replyPendingIntent,
+        )
+            .addRemoteInput(replyInput)
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+            .setShowsUserInterface(false)
+            .setAllowGeneratedReplies(true)
+            .build()
+
+        val markReadIntent = Intent(this, PixelBridgeService::class.java)
+            .setAction(ACTION_MARK_PASSENGER_REQUEST_READ)
+            .putExtra(EXTRA_PASSENGER_NOTIFICATION_ID, notificationId)
+        val markReadPendingIntent = PendingIntent.getService(
+            this,
+            notificationId * 2 + 1,
+            markReadIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val markReadAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_view,
+            "Mark as read",
+            markReadPendingIntent,
+        )
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
+            .setShowsUserInterface(false)
+            .build()
+
+        return NotificationCompat.Builder(this, REQUEST_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_info_details)
+            .setContentTitle("Passenger request")
+            .setContentText(request.take(160))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setStyle(style)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setVibrate(longArrayOf(0, 250, 120, 250))
+            .addAction(replyAction)
+            .addInvisibleAction(markReadAction)
+            .build()
+    }
+
+    private fun handlePassengerReply(intent: Intent) {
+        val requestId = intent.getStringExtra(EXTRA_PASSENGER_REQUEST_ID).orEmpty().take(48)
+        val reply = RemoteInput.getResultsFromIntent(intent)
+            ?.getCharSequence(EXTRA_REMOTE_REPLY)
+            ?.toString()
+            ?.trim()
+            ?.take(MAX_DRIVER_REPLY_LENGTH)
+            .orEmpty()
+        if (requestId.isBlank() || reply.isBlank()) return
+
+        publish(JSONObject()
+            .put("kind", "driverReply")
+            .put("requestId", requestId)
+            .put("message", reply))
+
+        val notificationId = intent.getIntExtra(EXTRA_PASSENGER_NOTIFICATION_ID, -1)
+        val originalRequest = intent.getStringExtra(EXTRA_PASSENGER_REQUEST_TEXT).orEmpty()
+        if (notificationId >= REQUEST_NOTIFICATION_ID && originalRequest.isNotBlank()) {
+            runCatching {
+                getSystemService(NotificationManager::class.java).notify(
+                    notificationId,
+                    passengerRequestNotification(notificationId, requestId, originalRequest, reply),
+                )
+            }.onFailure { Log.w(TAG, "Couldn't update passenger request notification", it) }
+        }
+    }
+
+    private fun markPassengerRequestRead(intent: Intent) {
+        val notificationId = intent.getIntExtra(EXTRA_PASSENGER_NOTIFICATION_ID, -1)
+        if (notificationId >= REQUEST_NOTIFICATION_ID) {
+            getSystemService(NotificationManager::class.java).cancel(notificationId)
+        }
+    }
+
+    private fun publishCatalog(catalog: JSONObject, requestId: String) {
+        if (!isCurrentCatalogRequest(requestId)) return
+        publish(catalog.put("requestId", requestId.take(48)))
+    }
+
+    private fun publishError(message: String, requestId: String? = null) {
+        if (!requestId.isNullOrBlank() && !isCurrentCatalogRequest(requestId)) return
+        publish(JSONObject().put("kind", "error").put("message", message).apply {
+            requestId?.takeIf { it.isNotBlank() }?.let { put("requestId", it.take(48)) }
+        })
+    }
+
+    private fun beginCatalogRequest(requestId: String) {
+        activeCatalogRequestId = requestId.takeIf(String::isNotBlank)
+        if (activeNativeSearchPage?.requestId != requestId) activeNativeSearchPage = null
+        discardStaleCatalogNotifications(requestId)
+        val staleQueries = pendingNativeSearches.filterValues { it.requestId != requestId }.keys.toList()
+        staleQueries.forEach { query ->
+            pendingNativeSearches.remove(query)
+            nativeSearchTimeouts.remove(query)?.let(handler::removeCallbacks)
+        }
+    }
+
+    private fun cancelCatalogRequest() {
+        activeCatalogRequestId = null
+        activeNativeSearchPage = null
+        discardStaleCatalogNotifications(null)
+        pendingNativeSearches.clear()
+        nativeSearchTimeouts.values.forEach(handler::removeCallbacks)
+        nativeSearchTimeouts.clear()
+    }
+
+    private fun isCurrentCatalogRequest(requestId: String): Boolean =
+        !destroyed && requestId.isNotBlank() && requestId == activeCatalogRequestId
+
+    private fun publish(json: JSONObject) {
+        if (destroyed) return
+        var state = json
+        var bytes = state.toString().toByteArray(StandardCharsets.UTF_8)
+        if (state.optString("kind") == "catalog") {
+            val items = state.optJSONArray("items")
+            while (bytes.size > MAX_STATE_BYTES && items != null && items.length() > 1) {
+                items.remove(items.length() - 1)
+                state.put("pageSize", items.length()).put("hasMore", true)
+                bytes = state.toString().toByteArray(StandardCharsets.UTF_8)
+            }
+            if (bytes.size > MAX_STATE_BYTES) {
+                state = JSONObject().put("kind", "error").put("message", "MySpoti returned too many results to display. Try a shorter search.")
+                bytes = state.toString().toByteArray(StandardCharsets.UTF_8)
+            }
+        }
+        lastCatalogState = state
+        if (bytes.size <= MAX_NOTIFICATION_BYTES) stateCharacteristic?.value = bytes
+        subscribers.toList().forEach(::sendState)
+    }
+
+    private fun currentStateBytes() = lastCatalogState.toString().toByteArray(StandardCharsets.UTF_8)
+
+    private fun currentPassengerInfoBytes(): ByteArray {
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val weatherUpdatedAt = prefs.getLong("weather_updated_at", 0L)
+        val weatherFresh = WeatherClient.isCurrentConditionsFresh(weatherUpdatedAt)
+        val json = JSONObject()
+            .put("kind", "passengerInfo")
+            .put("driverName", prefs.getString("driver_display_name", "Your driver").orEmpty().take(MAX_PROFILE_NAME_CHARS))
+            .put("driverNote", prefs.getString("driver_note", "Happy to help with bags or a local recommendation.").orEmpty().take(MAX_PROFILE_TEXT_CHARS))
+            .put("driverFavorite", prefs.getString("driver_favorite", "Add a favorite spot").orEmpty().take(MAX_PROFILE_TEXT_CHARS))
+            .put("driver_hometown", prefs.getString("driver_hometown", "").orEmpty().take(MAX_PROFILE_TEXT_CHARS))
+            .put("driver_favorite_food", prefs.getString("driver_favorite_food", "").orEmpty().take(MAX_PROFILE_TEXT_CHARS))
+            .put("driver_hobby", prefs.getString("driver_hobby", "").orEmpty().take(MAX_PROFILE_TEXT_CHARS))
+            .put("driver_favorite_team", prefs.getString("driver_favorite_team", "").orEmpty().take(MAX_PROFILE_TEXT_CHARS))
+            .put("driver_ask_about", prefs.getString("driver_ask_about", "").orEmpty().take(MAX_PROFILE_TEXT_CHARS))
+            .put("driver_tip_goal", prefs.getString("driver_tip_goal", "").orEmpty().take(MAX_PROFILE_TEXT_CHARS))
+            .put("weatherArea", if (weatherFresh) prefs.getString("weather_area", "").orEmpty().take(48) else "")
+            .put("weatherSummary", if (weatherFresh) prefs.getString("weather_summary", "").orEmpty().take(60) else "")
+            .put("weatherTip", if (weatherFresh) prefs.getString("weather_tip", "").orEmpty().take(90) else "")
+            .put("weatherUpdatedAt", if (weatherFresh) weatherUpdatedAt else 0L)
+        return boundedNotificationBytes(
+            json,
+            listOf(
+                "weatherTip", "weatherSummary", "weatherArea", "weatherUpdatedAt", "driverNote", "driverFavorite", "driverName",
+                "driver_tip_goal", "driver_ask_about", "driver_favorite_team", "driver_favorite_food", "driver_hobby", "driver_hometown",
+            ),
+            maxBytes = MAX_STATE_BYTES,
+        )
+    }
+
+    private fun currentDriverPhotoBytes(): ByteArray {
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val photoData = prefs
+            .getString("driver_profile_photo_data", "").orEmpty()
+            .takeIf { it.length <= MAX_PROFILE_PHOTO_BASE64_CHARS }
+            .orEmpty()
+        return JSONObject()
+            .put("kind", "driverPhoto")
+            .put("photoData", photoData)
+            .put("removed", prefs.getBoolean("driver_profile_photo_removed", false))
+            .toString()
+            .toByteArray(StandardCharsets.UTF_8)
+    }
+
+    private fun currentMusicPicksBytes(): ByteArray {
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val picks = JSONArray()
+        for (index in 1..3) {
+            val defaultLabel = when (index) { 1 -> "Road trip"; 2 -> "Relaxed"; else -> "Throwbacks" }
+            val defaultQuery = when (index) { 1 -> "road trip playlist"; 2 -> "relaxing music"; else -> "throwback hits" }
+            val label = prefs.getString("music_pick_${index}_label", defaultLabel).orEmpty().trim().take(18)
+            val query = prefs.getString("music_pick_${index}_query", defaultQuery).orEmpty().trim().take(36)
+            if (label.isNotBlank() && query.isNotBlank()) picks.put(JSONObject().put("label", label).put("query", query))
+        }
+        return boundedNotificationBytes(JSONObject().put("kind", "musicPicks").put("picks", picks), emptyList())
+    }
+
+    private fun currentLocalGuideBytes(): ByteArray {
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val items = JSONArray()
+        val firstName = prefs.getString("driver_favorite", "Add a favorite spot").orEmpty().trim()
+        if (firstName.isNotBlank() && firstName != "Add a favorite spot") {
+            items.put(JSONObject().put("title", firstName.take(28)).put("detail", ""))
+        }
+        for (index in 2..3) {
+            val title = prefs.getString("local_pick_${index}_title", "").orEmpty().trim()
+            val detail = prefs.getString("local_pick_${index}_note", "").orEmpty().trim()
+            if (title.isNotBlank()) items.put(JSONObject().put("title", title.take(28)).put("detail", detail.take(60)))
+        }
+        return boundedNotificationBytes(JSONObject().put("kind", "localGuide").put("items", items), emptyList())
+    }
+
+    private fun boundedNotificationBytes(
+        json: JSONObject,
+        trimKeys: List<String>,
+        maxBytes: Int = MAX_NOTIFICATION_BYTES,
+    ): ByteArray {
+        val byteLimit = maxBytes.coerceIn(1, MAX_STATE_BYTES)
+        var bytes = json.toString().toByteArray(StandardCharsets.UTF_8)
+        for (key in trimKeys) {
+            var value = json.optString(key)
+            while (bytes.size > byteLimit && value.isNotEmpty()) {
+                val dropCount = minOf(8, value.codePointCount(0, value.length))
+                value = value.substring(0, value.offsetByCodePoints(value.length, -dropCount))
+                json.put(key, value)
+                bytes = json.toString().toByteArray(StandardCharsets.UTF_8)
+            }
+        }
+        val nestedArray = json.optJSONArray("items") ?: json.optJSONArray("picks")
+        val nestedTextKeys = listOf("detail", "query", "label", "title")
+        var changed = true
+        while (bytes.size > byteLimit && nestedArray != null && changed) {
+            changed = false
+            for (index in nestedArray.length() - 1 downTo 0) {
+                val item = nestedArray.optJSONObject(index) ?: continue
+                val key = nestedTextKeys.firstOrNull { item.optString(it).length > 4 } ?: continue
+                val value = item.optString(key)
+                item.put(key, value.dropLast(minOf(4, value.length)))
+                nestedArray.put(index, item)
+                bytes = json.toString().toByteArray(StandardCharsets.UTF_8)
+                changed = true
+                break
+            }
+        }
+        while (bytes.size > byteLimit && nestedArray != null && nestedArray.length() > 0) {
+            nestedArray.remove(nestedArray.length() - 1)
+            bytes = json.toString().toByteArray(StandardCharsets.UTF_8)
+        }
+        return if (bytes.size <= byteLimit) bytes else
+            JSONObject().put("kind", json.optString("kind")).toString().toByteArray(StandardCharsets.UTF_8)
+    }
+
+    private fun publishPassengerInfo() {
+        val devices = subscribers.toList()
+        devices.forEach(::sendPassengerInfo)
+    }
+
+    private fun publishDriverPhoto() {
+        val bytes = currentDriverPhotoBytes()
+        subscribers.toList().forEach { device ->
+            if (subscribers.contains(device)) sendStatePayload(device, bytes)
+        }
+    }
+
+    private fun sendPassengerInfo(device: BluetoothDevice) {
+        if (!subscribers.contains(device)) return
+        sendStatePayload(device, currentPassengerInfoBytes())
+        handler.postDelayed({ if (subscribers.contains(device)) sendStatePayload(device, currentMusicPicksBytes()) }, 260)
+        handler.postDelayed({ if (subscribers.contains(device)) sendStatePayload(device, currentLocalGuideBytes()) }, 520)
+        handler.postDelayed({ if (subscribers.contains(device)) sendStatePayload(device, currentDriverPhotoBytes()) }, 780)
+    }
+
+    private fun sendState(device: BluetoothDevice) {
+        if (!isPaired(device)) return
+        sendStatePayload(device, currentStateBytes())
+    }
+
+    private fun sendStatePayload(device: BluetoothDevice, bytes: ByteArray) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            val payloadCopy = bytes.copyOf()
+            handler.post { sendStatePayload(device, payloadCopy) }
+            return
+        }
+        if (!isPaired(device)) return
+        if (stateCharacteristic == null) return
+        val queue = notificationQueues.getOrPut(device.address) { ArrayDeque() }
+        val payload = runCatching { JSONObject(String(bytes, StandardCharsets.UTF_8)) }.getOrNull()
+        val kind = payload?.optString("kind").orEmpty()
+        val requestId = payload?.optString("requestId")?.takeIf(String::isNotBlank)
+        if (kind == "driverCommand") queue.removeAll { it.kind == "catalog" }
+        val packetLimit = minOf(MAX_NOTIFICATION_BYTES, (mtuByAddress[device.address] ?: MIN_BLE_MTU) - 3)
+            .coerceAtLeast(20)
+        val packets = ArrayDeque<QueuedNotification>()
+        if (bytes.size <= packetLimit) {
+            packets.addLast(QueuedNotification(bytes.copyOf(), kind, requestId))
+        } else {
+            transferSequence = (transferSequence + 1) and 0xffff
+            if (transferSequence == 0) transferSequence = 1
+            val transferId = transferSequence
+            val transferIdText = transferId.toString(36)
+            val jsonPackets = buildJsonFragmentPackets(bytes, kind, requestId, packetLimit, transferIdText)
+            val fragments = jsonPackets ?: buildBinaryFragmentPackets(bytes, kind, requestId, packetLimit, transferId)
+            if (fragments == null) {
+                publishPixelBridgeStatus("A Bluetooth update could not fit the negotiated connection. Reconnect the tablet and try again.")
+                return
+            }
+            packets.addAll(fragments)
+        }
+        if (queue.size + packets.size > MAX_QUEUED_NOTIFICATION_PACKETS) {
+            queue.removeAll { it.kind == "catalog" && it.requestId != activeCatalogRequestId }
+        }
+        if (queue.size + packets.size > MAX_QUEUED_NOTIFICATION_PACKETS) {
+            if (kind == "driverCommand" || kind == "requestResult") queue.clear()
+            else {
+                Log.w(TAG, "Dropping Bluetooth state payload over queue limit: kind=$kind, packets=${packets.size}, queued=${queue.size}")
+                return
+            }
+        }
+        if (packets.size > MAX_QUEUED_NOTIFICATION_PACKETS) {
+            Log.w(TAG, "Dropping Bluetooth transfer over queue limit: kind=$kind, packets=${packets.size}")
+            return
+        }
+        queue.addAll(packets)
+        drainNotificationQueue(device)
+    }
+
+    private fun discardStaleCatalogNotifications(activeRequestId: String?) {
+        notificationQueues.values.forEach { queue ->
+            queue.removeAll { it.kind == "catalog" && it.requestId != activeRequestId }
+        }
+    }
+
+    private fun buildJsonFragmentPackets(
+        bytes: ByteArray,
+        kind: String,
+        requestId: String?,
+        packetLimit: Int,
+        transferId: String,
+    ): ArrayDeque<QueuedNotification>? {
+        val maximumPart = MAX_PROTOCOL_FRAGMENT_PARTS - 1
+        val headerBytes = JSONObject()
+            .put("kind", "fragment")
+            .put("transferId", transferId)
+            .put("part", maximumPart)
+            .put("parts", MAX_PROTOCOL_FRAGMENT_PARTS)
+            .put("data", "")
+            .toString()
+            .toByteArray(StandardCharsets.UTF_8)
+            .size
+        var chunkSize = (((packetLimit - headerBytes) / 4) * 3).coerceAtMost(MAX_FRAGMENT_BYTES)
+        while (chunkSize > 0) {
+            val total = (bytes.size + chunkSize - 1) / chunkSize
+            if (total > MAX_PROTOCOL_FRAGMENT_PARTS) return null
+            val packets = ArrayDeque<QueuedNotification>()
+            var fits = true
+            for (part in 0 until total) {
+                val start = part * chunkSize
+                val end = minOf(start + chunkSize, bytes.size)
+                val data = Base64.encodeToString(bytes.copyOfRange(start, end), Base64.NO_WRAP)
+                val packet = JSONObject()
+                    .put("kind", "fragment")
+                    .put("transferId", transferId)
+                    .put("part", part)
+                    .put("parts", total)
+                    .put("data", data)
+                    .toString()
+                    .toByteArray(StandardCharsets.UTF_8)
+                if (packet.size > packetLimit) {
+                    fits = false
+                    break
+                }
+                packets.addLast(QueuedNotification(packet, kind, requestId))
+            }
+            if (fits) return packets
+            chunkSize -= 3
+        }
+        return null
+    }
+
+    private fun buildBinaryFragmentPackets(
+        bytes: ByteArray,
+        kind: String,
+        requestId: String?,
+        packetLimit: Int,
+        transferId: Int,
+    ): ArrayDeque<QueuedNotification>? {
+        val chunkSize = packetLimit - BINARY_FRAGMENT_HEADER_BYTES
+        if (chunkSize <= 0) return null
+        val total = (bytes.size + chunkSize - 1) / chunkSize
+        if (total !in 1..MAX_BINARY_FRAGMENT_PARTS) return null
+        val packets = ArrayDeque<QueuedNotification>()
+        for (part in 0 until total) {
+            val start = part * chunkSize
+            val end = minOf(start + chunkSize, bytes.size)
+            val chunk = bytes.copyOfRange(start, end)
+            val packet = ByteArray(BINARY_FRAGMENT_HEADER_BYTES + chunk.size)
+            packet[0] = BINARY_FRAGMENT_MAGIC_1
+            packet[1] = BINARY_FRAGMENT_MAGIC_2
+            packet[2] = BINARY_FRAGMENT_VERSION
+            packet[3] = (transferId ushr 8).toByte()
+            packet[4] = transferId.toByte()
+            packet[5] = (part ushr 8).toByte()
+            packet[6] = part.toByte()
+            packet[7] = (total ushr 8).toByte()
+            packet[8] = total.toByte()
+            chunk.copyInto(packet, BINARY_FRAGMENT_HEADER_BYTES)
+            packets.addLast(QueuedNotification(packet, kind, requestId))
+        }
+        return packets
+    }
+
+    private fun drainNotificationQueue(device: BluetoothDevice) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { drainNotificationQueue(device) }
+            return
+        }
+        val address = device.address
+        if (inFlightNotification != null || notificationDeliveryBlocked.contains(address) ||
+            notificationRetryRunnables.containsKey(address) || !subscribers.contains(device)
+        ) return
+        val queue = notificationQueues[address]
+        val notification = queue?.peekFirst()
+        if (notification == null) {
+            notificationQueues.remove(address)
+            return
+        }
+        val timeout = Runnable {
+            val active = inFlightNotification
+            if (active == null || active.device.address != address || active.notification !== notification) return@Runnable
+            inFlightNotification = null
+            handleNotificationFailure(device, notification, "delivery confirmation timed out")
+        }
+        inFlightNotification = InFlightNotification(device, notification, timeout)
+        handler.postDelayed(timeout, NOTIFICATION_ACK_TIMEOUT_MS)
+        try {
+            val currentServer = server
+            val characteristic = stateCharacteristic
+            if (currentServer == null || characteristic == null) {
+                handleNotificationFailure(device, notification, "the GATT server is unavailable")
+                return
+            }
+            if (Build.VERSION.SDK_INT >= 33) {
+                val result = currentServer.notifyCharacteristicChanged(device, characteristic, false, notification.bytes)
+                if (result != BluetoothStatusCodes.SUCCESS) {
+                    handleNotificationFailure(device, notification, "Bluetooth rejected notification ($result)")
+                }
+            }
+            else {
+                characteristic.value = notification.bytes
+                @Suppress("DEPRECATION")
+                if (!currentServer.notifyCharacteristicChanged(device, characteristic, false)) {
+                    handleNotificationFailure(device, notification, "Bluetooth rejected the notification")
+                }
+            }
+        } catch (_: SecurityException) {
+            handleNotificationFailure(device, notification, "Nearby devices permission was revoked")
+        } catch (_: IllegalStateException) {
+            handleNotificationFailure(device, notification, "the Bluetooth server is not ready")
+        }
+    }
+
+    private fun handleNotificationSent(device: BluetoothDevice, status: Int) {
+        val active = inFlightNotification ?: return
+        if (active.device.address != device.address) return
+        handler.removeCallbacks(active.timeout)
+        inFlightNotification = null
+        if (status == BluetoothGatt.GATT_SUCCESS) {
+            val queue = notificationQueues[device.address]
+            if (queue?.peekFirst() === active.notification) queue.removeFirst()
+            active.notification.retries = 0
+            if (queue.isNullOrEmpty()) notificationQueues.remove(device.address)
+            handler.postDelayed(::drainNextNotification, NOTIFICATION_SPACING_MS)
+        } else {
+            handleNotificationFailure(device, active.notification, "Bluetooth reported notification error $status")
+        }
+    }
+
+    private fun handleNotificationFailure(device: BluetoothDevice, notification: QueuedNotification, reason: String) {
+        val active = inFlightNotification
+        if (active != null && active.device.address == device.address && active.notification === notification) {
+            handler.removeCallbacks(active.timeout)
+            inFlightNotification = null
+        }
+        val queue = notificationQueues[device.address]
+        if (queue?.peekFirst() !== notification || !subscribers.contains(device)) {
+            drainNextNotification()
+            return
+        }
+        if (notification.retries >= MAX_NOTIFICATION_RETRIES) {
+            notificationDeliveryBlocked.add(device.address)
+            publishPixelBridgeStatus("Bluetooth could not deliver an update after repeated attempts ($reason). Reconnect the tablet to resume music updates.")
+            drainNextNotification()
+            return
+        }
+        notification.retries++
+        val delay = NOTIFICATION_RETRY_DELAYS_MS[(notification.retries - 1).coerceAtMost(NOTIFICATION_RETRY_DELAYS_MS.lastIndex)]
+        val retryHolder = arrayOfNulls<Runnable>(1)
+        val retry = Runnable {
+            if (notificationRetryRunnables[device.address] !== retryHolder[0]) return@Runnable
+            notificationRetryRunnables.remove(device.address)
+            drainNotificationQueue(device)
+        }
+        retryHolder[0] = retry
+        notificationRetryRunnables[device.address] = retry
+        handler.postDelayed(retry, delay)
+        drainNextNotification()
+    }
+
+    private fun drainNextNotification() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post(::drainNextNotification)
+            return
+        }
+        if (inFlightNotification != null) return
+        subscribers.toList().forEach { device ->
+            if (notificationQueues[device.address]?.isNotEmpty() == true) {
+                drainNotificationQueue(device)
+                if (inFlightNotification != null) return
+            }
+        }
+    }
+
+    private fun clearNotificationDevice(address: String) {
+        val active = inFlightNotification
+        if (active?.device?.address == address) {
+            handler.removeCallbacks(active.timeout)
+            inFlightNotification = null
+        }
+        notificationRetryRunnables.remove(address)?.let(handler::removeCallbacks)
+        notificationDeliveryBlocked.remove(address)
+        notificationQueues.remove(address)
+    }
+
+    private fun ensureBrowser(
+        onUnavailable: (() -> Unit)? = null,
+        coalesceKey: String? = null,
+        action: () -> Unit,
+    ) {
+        libraryBrowser?.let { if (it.isConnected) { action(); return } }
+        if (coalesceKey != null) {
+            val iterator = pendingBrowserActions.iterator()
+            while (iterator.hasNext()) {
+                if (iterator.next().coalesceKey == coalesceKey) iterator.remove()
+            }
+        }
+        if (pendingBrowserActions.size >= MAX_PENDING_BROWSER_ACTIONS) {
+            val superseded = pendingBrowserActions.firstOrNull { it.coalesceKey != null }
+            if (superseded != null) pendingBrowserActions.remove(superseded)
+            else {
+                onUnavailable?.invoke() ?: publishError("MySpoti's library is busy. Try that request again.")
+                return
+            }
+        }
+        pendingBrowserActions.addLast(PendingBrowserAction(action, onUnavailable, coalesceKey))
+        if (browserConnecting) return
+        try {
+            val preferredPackages = listOfNotNull(currentController?.packageName)
+                .filter { it in BridgeProtocol.MYSPOTI_PACKAGES } +
+                BridgeProtocol.MYSPOTI_PACKAGES.filter { it != currentController?.packageName }
+            val libraryInterfaces = listOf(MediaLibraryService.SERVICE_INTERFACE, MediaBrowserService.SERVICE_INTERFACE)
+            val info = preferredPackages.asSequence()
+                .flatMap { packageName ->
+                    libraryInterfaces.asSequence().flatMap { serviceInterface ->
+                        packageManager.queryIntentServices(
+                            Intent(serviceInterface).setPackage(packageName),
+                            PackageManager.MATCH_ALL,
+                        ).asSequence()
+                    }
+                }
+                .firstOrNull { it.serviceInfo.exported && it.serviceInfo.packageName in BridgeProtocol.MYSPOTI_PACKAGES }
+                ?.serviceInfo
+            if (info == null) {
+                failPendingBrowserActions("MySpoti's music library isn't available. Open MySpoti on the phone and try again.")
+                return
+            }
+            val token = SessionToken(this, ComponentName(info.packageName, info.name))
+            val future = Media3Browser.Builder(this, token).setListener(browserListener).buildAsync()
+            libraryBrowserFuture = future
+            browserConnecting = true
+            listen(future, { connectedBrowser ->
+                if (libraryBrowserFuture !== future) {
+                    connectedBrowser.release()
+                    return@listen
+                }
+                libraryBrowser = connectedBrowser
+                browserConnecting = false
+                nativeSearchUnavailableUntilMs = 0L
+                Log.i(TAG, "MySpoti native library connected: component=${info.name}, search=${connectedBrowser.availableSessionCommands.contains(SessionCommand.COMMAND_CODE_LIBRARY_SEARCH)}, searchResults=${connectedBrowser.availableSessionCommands.contains(SessionCommand.COMMAND_CODE_LIBRARY_GET_SEARCH_RESULT)}, select=${connectedBrowser.isCommandAvailable(Media3Player.COMMAND_SET_MEDIA_ITEM)}, prepare=${connectedBrowser.isCommandAvailable(Media3Player.COMMAND_PREPARE)}, play=${connectedBrowser.isCommandAvailable(Media3Player.COMMAND_PLAY_PAUSE)}")
+                val waiting = pendingBrowserActions.toList()
+                pendingBrowserActions.clear()
+                waiting.forEach { it.run() }
+            }, { error ->
+                Log.e(TAG, "Opening MySpoti's Media3 library failed", error)
+                browserConnecting = false
+                libraryBrowserFuture = null
+                failPendingBrowserActions("MySpoti wouldn't open its music library. Reopen MySpoti on the phone and try again.")
+            })
+        } catch (error: Exception) {
+            Log.e(TAG, "Couldn't create MySpoti's Media3 browser", error)
+            browserConnecting = false
+            libraryBrowserFuture = null
+            failPendingBrowserActions("Couldn't connect to MySpoti's music library.")
+        }
+    }
+
+    private fun failPendingBrowserActions(message: String) {
+        val waiting = pendingBrowserActions.toList()
+        pendingBrowserActions.clear()
+        waiting.forEach { pending ->
+            val fallback = pending.onUnavailable
+            if (fallback != null) fallback() else publishError(message)
+        }
+    }
+
+    private fun <T> listen(future: ListenableFuture<T>, onSuccess: (T) -> Unit, onError: (Throwable) -> Unit) {
+        future.addListener({
+            if (destroyed) return@addListener
+            try { onSuccess(future.get()) }
+            catch (error: Exception) { onError(error.cause ?: error) }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun browse(parentId: String, offset: Int, requestId: String) {
+        if (!isCurrentCatalogRequest(requestId)) return
+        if (parentId.startsWith("search:")) {
+            search(parentId.removePrefix("search:"), offset, requestId)
+            return
+        }
+        ensureBrowser(action = {
+            if (parentId == "__root__") {
+                val mediaBrowser = libraryBrowser ?: return@ensureBrowser publishError("MySpoti's library is not connected.", requestId)
+                listen(mediaBrowser.getLibraryRoot(null), { root ->
+                    val rootId = root.value?.mediaId
+                    if (root.resultCode != LibraryResult.RESULT_SUCCESS || rootId.isNullOrBlank()) {
+                        publishError("MySpoti didn't provide a browseable music library.", requestId)
+                    } else loadChildren(rootId, offset, requestId)
+                }, { error ->
+                    Log.e(TAG, "MySpoti library root request failed", error)
+                    publishError("Couldn't open MySpoti's music library.", requestId)
+                })
+            } else loadChildren(parentId, offset, requestId)
+        }, onUnavailable = { publishError("MySpoti's music library isn't available. Open MySpoti on the phone and try again.", requestId) }, coalesceKey = "library-request")
+    }
+
+    private fun loadChildren(parentId: String, offset: Int, requestId: String) {
+        if (!isCurrentCatalogRequest(requestId)) return
+        val mediaBrowser = libraryBrowser ?: run { publishError("MySpoti's library is not connected.", requestId); return }
+        val safeOffset = offset.coerceIn(0, MAX_BROWSE_OFFSET)
+        val count = safeOffset + PAGE_SIZE + 1
+        listen(mediaBrowser.getChildren(parentId, 0, count, null), { result ->
+            if (result.resultCode != LibraryResult.RESULT_SUCCESS) {
+                publishError("MySpoti couldn't load that music list.", requestId)
+            } else {
+                publishItems(parentId, result.value.orEmpty(), safeOffset, requestId)
+            }
+        }, { error ->
+            Log.e(TAG, "MySpoti music list request failed for $parentId", error)
+            publishError("MySpoti couldn't load that music list.", requestId)
+        })
+    }
+
+    private fun search(query: String, offset: Int, requestId: String) {
+        if (!isCurrentCatalogRequest(requestId)) return
+        if (query.isBlank()) { publishError("Enter an artist, song, album, or playlist.", requestId); return }
+        val normalizedQuery = query.trim().take(80)
+        val safeOffset = offset.coerceIn(0, MAX_NATIVE_SEARCH_ITEMS - PAGE_SIZE - 1)
+        // Prefer MySpoti's native Android Auto search. If it is unavailable, use a
+        // bounded scan of the browsable library and report a clear error if that fails.
+        if (System.currentTimeMillis() < nativeSearchUnavailableUntilMs) {
+            ensureBrowser(
+                action = { fallbackSearch(normalizedQuery, safeOffset, requestId) },
+                onUnavailable = {
+                    publishError("MySpoti's music library isn't available. Open MySpoti on the phone and try again.", requestId)
+                },
+                coalesceKey = "library-request",
+            )
+            return
+        }
+        ensureBrowser(action = {
+            val mediaBrowser = libraryBrowser ?: run { fallbackSearch(normalizedQuery, safeOffset, requestId); return@ensureBrowser }
+            if (!isCurrentCatalogRequest(requestId)) return@ensureBrowser
+            if (!mediaBrowser.availableSessionCommands.contains(SessionCommand.COMMAND_CODE_LIBRARY_SEARCH) ||
+                !mediaBrowser.availableSessionCommands.contains(SessionCommand.COMMAND_CODE_LIBRARY_GET_SEARCH_RESULT)) {
+                Log.w(TAG, "MySpoti doesn't expose native search/result commands to Ride Companion")
+                nativeSearchUnavailableUntilMs = System.currentTimeMillis() + NATIVE_SEARCH_RETRY_AFTER_MS
+                fallbackSearch(normalizedQuery, safeOffset, requestId)
+                return@ensureBrowser
+            }
+            nativeSearchTimeouts.remove(normalizedQuery)?.let(handler::removeCallbacks)
+            pendingNativeSearches[normalizedQuery] = PendingNativeSearch(safeOffset, requestId)
+            val timeout = Runnable {
+                val pending = pendingNativeSearches[normalizedQuery]
+                if (pending != null) {
+                    Log.w(TAG, "MySpoti did not announce native search results for ${normalizedQuery.take(48)}; requesting the result page directly")
+                    requestNativeSearchPage(normalizedQuery, pending.offset, pending.requestId)
+                }
+            }
+            nativeSearchTimeouts[normalizedQuery] = timeout
+            handler.postDelayed(timeout, NATIVE_SEARCH_TIMEOUT_MS)
+            listen(mediaBrowser.search(normalizedQuery, null), { result ->
+                if (!isCurrentCatalogRequest(requestId)) return@listen
+                if (result.resultCode != LibraryResult.RESULT_SUCCESS) {
+                    Log.w(TAG, "MySpoti native search request failed for ${normalizedQuery.take(48)}: ${result.resultCode}")
+                    fallbackNativeSearch(normalizedQuery)
+                }
+            }, { error ->
+                if (!isCurrentCatalogRequest(requestId)) return@listen
+                Log.w(TAG, "MySpoti native search request errored for ${normalizedQuery.take(48)}", error)
+                fallbackNativeSearch(normalizedQuery)
+            })
+        }, onUnavailable = { publishError("MySpoti's music library isn't available. Open MySpoti and try again.", requestId) }, coalesceKey = "library-request")
+    }
+
+    private fun fallbackNativeSearch(query: String) {
+        nativeSearchUnavailableUntilMs = System.currentTimeMillis() + NATIVE_SEARCH_RETRY_AFTER_MS
+        val pending = pendingNativeSearches.remove(query) ?: return
+        nativeSearchTimeouts.remove(query)?.let(handler::removeCallbacks)
+        if (!isCurrentCatalogRequest(pending.requestId)) return
+        fallbackSearch(query, pending.offset, pending.requestId)
+    }
+
+    private fun requestNativeSearchPage(query: String, offset: Int, requestId: String) {
+        if (!isCurrentCatalogRequest(requestId)) return
+        val browser = libraryBrowser
+        if (browser == null || !browser.isConnected) {
+            publishError("MySpoti's music library disconnected during search. Try again.", requestId)
+            return
+        }
+        pendingNativeSearches.remove(query)
+        nativeSearchTimeouts.remove(query)?.let(handler::removeCallbacks)
+        val safeOffset = offset.coerceIn(0, MAX_NATIVE_SEARCH_ITEMS - PAGE_SIZE - 1)
+        val requestedCount = safeOffset + PAGE_SIZE + 1
+        val page = ActiveNativeSearchPage(browser, query, safeOffset, requestId)
+        activeNativeSearchPage = page
+        listen(browser.getSearchResult(query, 0, requestedCount, null), { result ->
+            if (!isCurrentCatalogRequest(requestId) || browser !== libraryBrowser || activeNativeSearchPage !== page) return@listen
+            activeNativeSearchPage = null
+            if (result.resultCode != LibraryResult.RESULT_SUCCESS) {
+                Log.w(TAG, "MySpoti direct search page failed: query=${query.take(48)}, result=${result.resultCode}; scanning the library")
+                nativeSearchUnavailableUntilMs = System.currentTimeMillis() + NATIVE_SEARCH_RETRY_AFTER_MS
+                fallbackSearch(query, safeOffset, requestId)
+                return@listen
+            }
+            val items = result.value.orEmpty()
+            if (items.isEmpty()) {
+                fallbackSearch(query, offset, requestId)
+            } else {
+                nativeSearchUnavailableUntilMs = 0L
+                Log.i(TAG, "MySpoti direct search page returned ${items.size} items for ${query.take(48)}")
+                publishItems("search:$query", items, safeOffset, requestId)
+            }
+        }, { error ->
+            if (!isCurrentCatalogRequest(requestId) || browser !== libraryBrowser || activeNativeSearchPage !== page) return@listen
+            activeNativeSearchPage = null
+            Log.w(TAG, "MySpoti direct search page errored for ${query.take(48)}; scanning the library", error)
+            nativeSearchUnavailableUntilMs = System.currentTimeMillis() + NATIVE_SEARCH_RETRY_AFTER_MS
+            fallbackSearch(query, safeOffset, requestId)
+        })
+    }
+
+    private fun normalizeCatalogSearchText(value: String): String {
+        val decomposed = Normalizer.normalize(value.lowercase(Locale.ROOT), Normalizer.Form.NFD)
+        return SEARCH_MARKS.replace(decomposed, "")
+            .let { SEARCH_NON_WORD.replace(it, " ") }
+            .trim()
+    }
+
+    private fun fallbackSearch(query: String, offset: Int, requestId: String) {
+        if (!isCurrentCatalogRequest(requestId)) return
+        val mediaBrowser = libraryBrowser
+        if (mediaBrowser == null || !mediaBrowser.isConnected) {
+            publishError("MySpoti's music library isn't connected. Open MySpoti and search again.", requestId)
+            return
+        }
+        Log.i(TAG, "Starting MySpoti catalog search for ${query.take(48)}")
+        val safeOffset = offset.coerceIn(0, MAX_NATIVE_SEARCH_ITEMS - PAGE_SIZE - 1)
+        val words = normalizeCatalogSearchText(query).split(' ').filter(String::isNotBlank)
+        if (words.isEmpty()) {
+            publishError("Enter an artist, song, album, or playlist.", requestId)
+            return
+        }
+        val matches = linkedMapOf<String, Media3Item>()
+        val folders = ArrayDeque<SearchFolder>()
+        val visited = mutableSetOf<String>()
+        var scannedFolders = 0
+        var scannedPages = 0
+        var scannedItems = 0
+        val requiredMatches = safeOffset + PAGE_SIZE + 1
+        fun hasEnoughMatches() = matches.size >= requiredMatches
+        fun finishSearch() {
+            if (!isCurrentCatalogRequest(requestId)) return
+            Log.i(TAG, "MySpoti fallback search finished: ${matches.size} results from $scannedItems items across $scannedFolders folders")
+            publishItems("search:$query", matches.values.toList(), safeOffset, requestId)
+        }
+        fun matchesQuery(item: Media3Item, parentText: String): Boolean {
+            val metadata = item.mediaMetadata
+            val text = normalizeCatalogSearchText(listOf(
+                parentText,
+                metadata.title,
+                metadata.displayTitle,
+                metadata.subtitle,
+                metadata.description,
+                metadata.artist,
+                metadata.albumArtist,
+                metadata.albumTitle,
+                metadata.genre,
+            ).filterNotNull().joinToString(" "))
+            val fields = text.split(' ').filter(String::isNotBlank)
+            return words.all { word -> fields.any { it.contains(word) } }
+        }
+        fun addAndQueue(item: Media3Item, parentText: String) {
+            val id = item.mediaId.takeIf(String::isNotBlank) ?: return
+            val metadata = item.mediaMetadata
+            if (matchesQuery(item, parentText)) matches[id] = item
+            val itemText = listOf(
+                parentText,
+                metadata.title,
+                metadata.displayTitle,
+                metadata.subtitle,
+                metadata.artist,
+                metadata.albumArtist,
+                metadata.albumTitle,
+            ).filterNotNull().joinToString(" ")
+            val mediaType = mediaType(item)
+            val canBrowse = metadata.isBrowsable == true || mediaType in setOf("Album", "Artist", "Playlist")
+            if (canBrowse && visited.add(id) && folders.size < MAX_FALLBACK_FOLDERS) {
+                folders.addLast(SearchFolder(id, itemText))
+            }
+        }
+        lateinit var scanNextFolder: () -> Unit
+        lateinit var scanFolderPage: (SearchFolder, Int, () -> Unit) -> Unit
+        scanFolderPage = { folder, page, onComplete ->
+            if (!isCurrentCatalogRequest(requestId)) {
+                Unit
+            } else if (page >= MAX_SEARCH_PAGES || scannedPages >= MAX_FALLBACK_SEARCH_PAGES ||
+                scannedItems >= MAX_FALLBACK_SEARCH_ITEMS
+            ) {
+                Log.w(TAG, "Stopped MySpoti search pagination at page $page for ${folder.id.take(80)}")
+                onComplete()
+            } else {
+                scannedPages++
+                listen(mediaBrowser.getChildren(folder.id, page, PAGE_SIZE, null), { result ->
+                    if (!isCurrentCatalogRequest(requestId)) return@listen
+                    val children = result.value.orEmpty()
+                    if (result.resultCode == LibraryResult.RESULT_SUCCESS) {
+                        if (page == 0) {
+                            Log.i(TAG, "MySpoti fallback search folder loaded: result=${result.resultCode}, count=${children.size}")
+                        }
+                        val pageChildren = children.take((MAX_FALLBACK_SEARCH_ITEMS - scannedItems).coerceAtLeast(0))
+                        scannedItems += pageChildren.size
+                        for (child in pageChildren) {
+                            if (hasEnoughMatches()) break
+                            addAndQueue(child, folder.parentText)
+                        }
+                        if (hasEnoughMatches() || pageChildren.size < PAGE_SIZE ||
+                            scannedPages >= MAX_FALLBACK_SEARCH_PAGES || scannedItems >= MAX_FALLBACK_SEARCH_ITEMS
+                        ) onComplete()
+                        else scanFolderPage(folder, page + 1, onComplete)
+                    } else {
+                        Log.w(TAG, "MySpoti search page failed: folder=${folder.id.take(80)}, page=$page, result=${result.resultCode}")
+                        onComplete()
+                    }
+                }, { error ->
+                    if (!isCurrentCatalogRequest(requestId)) return@listen
+                    Log.w(TAG, "MySpoti search page request failed: folder=${folder.id.take(80)}, page=$page", error)
+                    onComplete()
+                })
+            }
+        }
+        scanNextFolder = {
+            if (!isCurrentCatalogRequest(requestId)) {
+                Unit
+            } else {
+                val folder = folders.pollFirst()
+                if (hasEnoughMatches() || folder == null || scannedFolders >= MAX_FALLBACK_FOLDERS ||
+                scannedPages >= MAX_FALLBACK_SEARCH_PAGES || scannedItems >= MAX_FALLBACK_SEARCH_ITEMS
+                ) {
+                    finishSearch()
+                } else {
+                    scannedFolders++
+                    scanFolderPage(folder, 0, scanNextFolder)
+                }
+            }
+        }
+        listen(mediaBrowser.getLibraryRoot(null), { root ->
+            if (!isCurrentCatalogRequest(requestId)) return@listen
+            val rootId = root.value?.mediaId
+            Log.i(TAG, "MySpoti search root result=${root.resultCode}, id=${rootId?.take(80)}")
+            if (root.resultCode != LibraryResult.RESULT_SUCCESS || rootId.isNullOrBlank()) {
+                publishError("MySpoti didn't provide a browsable music library for the search fallback.", requestId)
+            } else if (rootId == "empty") {
+                Log.w(TAG, "MySpoti returned its empty library root to Ride Companion; catalog search is not available to this client")
+                publishError("MySpoti search isn't available from this tablet. Please ask your driver to find that music.", requestId)
+            } else {
+                scanFolderPage(SearchFolder(rootId, ""), 0, scanNextFolder)
+            }
+        }, { error ->
+            if (!isCurrentCatalogRequest(requestId)) return@listen
+            Log.e(TAG, "MySpoti search root request failed", error)
+            publishError("Couldn't open MySpoti's library to search. Try again.", requestId)
+        })
+    }
+
+    private fun publishItems(parentId: String, all: List<Media3Item>, offset: Int, requestId: String) {
+        if (!isCurrentCatalogRequest(requestId)) return
+        val pageItems = all.drop(offset).take(PAGE_SIZE)
+        val rows = JSONArray()
+        pageItems.forEach { item ->
+            nativeCatalogItems.remove(item.mediaId)
+            nativeCatalogItems[item.mediaId] = item
+            while (nativeCatalogItems.size > MAX_CACHED_NATIVE_ITEMS) {
+                nativeCatalogItems.remove(nativeCatalogItems.keys.first())
+            }
+            val metadata = item.mediaMetadata
+            val title = metadata.title ?: metadata.displayTitle
+            val subtitle = metadata.subtitle ?: metadata.artist ?: metadata.albumTitle ?: metadata.description
+            if (offset == 0) {
+                val artworkUri = metadata.artworkUri
+                Log.i(
+                    TAG,
+                    "MySpoti catalog artwork metadata: type=${mediaType(item)}, inline=${metadata.artworkData != null}, uri=${artworkUri?.scheme}://${artworkUri?.authority}${artworkUri?.path}",
+                )
+            }
+            val row = JSONObject()
+                .put("id", item.mediaId.take(128))
+                .put("title", title?.toString().orEmpty().take(44))
+                .put("subtitle", subtitle?.toString().orEmpty().take(52))
+                .put("type", mediaType(item))
+                .put("browsable", metadata.isBrowsable == true || mediaType(item) in setOf("Album", "Artist", "Playlist"))
+                .put("playable", metadata.isPlayable == true)
+            rows.put(row)
+        }
+        fun publishFinal(artwork: Array<String?>) {
+            for (index in 0 until rows.length()) {
+                artwork.getOrNull(index)?.let { rows.optJSONObject(index)?.put("artwork", it) }
+            }
+            Log.i(TAG, "MySpoti catalog artwork encoded: ${artwork.count { !it.isNullOrBlank() }}/${artwork.size} items")
+            publish(JSONObject()
+                .put("kind", "catalog")
+                .put("connected", true)
+                .put("parentId", parentId)
+                .put("offset", offset)
+                .put("hasMore", offset + PAGE_SIZE < all.size)
+                .put("pageSize", rows.length())
+                .put("items", rows)
+                .put("requestId", requestId))
+        }
+        try {
+            artworkExecutor.execute {
+                val artwork = arrayOfNulls<String>(pageItems.size)
+                for (index in pageItems.indices) {
+                    if (!isCurrentCatalogRequest(requestId) || Thread.currentThread().isInterrupted) return@execute
+                    try { artwork[index] = encodeArtwork(pageItems[index]) }
+                    catch (error: Exception) { Log.w(TAG, "Couldn't encode MySpoti artwork", error) }
+                }
+                if (!isCurrentCatalogRequest(requestId)) return@execute
+                handler.post {
+                    if (isCurrentCatalogRequest(requestId)) publishFinal(artwork)
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            // Keep the requested catalog results available if artwork jobs are backed up.
+            // The bounded worker queue must never push bitmap work onto the main thread.
+            handler.post {
+                if (isCurrentCatalogRequest(requestId)) publishFinal(arrayOfNulls(pageItems.size))
+            }
+        }
+    }
+
+    private fun mediaType(item: Media3Item): String {
+        return when (item.mediaMetadata.mediaType) {
+            Media3Metadata.MEDIA_TYPE_ALBUM -> "Album"
+            Media3Metadata.MEDIA_TYPE_ARTIST -> "Artist"
+            Media3Metadata.MEDIA_TYPE_PLAYLIST -> "Playlist"
+            else -> if (item.mediaMetadata.isBrowsable == true) "Collection" else "Song"
+        }
+    }
+
+    private fun encodeArtwork(item: Media3Item): String? {
+        val metadata = item.mediaMetadata
+        val artworkData = metadata.artworkData
+        val bitmap = artworkData?.let(::decodeSampledArtwork)
+            ?: metadata.artworkUri?.let(::decodeSampledArtwork)
+            ?: return null
+        if (bitmap.width <= 0 || bitmap.height <= 0) {
+            bitmap.recycle()
+            return null
+        }
+        try {
+            var targetSize = ARTWORK_EDGE
+            var quality = ARTWORK_QUALITY
+            var encoded: ByteArray
+            while (true) {
+                val scale = minOf(1f, targetSize.toFloat() / maxOf(bitmap.width, bitmap.height))
+                val width = (bitmap.width * scale).toInt().coerceAtLeast(1)
+                val height = (bitmap.height * scale).toInt().coerceAtLeast(1)
+                val thumbnail = Bitmap.createScaledBitmap(bitmap, width, height, true)
+                val output = ByteArrayOutputStream()
+                try {
+                    thumbnail.compress(Bitmap.CompressFormat.JPEG, quality, output)
+                    encoded = output.toByteArray()
+                } finally {
+                    if (thumbnail !== bitmap) thumbnail.recycle()
+                }
+                if (encoded.size <= MAX_ARTWORK_BYTES || targetSize <= MIN_ARTWORK_EDGE) break
+                targetSize = (targetSize - 16).coerceAtLeast(MIN_ARTWORK_EDGE)
+                quality = (quality - 5).coerceAtLeast(30)
+            }
+            return if (encoded.size <= MAX_ARTWORK_BYTES) Base64.encodeToString(encoded, Base64.NO_WRAP) else null
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun decodeSampledArtwork(data: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+        val sampleSize = calculateArtworkSampleSize(bounds.outWidth, bounds.outHeight)
+        if (sampleSize == 0) return null
+        return BitmapFactory.decodeByteArray(data, 0, data.size, BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+        })
+    }
+
+    private fun decodeSampledArtwork(uri: Uri): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        try {
+            val boundsStream = contentResolver.openInputStream(uri)
+            if (boundsStream == null) {
+                Log.w(TAG, "MySpoti catalog artwork provider returned no stream (authority=${uri.authority})")
+                return null
+            }
+            boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
+            val sampleSize = calculateArtworkSampleSize(bounds.outWidth, bounds.outHeight)
+            if (sampleSize == 0) {
+                Log.w(TAG, "MySpoti catalog artwork had invalid image bounds (authority=${uri.authority})")
+                return null
+            }
+            val imageStream = contentResolver.openInputStream(uri)
+            if (imageStream == null) {
+                Log.w(TAG, "MySpoti catalog artwork stream disappeared between reads (authority=${uri.authority})")
+                return null
+            }
+            return imageStream.use { stream ->
+                BitmapFactory.decodeStream(stream, null, BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                })
+            }
+        } catch (error: Exception) {
+            Log.w(TAG, "Couldn't read MySpoti catalog artwork (scheme=${uri.scheme}, authority=${uri.authority})", error)
+            return null
+        }
+    }
+
+    private fun calculateArtworkSampleSize(width: Int, height: Int): Int {
+        if (width <= 0 || height <= 0) return 0
+        val longestEdge = maxOf(width, height)
+        var sampleSize = 1
+        while (longestEdge / (sampleSize * 2) >= ARTWORK_EDGE) sampleSize *= 2
+        return sampleSize
+    }
+
+    private fun playItem(mediaId: String) {
+        val generation = playbackSelectionGeneration
+        if (mediaId.isBlank()) {
+            publishError("Choose a song to play.")
+            return
+        }
+        ensureBrowser(action = {
+            if (destroyed || generation != playbackSelectionGeneration) return@ensureBrowser
+            val browser = libraryBrowser
+            if (browser == null || !browser.isConnected) {
+                publishError("MySpoti's music library disconnected. Search again and retry.")
+                return@ensureBrowser
+            }
+            fun startSelection(item: Media3Item) {
+                if (destroyed || generation != playbackSelectionGeneration || browser !== libraryBrowser || !browser.isConnected) return
+                if (item.mediaMetadata.isPlayable != true) {
+                    publishError("Open that collection and choose a song to play.")
+                    return
+                }
+                try {
+                    // MySpoti exports MediaBrowserServiceCompat and handles picks through
+                    // onPlayFromMediaId. Media3 set/prepare/play does not reliably reach that
+                    // legacy callback, so send the exact ID returned by its library.
+                    refreshSession(publishState = false)
+                    val controller = activeSession()
+                    if (controller == null || controller.packageName !in BridgeProtocol.MYSPOTI_PACKAGES) {
+                        publishError("MySpoti's playback session isn't active. Open MySpoti on the phone and try again.")
+                        return
+                    }
+                    val actions = controller.playbackState?.actions ?: 0L
+                    if ((actions and android.media.session.PlaybackState.ACTION_PLAY_FROM_MEDIA_ID) == 0L) {
+                        publishError("MySpoti isn't accepting song selections. Open MySpoti on the phone and retry.")
+                        return
+                    }
+                    controller.transportControls.playFromMediaId(item.mediaId, null)
+                    val expectedTitle = item.mediaMetadata.title?.toString()?.trim().orEmpty()
+                    Log.i(TAG, "Sent MySpoti play-from-media-ID request")
+                    handler.postDelayed({
+                        if (destroyed || generation != playbackSelectionGeneration) return@postDelayed
+                        refreshSession(publishState = false)
+                        val latest = activeSession()
+                        val actualTitle = latest?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty().trim()
+                        val playingSelectedItem = latest?.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING &&
+                            expectedTitle.isNotBlank() && actualTitle.isNotBlank() &&
+                            normalizeCatalogSearchText(actualTitle) == normalizeCatalogSearchText(expectedTitle)
+                        if (playingSelectedItem) publishPlayback()
+                        else publishError("MySpoti didn't start this song. Ask your driver to check MySpoti on the phone.")
+                    }, PLAY_SELECTION_CONFIRM_MS)
+                } catch (error: Exception) {
+                    Log.e(TAG, "MySpoti could not accept a native item selection", error)
+                    publishError("MySpoti couldn't play that selection. Search again and retry.")
+                }
+            }
+            val cached = nativeCatalogItems[mediaId]
+            if (cached != null) {
+                startSelection(cached)
+            } else if (browser.availableSessionCommands.contains(SessionCommand.COMMAND_CODE_LIBRARY_GET_ITEM)) {
+                listen(browser.getItem(mediaId), { result ->
+                    if (destroyed || generation != playbackSelectionGeneration || browser !== libraryBrowser) return@listen
+                    val item = result.value
+                    if (result.resultCode == LibraryResult.RESULT_SUCCESS && item != null) startSelection(item)
+                    else {
+                        Log.w(TAG, "MySpoti native selected item lookup failed: ${result.resultCode}")
+                        publishError("That selection is no longer available. Search again and retry.")
+                    }
+                }, { error ->
+                    if (destroyed || generation != playbackSelectionGeneration || browser !== libraryBrowser) return@listen
+                    Log.w(TAG, "MySpoti native selected item lookup failed", error)
+                    publishError("MySpoti couldn't load that selection. Search again and retry.")
+                })
+            } else {
+                publishError("Search again to refresh that song selection.")
+            }
+        }, onUnavailable = {
+            if (!destroyed && generation == playbackSelectionGeneration) {
+                publishError("MySpoti's music library isn't available. Reopen MySpoti on the phone and search again.")
+            }
+        }, coalesceKey = "play-selection")
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            BridgeProtocol.ACTION_RESET_TABLET -> requestTabletReset()
+            ACTION_PASSENGER_REPLY -> {
+                if (bridgeRetryRequired && !bridgeStartInProgress) startBluetoothBridge()
+                registerActiveSessionsListener()
+                handlePassengerReply(intent)
+            }
+            ACTION_MARK_PASSENGER_REQUEST_READ -> markPassengerRequestRead(intent)
+            else -> {
+                if (bridgeRetryRequired && !bridgeStartInProgress) startBluetoothBridge()
+                else if (bridgeStartInProgress) publishPixelBridgeStatus("Starting Bluetooth bridge…")
+                else publishPixelBridgeStatus(
+                    getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+                        .getString("pixel_bridge_status", "Bluetooth bridge is running.")
+                        .orEmpty(),
+                )
+                registerActiveSessionsListener()
+            }
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        destroyed = true
+        handler.removeCallbacks(bluetoothRestartRunnable)
+        nativeSearchTimeouts.values.forEach(handler::removeCallbacks)
+        nativeSearchTimeouts.clear()
+        pendingNativeSearches.clear()
+        pendingBrowserActions.clear()
+        activeNativeSearchPage = null
+        nativeCatalogItems.clear()
+        browserConnecting = false
+        clearNotificationTransport()
+        handler.removeCallbacksAndMessages(null)
+        artworkExecutor.shutdownNow()
+        if (rideEndReceiverRegistered) {
+            unregisterReceiver(rideEndReceiver)
+            rideEndReceiverRegistered = false
+        }
+        unregisterReceiver(playbackArtworkReceiver)
+        if (bluetoothStateReceiverRegistered) {
+            unregisterReceiver(bluetoothStateReceiver)
+            bluetoothStateReceiverRegistered = false
+        }
+        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(passengerInfoPrefsListener)
+        if (activeSessionsListenerRegistered) {
+            try { mediaSessionManager?.removeOnActiveSessionsChangedListener(activeSessionsListener) }
+            catch (_: SecurityException) { }
+            activeSessionsListenerRegistered = false
+        }
+        stopAdvertisingSafely()
+        closeGattServerSafely()
+        currentController?.unregisterCallback(mediaCallback)
+        libraryBrowser?.release()
+        libraryBrowser = null
+        libraryBrowserFuture?.cancel(true)
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_BRIDGE_STATUS = "com.ridecompanion.app.action.BRIDGE_STATUS"
+        const val EXTRA_BRIDGE_STATUS = "bridge_status"
+        private const val ACTION_PASSENGER_REPLY = "com.ridecompanion.app.action.PASSENGER_REPLY"
+        private const val ACTION_MARK_PASSENGER_REQUEST_READ = "com.ridecompanion.app.action.MARK_PASSENGER_REQUEST_READ"
+        private const val EXTRA_PASSENGER_REQUEST_ID = "passenger_request_id"
+        private const val EXTRA_PASSENGER_REQUEST_TEXT = "passenger_request_text"
+        private const val EXTRA_PASSENGER_NOTIFICATION_ID = "passenger_notification_id"
+        private const val EXTRA_REMOTE_REPLY = "passenger_driver_reply"
+        private const val MAX_DRIVER_REPLY_LENGTH = 500
+        private const val TAG = "RideCompanion"
+        private const val CHANNEL_ID = "ride-companion-bridge"
+        private const val REQUEST_CHANNEL_ID = "ride-companion-passenger-requests"
+        private const val NOTIFICATION_ID = 701
+        private const val REQUEST_NOTIFICATION_ID = 702
+        private const val RESET_ACTION_REQUEST_CODE = 712
+        private const val REQUEST_RESULT_HOLD_MS = 1_500L
+        private const val NATIVE_SEARCH_TIMEOUT_MS = 2_000L
+        private const val PLAY_SELECTION_CONFIRM_MS = 10_000L
+        private const val TABLET_RESET_TIMEOUT_MS = 6_000L
+        private const val AUTO_RESET_PENDING_MAX_AGE_MS = 5 * 60_000L
+        private const val NATIVE_SEARCH_RETRY_AFTER_MS = 30 * 60_000L
+        private const val PASSENGER_INFO_DELAY_MS = 220L
+        private const val PAGE_SIZE = 4
+        private const val MAX_NATIVE_SEARCH_ITEMS = 50
+        private const val MAX_BROWSE_OFFSET = 512
+        private const val MAX_SEARCH_PAGES = 24
+        private const val MAX_PENDING_BROWSER_ACTIONS = 8
+        private const val MAX_CACHED_NATIVE_ITEMS = 64
+        private val PLAYBACK_ACTIONS = setOf("play", "pause", "toggle", "next", "previous", "playItem")
+        private const val MAX_PENDING_ARTWORK_JOBS = 4
+        private const val MAX_FALLBACK_FOLDERS = 24
+        private const val MAX_FALLBACK_SEARCH_PAGES = 96
+        private const val MAX_FALLBACK_SEARCH_ITEMS = 384
+        private val SEARCH_MARKS = Regex("\\p{M}+")
+        private val SEARCH_NON_WORD = Regex("[^\\p{L}\\p{N}]+")
+        private const val MAX_STATE_BYTES = 16_000
+        private const val MAX_NOTIFICATION_BYTES = 480
+        private const val MAX_PROFILE_PHOTO_BASE64_CHARS = 128 * 1_024
+        private const val MAX_PROFILE_NAME_CHARS = 80
+        private const val MAX_PROFILE_TEXT_CHARS = 1_000
+        private const val MAX_FRAGMENT_BYTES = 280
+        private const val NOTIFICATION_SPACING_MS = 24L
+        private const val NOTIFICATION_ACK_TIMEOUT_MS = 3_000L
+        private const val MAX_NOTIFICATION_RETRIES = 3
+        private val NOTIFICATION_RETRY_DELAYS_MS = longArrayOf(150L, 450L, 1_000L)
+        private const val MAX_QUEUED_NOTIFICATION_PACKETS = 2_048
+        private const val MAX_PROTOCOL_FRAGMENT_PARTS = 2_048
+        private const val MAX_BINARY_FRAGMENT_PARTS = 65_535
+        private const val BINARY_FRAGMENT_MAGIC_1: Byte = 0x52
+        private const val BINARY_FRAGMENT_MAGIC_2: Byte = 0x43
+        private const val BINARY_FRAGMENT_VERSION: Byte = 0x01
+        private const val BINARY_FRAGMENT_HEADER_BYTES = 9
+        private const val MIN_BLE_MTU = 23
+        private const val MAX_BLE_MTU = 517
+        private const val BLUETOOTH_RESTART_DELAY_MS = 750L
+        private const val ARTWORK_EDGE = 128
+        private const val MIN_ARTWORK_EDGE = 64
+        private const val ARTWORK_QUALITY = 60
+        private const val MAX_ARTWORK_BYTES = 2_500
+        private const val PLAYBACK_ARTWORK_RETRY_MS = 5_000L
+    }
+}

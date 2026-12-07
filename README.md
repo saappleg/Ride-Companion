@@ -1,0 +1,107 @@
+# Ride Companion
+
+Ride Companion is a native Android passenger launcher for a rideshare tablet, paired with the driver's Android phone. MySpoti stays on the phone and plays through Android Auto; the tablet browses and controls it through MySpoti's media browser service. The tablet and phone communicate over Bluetooth Low Energy, so the tablet does not need the phone hotspot.
+
+## Build and install
+
+Open the repository root in Android Studio and build the debug variant, or run:
+
+```sh
+./gradlew :app:assembleDebug
+```
+
+The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The project uses the Gradle wrapper, AGP 9.4.1, Kotlin 2.5.0, compile SDK 37.2, min SDK 26, and target SDK 35. Install Android SDK 37.2 and use JDK 17 or newer. The Android 17 QPR2 backdrop effect is runtime-gated; older tablets retain the warm/dark surfaces and a translucent fallback.
+
+The repository intentionally excludes device-specific debug signing keys. A locally built debug APK may need the same signing key as an existing installation before Android will install it as an update.
+
+## Material 3 Expressive foundation
+
+The tablet Home, Music, Comfort, Fun and Info tabs now use Compose Material 3 Expressive, with Ride Companion's forest green, warm cream, photo-led welcome page, and Android Auto charcoal dock. Music, comfort requests, profile, settings and games still call the existing app logic; the Fun lobby launches the existing offline games and high-score board. The native ad screensaver remains separate and keeps its local ad rotation, QR cards, dimming and presence behavior.
+
+The dock and media popup use a restrained frosted surface. Native backdrop blur is available only on Android 17 QPR2 (API 37.2) and above; Android 14 and other older versions use a high-contrast translucent surface. Material 3 components expose loading, empty and error states for music search, while album art is decoded off the UI thread. The original Bluetooth bridge remains responsible for phone connection and playback commands.
+
+## Version 0.5.49
+
+- Sends MySpoti song selections through its `playFromMediaId` media-session callback and reports an error if the selected track does not start.
+
+## Version 0.5.48
+
+- Replaces Yuma-specific playback, search, artwork and setup with MySpoti support. Ride Companion connects to MySpoti's media browser service for browsing, search and song selection while MySpoti continues to play through Android Auto.
+- Removes the Yuma Accessibility service and setup flow. Playback controls and notification artwork use MySpoti's media session and notification; no Accessibility grant is needed.
+- Updates passenger search, quick-pick translations, phone setup guidance and notification-access explanations to MySpoti.
+- MySpoti's browse/search service still needs validation on the driver's phone and tablet. Library items, search behavior and playback depend on the capabilities MySpoti exposes while its session is active.
+
+## Version 0.5.47 (previous release)
+
+- Phone setup, Bluetooth pairing, Yuma guidance, and permission explanations use device-neutral wording for Android phones.
+- Home adds direct **Pause ads this ride** and **Rest mode** controls, with quiet mode synchronized with Comfort.
+
+## Version 0.5.46
+
+- Native song IDs use Yuma's connected Media3 browser to set the provider item, prepare it and request playback. Unsupported commands, stale selections and unavailable items produce a visible error instead of silently doing nothing.
+- Native search uses one bounded result fetch per requested page rather than repeatedly asking Yuma to search. The connection reports advertised library and player capabilities for diagnosis.
+- The Accessibility fallback reuses a visible matching song, waits for delayed search results, scrolls the vertical result list, excludes query and mini-player controls, and confirms matching playback before reporting success. It preserves a provided subtitle when matching the selected item. Reconstructed searches rewind the result list once with a fixed work limit, so a previous search's scroll position cannot silently skip earlier results.
+- Passenger selections show persistent Starting feedback with a timeout. Playable songs take the play action even when a provider also flags them as browsable; collections keep their browse action.
+
+The Pixel's Yuma 1.2.0-Beta.4 advertises native search and playback commands, but its search results omit required `isBrowsable` metadata. The resulting exception cancels later library requests. A [Yuma source patch](yuma-native-fix/README.md) passed native song search and playback in a separate installation, including a temporary tablet-to-Pixel check. The regular bridge and original player were restored after testing, so Accessibility remains the current fallback. See [native fix results](yuma-native-fix/qa/validation.md) and [0.5.46 validation notes](qa/0.5.46/validation.md).
+
+## Version 0.5.45
+
+- Music uses a compact now-playing card with controls in the dock popup. Search text, filters and results survive display changes; **Show more results** adds to the existing list. Saved quick picks return when the Music tab is rebuilt.
+- Now-playing covers handle artwork arriving after track text in Yuma's media metadata or notification. Image encoding runs on bounded background workers, and stale covers are discarded. Bluetooth reconnect cleanup clears incomplete transfers and outdated commands before retrying; BLE server callbacks are serialized and ignore replaced-server events.
+- Source-less notification updates keep a matching cover. Playback errors show a short explanation while retry and skip remain available. Yuma's Search navigation accepts labels inside tappable parent controls, and passenger error messages direct riders to their driver for help.
+- Trivia measures active play, stops timing at completion, and guards against rapid taps skipping questions. Trivia and word scramble finish their unseen-content cycles before repeating. Memory reveals survive pause/recreation, score-name drafts survive display changes, and dialogs dismiss safely. Trivia answers expand for larger text; partially solved difference puzzles ask before clearing progress.
+- Games and high scores use the launcher's full-screen behavior, including score-name and restart dialogs.
+- Ad images retain detail within a bounded decode size, and video layout preserves the full frame. Playback monitoring advances past stalled videos. QR cards offer **Keep QR on screen** and **Continue ads**; face detection stays paused while a QR card is visible. Camera sessions, frames and reusable buffers are cleaned up as the screensaver pauses or closes.
+
+Long-running camera and thermal behavior, and scanning tablet QR codes with a physical phone, still require hardware validation. Yuma's Accessibility fallback supplies search labels and actions, but cannot supply search-result cover images.
+
+## First setup
+
+1. On the phone, install MySpoti, connect it to Android Auto, and start playback once. In Ride Companion, tap **Start / retry phone bridge**. The app requests Nearby devices permission with Android's in-app permission dialog and reports whether it is starting, advertising, paired or needs attention.
+2. Set up Notification access for MySpoti playback controls and artwork notifications. Android requires you to confirm this protected grant in system settings; Ride Companion explains why and opens the notification-listener page. Request-alert notification permission is optional.
+3. Return to Ride Companion after granting Notification access; the phone bridge starts automatically. If permissions are denied, tap **Start / retry phone bridge** again after changing your choice.
+4. Keep MySpoti connected to Android Auto. Search and browsing require its media library service to be available on the phone.
+5. On the tablet, tap **Info** seven times to open private driver setup, create or enter the driver PIN, then tap **Pair with phone** and enter the pairing code shown on the phone. Pairing is remembered for later rides.
+6. On the phone, tap **Next passenger · reset tablet** once to confirm the two devices are paired. You can also use **Next passenger** from Ride Companion's persistent phone notification. Optionally turn on **Reset on a ride-end notice** on the phone.
+7. Optionally set Ride Companion as the tablet's Home app.
+8. On the phone, **Edit passenger-facing profile** lets you set the display name, welcome note, local favorite and weather city. **Edit local recommendations** adds up to two more places, and **Set quick MySpoti picks** configures three rider-facing saved searches.
+
+## Between passengers
+
+After the rider exits, tap **Next passenger** on the phone setup screen or its ongoing notification. If **Reset on a ride-end notice** is enabled, Ride Companion checks only explicit completion wording in Uber Driver and Lyft Driver notices on the phone. It tracks notification updates locally, stores no notice text and transmits none. These apps may not post a matching notice for every ride, so detection is best-effort and the manual reset remains available. If the tablet was offline when a ride-end reset was queued, Ride Companion clears the queued action on reconnect and asks the driver to confirm the passenger exited before tapping **Next passenger**. The tablet reconnects with a capped backoff while its app remains open.
+
+The tablet clears the previous rider's comfort selections and request state, leaves ad/rest screens, and resumes its configured ad screensaver. The next rider can use saved MySpoti picks and make fresh selections. MySpoti playback, pairing, driver profile, local recommendations, weather settings and selected ad media stay in place. The Octopus tablet continues to handle the live route.
+
+## Passenger features
+
+- A single Android Auto-inspired bottom dock keeps Home, Music, Comfort, Fun and Info, now playing, playback, brightness, text size and language together in one row. Tap the now-playing area for a compact media popup; its artwork follows MySpoti's media session or current media notification, and Browse opens the available library.
+- Home uses photo cards, short labels and current MySpoti playback for quick access to passenger features. The photos are stored in the app, so they load offline.
+- Browse and search the MySpoti Media3 library for songs, albums, artists and playlists; select music and use playback controls while audio continues through Android Auto. Ride Companion uses the service MySpoti exposes and does not use an Accessibility service.
+- Rounded, raised passenger buttons use visible tap feedback and selected states throughout the launcher and games.
+- Comfort opens with one-tap charger, luggage and stop requests, followed by music, conversation and temperature preferences. Preferences stay local until the rider taps **Send preferences**. Each sent item gets one driver notification and a clear delivery result; changing or clearing a choice does not send surprise notifications. Requests use Android Auto messaging notifications with voice reply and mark-as-read actions; the reply returns to the tablet over Bluetooth and appears in Comfort until the next passenger reset.
+- An editable driver profile and local favorite, configured on the phone and sent to the tablet over Bluetooth.
+- Optional local current weather and a short weather tip. Set a city and a free WeatherAPI.com API key in the phone profile, then tap **Refresh local weather**. The Free plan includes 100,000 calls per month and allows commercial use. The key stays on the phone; only the weather summary and its refresh time are sent to the tablet. Current conditions expire on both devices after 60 minutes. The passenger weather card credits WeatherAPI.com and displays the provider's required safety disclaimer. See [WeatherAPI.com pricing](https://www.weatherapi.com/pricing) and [terms](https://www.weatherapi.com/terms).
+- Five offline games: trivia, brain break, find the differences, memory match and word scramble. The Fun page uses a responsive game lobby with a distinct launch button for each game and a separate high-scores action. Trivia offers a mixed round or one of four source-cited topics: space and science, animals and nature, places and engineering, and books and culture. Each topic has 16 questions in English and Spanish, with a short explanation and source. Classic trivia combines the curated 250-question English and Spanish banks with 10,394 additional English question/answer pairs selected from the provided workbook (10,644 English classic questions; 250 Spanish). Workbook entries reveal their answer and let riders self-score because the sheet does not provide consistent multiple-choice options. With the 64 source-cited questions, the total is 10,708 English and 314 Spanish trivia questions. Trivia and word scramble track used content locally so questions and words cycle before repeating. The games need no Wi-Fi, account or runtime permission.
+- A local high-score board ranks all five games. When a score qualifies, riders can add a first name and last initial or save it as Guest. The board says names are visible to future riders; scores expire after 90 days.
+- Screen-reader controls for the visual difference game; passenger controls use large touch targets and describe music choices.
+- English and Spanish passenger UI, larger text, adjustable screen brightness and a one-tap night-brightness setting.
+- The brightness control in the bottom dock opens four presets and a fine-adjustment slider.
+- Rest mode dims the tablet until a passenger taps to return.
+- A local ad screensaver that rotates images and muted videos selected from tablet storage after an idle delay, starts a new session on a different ad from the last session when multiple ads are selected, then dims the display after three minutes. A video is counted as shown after it finishes. It does not use a network ad account.
+- Four offline motion-graphic business ads use different visual styles and each gets a matching QR end card. Existing selections of Ride Companion's older bundled business stills upgrade to the videos automatically; your own selected ads stay in the rotation. **Add my business videos** and **Choose ads** are available in private driver setup. Local images and videos can be added without replacing existing selections; the rotation can hold up to 60 items.
+
+## Weather provider terms
+
+Ride Companion uses WeatherAPI.com's current conditions endpoint. A free account and API key are required. Free plan users must credit WeatherAPI.com by name or logo and display a conspicuous disclaimer to end users. The passenger weather card includes both. See the [current conditions API](https://www.weatherapi.com/docs/realtime-api/), [pricing](https://www.weatherapi.com/pricing), and [terms](https://www.weatherapi.com/terms).
+
+## Scope and notes
+
+- Ride Companion does not combine or replace Uber, Lyft, or Mystro, and does not access their accounts or private app data. Keep trip offers, decisions, and driver workflows in their existing apps. Ride Companion handles the passenger tablet experience and optional local ride-end reset. Route display is handled by the Octopus tablet's existing feature.
+- The tablet and phone pair directly over Bluetooth. Weather uses the phone's existing internet connection; the tablet does not need a hotspot.
+- The phone requires Nearby devices permission for the BLE bridge. Request-alert notifications are optional; Notification access is a separate user-controlled grant for MySpoti playback controls and optional ride-end detection. Ride Companion explains special grants and opens the closest available settings screen. The optional ride-end detector inspects only Uber Driver and Lyft Driver notification text on-device. Android shows an ongoing notification while the bridge is active.
+- The phone bridge uses low-power BLE advertising and media-session callbacks instead of polling playback. MySpoti catalog searches run only after a rider searches, use a bounded scan if native search is unavailable, and stop when a newer request replaces them. Passenger-ad images decode off the tablet UI thread and scale near screen resolution; video ads use the tablet's video decoder while visible.
+- MySpoti's browse/search results and song selection depend on the capabilities exposed by its media browser service. Now-playing album art comes from MySpoti's media-session metadata when it includes a bitmap or local artwork URI, with the matching media notification as a fallback. Transport controls use the active MySpoti media session.
+- Install and connect both devices to confirm MySpoti browsing, song selection, playback and notification artwork with the actual phone, tablet and Android versions.
+- Confirm the phone shows “Tablet reset. Ready for the next passenger.” after tapping the reset action; then verify the tablet choices cleared, ad screensaver resumed, and MySpoti kept playing through Android Auto.
+- Try a comfort request, quiet mode, one quick MySpoti pick, local recommendations, TalkBack, and Spanish on the tablet before relying on the app during a ride.
