@@ -1981,8 +1981,7 @@ class MainActivity : ComponentActivity() {
             hint = tr("What do you want to hear?")
             textSize = scaled(16f)
             tag = 16f
-            setTextColor(color(INK))
-            setHintTextColor(color(MUTED))
+            PassengerDisplaySettings.styleTextInput(this@MainActivity, this, preserveBackground = true)
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             imeOptions = EditorInfo.IME_ACTION_SEARCH
@@ -3157,10 +3156,10 @@ class MainActivity : ComponentActivity() {
 
     private fun addBundledBusinessVideos() {
         val businessVideos = bundledBusinessVideoUris()
-        val legacyBusinessImages = legacyBusinessImageVideoMap()
+        val legacyBusinessAds = legacyBusinessAdUriMap()
         val oldUris = loadAdUris()
         val oldUriSet = oldUris.toSet()
-        val preservedUris = oldUris.filterNot { it in legacyBusinessImages.keys }
+        val preservedUris = oldUris.filterNot { it in legacyBusinessAds.keys }
         val mergedUris = (preservedUris + businessVideos).distinct().take(MAX_AD_MEDIA_ITEMS)
         val addedCount = businessVideos.count { it in mergedUris && it !in oldUriSet }
         getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
@@ -3178,12 +3177,12 @@ class MainActivity : ComponentActivity() {
 
     private fun bundledBusinessVideoUris() = listOf(
             "android.resource://$packageName/raw/business_ad_petcare",
-            "android.resource://$packageName/raw/business_ad_hytch",
+            "android.resource://$packageName/raw/business_ad_steadlane",
             "android.resource://$packageName/raw/business_ad_duevinci",
             "android.resource://$packageName/raw/business_ad_whiskerfield",
     )
 
-    private fun legacyBusinessImageVideoMap(): Map<String, String> {
+    private fun legacyBusinessAdUriMap(): Map<String, String> {
         val videos = bundledBusinessVideoUris()
         return mapOf(
             "android.resource://com.ridecompanion.app/2130968576" to videos[0],
@@ -3194,13 +3193,14 @@ class MainActivity : ComponentActivity() {
             "android.resource://$packageName/${R.drawable.business_ad_hytch}" to videos[1],
             "android.resource://$packageName/${R.drawable.business_ad_duevinci}" to videos[2],
             "android.resource://$packageName/${R.drawable.business_ad_whiskerfield}" to videos[3],
+            "android.resource://$packageName/raw/business_ad_hytch" to videos[1],
         )
     }
 
     private fun upgradeLegacyBusinessAds() {
         val oldUris = loadAdUris()
         if (oldUris.isEmpty()) return
-        val replacements = legacyBusinessImageVideoMap()
+        val replacements = legacyBusinessAdUriMap()
         val migrated = oldUris.map { uri -> replacements[uri] ?: uri }.distinct()
         if (migrated == oldUris) return
         getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
@@ -4619,8 +4619,13 @@ class MainActivity : ComponentActivity() {
         }
         val input = EditText(this).apply {
             hint = "6-digit code from the phone"
+            contentDescription = hint
             inputType = InputType.TYPE_CLASS_NUMBER
+            setSingleLine(true)
+            imeOptions = EditorInfo.IME_ACTION_DONE
             filters = arrayOf(android.text.InputFilter.LengthFilter(8))
+            setPadding(dp(14), 0, dp(14), 0)
+            PassengerDisplaySettings.styleTextInput(this@MainActivity, this, radiusDp = 14)
         }
         passengerDialogBuilder()
             .setTitle("Pair your phone")
@@ -4697,10 +4702,11 @@ class MainActivity : ComponentActivity() {
 
     private fun developerPinField(hintText: String) = EditText(this).apply {
         hint = hintText
+        contentDescription = hintText
         inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
         filters = arrayOf(android.text.InputFilter.LengthFilter(8))
         setPadding(dp(14), 0, dp(14), 0)
-        background = roundedBackground(Color.WHITE, 14, CATALOG_BORDER)
+        PassengerDisplaySettings.styleTextInput(this@MainActivity, this, radiusDp = 14)
     }
 
     private fun hashDeveloperPin(pin: String): String = java.security.MessageDigest
@@ -5452,7 +5458,7 @@ class MainActivity : ComponentActivity() {
                     hint = field.label
                     textSize = scaled(16f)
                     filters = arrayOf(android.text.InputFilter.LengthFilter(field.maxChars))
-                    background = roundedBackground(Color.WHITE, 12, LINE)
+                    PassengerDisplaySettings.styleTextInput(this@MainActivity, this, radiusDp = 12)
                     if (field.multiline) {
                         minLines = 3
                         maxLines = 6
@@ -5641,7 +5647,7 @@ class MainActivity : ComponentActivity() {
                     hint = label
                     textSize = scaled(16f)
                     filters = arrayOf(android.text.InputFilter.LengthFilter(limit))
-                    background = roundedBackground(Color.WHITE, 12, LINE)
+                    PassengerDisplaySettings.styleTextInput(this@MainActivity, this, radiusDp = 12)
                     setPadding(dp(12), 0, dp(12), 0)
                 }
                 fieldBlock.addView(input, LinearLayout.LayoutParams(-1, dp(50)))
@@ -5733,7 +5739,7 @@ class MainActivity : ComponentActivity() {
                     hint = label
                     textSize = scaled(16f)
                     filters = arrayOf(android.text.InputFilter.LengthFilter(limit))
-                    background = roundedBackground(Color.WHITE, 12, LINE)
+                    PassengerDisplaySettings.styleTextInput(this@MainActivity, this, radiusDp = 12)
                     setPadding(dp(12), 0, dp(12), 0)
                 }
                 fieldBlock.addView(input, LinearLayout.LayoutParams(-1, dp(50)))

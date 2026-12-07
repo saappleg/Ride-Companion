@@ -1,5 +1,13 @@
 # Changelog
 
+## Version 0.5.55
+
+- Sets explicit light and night colors, focus outlines, and cursor colors for driver and rider input fields.
+- Improves muted text and disabled media/search controls so unavailable states remain readable.
+- Matches the score-entry dialog and ad screen system bars to night mode and applies passenger text scaling to ad details.
+- Adds a Steadline offline ad with a verified `steadlane.now` QR destination; bundled Hytch selections migrate to Steadline without clearing other saved ads.
+- Keeps campaign copy readable at larger text sizes and states that a passenger account is required to request a ride.
+
 ## Version 0.5.54
 
 - Keeps all four phone destinations visible with a standard Material bottom bar and persistent labels.

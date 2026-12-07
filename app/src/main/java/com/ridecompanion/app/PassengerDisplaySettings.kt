@@ -2,8 +2,13 @@ package com.ridecompanion.app
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
+import android.os.Build
 import android.view.Window
 import android.view.WindowManager
+import android.widget.EditText
 import java.util.Calendar
 
 object PassengerDisplaySettings {
@@ -23,6 +28,32 @@ object PassengerDisplaySettings {
             1 -> 1.25f
             2 -> 1.45f
             else -> 1f
+        }
+    }
+
+    fun styleTextInput(
+        context: Context,
+        input: EditText,
+        radiusDp: Int = 12,
+        preserveBackground: Boolean = false,
+    ) {
+        val night = isNightMode(context)
+        input.setTextColor(textColor(context, INPUT_TEXT))
+        input.setHintTextColor(textColor(context, INPUT_HINT))
+        input.setHighlightColor(if (night) 0x806E9978.toInt() else 0x804D6E59.toInt())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            input.setTextCursorDrawable(ColorDrawable(textColor(context, INPUT_ACCENT)))
+        }
+        if (!preserveBackground) {
+            val outline = if (night) NIGHT_INPUT_OUTLINE else LIGHT_INPUT_OUTLINE
+            val focusedOutline = if (night) NIGHT_INPUT_FOCUS else LIGHT_INPUT_FOCUS
+            input.background = StateListDrawable().apply {
+                addState(
+                    intArrayOf(android.R.attr.state_focused),
+                    inputBackground(context, radiusDp, focusedOutline),
+                )
+                addState(intArrayOf(), inputBackground(context, radiusDp, outline))
+            }
         }
     }
 
@@ -84,7 +115,9 @@ object PassengerDisplaySettings {
     }
 
     fun textColor(context: Context, original: Int): Int {
-        if (!isNightMode(context)) return original
+        if (!isNightMode(context)) {
+            return if (original == LOW_CONTRAST_MUTED) LIGHT_MUTED else original
+        }
         val mapped = when (original) {
             0xFF1C312B.toInt() -> 0xFFE5ECE6.toInt()
             0xFF5D6B63.toInt(), 0xFF7E8982.toInt() -> 0xFFADB8B0.toInt()
@@ -92,11 +125,11 @@ object PassengerDisplaySettings {
             else -> null
         }
         if (mapped != null) return mapped
-        if (contrastRatio(original, DARK_CONTENT) >= MIN_NIGHT_TEXT_CONTRAST) return original
+        if (contrastRatio(original, LIGHTEST_NIGHT_SURFACE) >= MIN_NIGHT_TEXT_CONTRAST) return original
         val target = if (Color.green(original) > Color.red(original) * 1.08f) SOFT_GREEN_TEXT else 0xFFE5ECE6.toInt()
         for (step in 1..10) {
             val candidate = blend(original, target, step / 10f)
-            if (contrastRatio(candidate, DARK_CONTENT) >= MIN_NIGHT_TEXT_CONTRAST) return candidate
+            if (contrastRatio(candidate, LIGHTEST_NIGHT_SURFACE) >= MIN_NIGHT_TEXT_CONTRAST) return candidate
         }
         return target
     }
@@ -126,7 +159,24 @@ object PassengerDisplaySettings {
     private fun preferences(context: Context) =
         context.getSharedPreferences(BridgeProtocol.PREFS, Context.MODE_PRIVATE)
 
+    private fun dp(context: Context, value: Int) = (value * context.resources.displayMetrics.density).toInt()
+
+    private fun inputBackground(context: Context, radiusDp: Int, outline: Int) = GradientDrawable().apply {
+        cornerRadius = dp(context, radiusDp).toFloat()
+        setColor(backgroundColor(context, Color.WHITE))
+        setStroke(dp(context, 1), outline)
+    }
+
     private const val MIN_NIGHT_TEXT_CONTRAST = 4.5
-    private const val DARK_CONTENT = 0xFF202823.toInt()
+    private const val LOW_CONTRAST_MUTED = 0xFF7E8982.toInt()
+    private const val LIGHT_MUTED = 0xFF526057.toInt()
+    private const val LIGHTEST_NIGHT_SURFACE = 0xFF39443C.toInt()
+    private const val INPUT_TEXT = 0xFF1C312B.toInt()
+    private const val INPUT_HINT = 0xFF5D6B63.toInt()
+    private const val INPUT_ACCENT = 0xFF2D5945.toInt()
+    private const val LIGHT_INPUT_OUTLINE = 0xFF737D75.toInt()
+    private const val LIGHT_INPUT_FOCUS = 0xFF2D5945.toInt()
+    private const val NIGHT_INPUT_OUTLINE = 0xFF8A9A8E.toInt()
+    private const val NIGHT_INPUT_FOCUS = 0xFFA8C9B1.toInt()
     private const val SOFT_GREEN_TEXT = 0xFFD8EBDD.toInt()
 }

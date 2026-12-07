@@ -29,6 +29,8 @@ import android.content.BroadcastReceiver
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import kotlin.random.Random
 import java.util.concurrent.Executors
 
@@ -459,7 +461,7 @@ class AdScreensaverActivity : Activity() {
 
     private fun buildQrCard(campaign: BusinessAdCampaign): View = when (campaign.slug) {
         "petcare" -> buildPetCareQrCard(campaign)
-        "hytch" -> buildHytchQrCard(campaign)
+        "steadlane" -> buildSteadlaneQrCard(campaign)
         "duevinci" -> buildDueVinciQrCard(campaign)
         "whiskerfield" -> buildWhiskerFieldQrCard(campaign)
         else -> buildPetCareQrCard(campaign)
@@ -480,13 +482,11 @@ class AdScreensaverActivity : Activity() {
         copy.addView(intro)
         copy.addView(campaignText(campaign.headline, 29f, 0xFF342C34.toInt(), true, Typeface.SERIF).apply {
             setPadding(0, dp(14), 0, dp(8))
-            maxLines = 2
         }, LinearLayout.LayoutParams(-1, -2))
-        copy.addView(campaignText(campaign.description, 17f, 0xFF655C62.toInt()).apply {
-            maxLines = 2
-        }, LinearLayout.LayoutParams(-1, -2))
+        copy.addView(campaignText(campaign.description, 17f, 0xFF655C62.toInt()),
+            LinearLayout.LayoutParams(-1, -2))
         copy.addView(campaignPill(campaign.offerLine.uppercase(), campaign.accentColor, Color.WHITE),
-            LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(18) })
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) })
         copy.addView(campaignText(campaign.url.removePrefix("https://").removeSuffix("/"), 15f, 0xFF423942.toInt(), true).apply {
             setPadding(0, dp(10), 0, 0)
         }, LinearLayout.LayoutParams(-1, -2))
@@ -496,42 +496,30 @@ class AdScreensaverActivity : Activity() {
         return card
     }
 
-    /** Hytch gets a dark route-board treatment with mint route markers and a gold CTA. */
-    private fun buildHytchQrCard(campaign: BusinessAdCampaign): View {
+    /** Steadlane uses its deep green identity and clear ride-request requirements. */
+    private fun buildSteadlaneQrCard(campaign: BusinessAdCampaign): View {
         val landscape = isLandscape()
-        val card = campaignCard(Color.rgb(12, 34, 38), Color.rgb(67, 208, 181), landscape)
+        val card = campaignCard(Color.rgb(248, 250, 248), campaign.accentColor, landscape)
         val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val brandRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        brandRow.addView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(campaignText("HytchUp with Steven", 20f, Color.WHITE, true))
-            addView(campaignText("RIDER INFO · RIDE PLANNING", 11f, 0xFF82E4D0.toInt(), true))
-        }, LinearLayout.LayoutParams(-2, -2))
+        brandRow.addView(campaignText(campaign.brand, 20f, campaign.accentColor, true))
         copy.addView(brandRow)
-        copy.addView(campaignText(campaign.headline, 28f, Color.WHITE, true).apply {
+        copy.addView(campaignText(campaign.headline, 28f, 0xFF172522.toInt(), true).apply {
             setPadding(0, dp(14), 0, dp(8))
-            maxLines = 2
         }, LinearLayout.LayoutParams(-1, -2))
-        copy.addView(campaignText(campaign.description, 16f, 0xFFB8CDC8.toInt()).apply {
-            maxLines = 2
+        copy.addView(campaignText("Request a ride or ask about recurring weekly service.", 16f, 0xFF445550.toInt()),
+            LinearLayout.LayoutParams(-1, -2))
+        copy.addView(campaignText(campaign.offerLine, 15f, campaign.accentColor, true).apply {
+            setPadding(0, dp(12), 0, 0)
         }, LinearLayout.LayoutParams(-1, -2))
-        val route = campaignText("●  PICKUP     ━━━━━━━     DROP-OFF  ●", 12f, 0xFF80E6CE.toInt(), true).apply {
-            letterSpacing = .04f
-            setPadding(0, dp(15), 0, 0)
-        }
-        copy.addView(route, LinearLayout.LayoutParams(-1, -2))
-        copy.addView(campaignText(campaign.offerLine, 13f, 0xFFB8CDC8.toInt()).apply {
-            setPadding(0, dp(8), 0, 0)
-            maxLines = 1
-        }, LinearLayout.LayoutParams(-1, -2))
-        copy.addView(campaignText(campaign.url.removePrefix("https://").removeSuffix("/"), 15f, 0xFFF1D17F.toInt(), true).apply {
+        copy.addView(campaignText(campaign.url.removePrefix("https://").removeSuffix("/"), 15f, campaign.accentColor, true).apply {
             setPadding(0, dp(13), 0, 0)
         }, LinearLayout.LayoutParams(-1, -2))
         card.addView(campaignCopyContainer(copy), contentParams(landscape, dp(18)))
-        card.addView(buildCampaignQrTile(campaign, 0xFFF6FBF8.toInt(), 0xFF155F53.toInt(), 206, 0xFF193833.toInt()),
+        card.addView(buildCampaignQrTile(campaign, Color.WHITE, campaign.accentColor, 206, campaign.accentColor),
             sideTileParams(landscape, dp(242)))
         return card
     }
@@ -551,11 +539,9 @@ class AdScreensaverActivity : Activity() {
         copy.addView(brandRow)
         copy.addView(campaignText(campaign.headline, 28f, 0xFFF8F6FF.toInt(), true).apply {
             setPadding(0, dp(14), 0, dp(8))
-            maxLines = 2
         }, LinearLayout.LayoutParams(-1, -2))
-        copy.addView(campaignText(campaign.description, 16f, 0xFFC5C1CE.toInt()).apply {
-            maxLines = 2
-        }, LinearLayout.LayoutParams(-1, -2))
+        copy.addView(campaignText(campaign.description, 16f, 0xFFC5C1CE.toInt()),
+            LinearLayout.LayoutParams(-1, -2))
         val chips = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -564,9 +550,9 @@ class AdScreensaverActivity : Activity() {
         listOf("CLASS", "TASK", "STUDY").forEachIndexed { index, label ->
             val tint = when (index) { 0 -> 0xFF79D9C1.toInt(); 1 -> 0xFFAB91FF.toInt(); else -> 0xFFF1C16F.toInt() }
             chips.addView(campaignPill(label, 0xFF36333F.toInt(), tint, 12f),
-                LinearLayout.LayoutParams(0, dp(34), 1f).apply { if (index > 0) marginStart = dp(8) })
+                LinearLayout.LayoutParams(0, -2, 1f).apply { if (index > 0) marginStart = dp(8) })
         }
-        copy.addView(chips, LinearLayout.LayoutParams(-1, dp(42)))
+        copy.addView(chips, LinearLayout.LayoutParams(-1, -2))
         copy.addView(campaignText(campaign.offerLine.uppercase(), 13f, 0xFFB8A9FF.toInt(), true).apply {
             setPadding(0, dp(12), 0, 0)
         }, LinearLayout.LayoutParams(-1, -2))
@@ -591,11 +577,12 @@ class AdScreensaverActivity : Activity() {
             elevation = dp(12).toFloat()
         }
         val photo = ImageView(this).apply {
-            setImageResource(campaign.brandMarkResourceId)
+            campaign.brandMarkResourceId?.let { setImageResource(it) }
             scaleType = ImageView.ScaleType.CENTER_CROP
-            contentDescription = "Cat relaxing by a window"
+            contentDescription = if (campaign.brandMarkResourceId == null) null else "Cat relaxing by a window"
             background = GradientDrawable().apply { cornerRadius = dp(18).toFloat() }
             clipToOutline = true
+            if (campaign.brandMarkResourceId == null) visibility = View.GONE
         }
         card.addView(photo, if (landscape) LinearLayout.LayoutParams(dp(214), -1)
             else LinearLayout.LayoutParams(-1, dp(120)).apply { bottomMargin = dp(14) })
@@ -607,14 +594,11 @@ class AdScreensaverActivity : Activity() {
         copy.addView(campaignText("WHISKERFIELD", 15f, 0xFFE8BB78.toInt(), true))
         copy.addView(campaignText(campaign.headline, 25f, 0xFFFFF8E8.toInt(), false, Typeface.SERIF).apply {
             setPadding(0, dp(11), 0, dp(8))
-            maxLines = 3
         }, LinearLayout.LayoutParams(-1, -2))
-        copy.addView(campaignText(campaign.description, 15f, 0xFFD4D8C8.toInt()).apply {
-            maxLines = 3
-        }, LinearLayout.LayoutParams(-1, -2))
+        copy.addView(campaignText(campaign.description, 15f, 0xFFD4D8C8.toInt()),
+            LinearLayout.LayoutParams(-1, -2))
         copy.addView(campaignText(campaign.offerLine, 13f, 0xFFE8BB78.toInt(), true).apply {
             setPadding(0, dp(9), 0, 0)
-            maxLines = 1
         }, LinearLayout.LayoutParams(-1, -2))
         copy.addView(campaignText(campaign.url.removePrefix("https://").removeSuffix("/"), 14f, 0xFFE8BB78.toInt(), true).apply {
             setPadding(0, dp(13), 0, 0)
@@ -674,26 +658,40 @@ class AdScreensaverActivity : Activity() {
             contentDescription = "QR code to ${campaign.qrPrompt.lowercase()} at ${campaign.url}"
             isFocusable = true
         }
-        val availableHeight = minOf(390, resources.configuration.screenHeightDp - 72)
-        val actualQrSize = if (isLandscape()) minOf(qrSizeDp, availableHeight - 158).coerceAtLeast(100)
-            else qrSizeDp
-        addView(qr, LinearLayout.LayoutParams(dp(actualQrSize), dp(actualQrSize)))
+        val textScale = PassengerDisplaySettings.textScale(this@AdScreensaverActivity)
+        val effectiveTextScale = textScale * resources.configuration.fontScale.coerceAtLeast(1f)
+        val promptLineHeightDp = (QR_PROMPT_TEXT_SIZE_SP * effectiveTextScale * QR_TEXT_LINE_HEIGHT_MULTIPLIER).toInt() + 1
+        val promptHeightDp = promptLineHeightDp * QR_PROMPT_MAX_LINES + QR_PROMPT_VERTICAL_PADDING_DP
+        val buttonTextHeightDp = (QR_BUTTON_TEXT_SIZE_SP * effectiveTextScale * QR_TEXT_LINE_HEIGHT_MULTIPLIER * QR_BUTTON_MAX_LINES).toInt() + QR_BUTTON_VERTICAL_PADDING_DP
+        val buttonHeightDp = maxOf(QR_BUTTON_HEIGHT_DP, buttonTextHeightDp)
+        val tileContentHeightDp = QR_TILE_VERTICAL_PADDING_DP + promptHeightDp + QR_BUTTON_TOP_MARGIN_DP + buttonHeightDp
+        val cardHeightDp = (if (isLandscape()) QR_LANDSCAPE_CARD_HEIGHT_DP else QR_PORTRAIT_CARD_HEIGHT_DP)
+            .coerceAtMost(resources.configuration.screenHeightDp - QR_CARD_SCREEN_MARGIN_DP)
+            .coerceAtLeast(1)
+        val campaignContentHeightDp = cardHeightDp - QR_CAMPAIGN_CARD_VERTICAL_PADDING_DP -
+            if (campaign.slug == "whiskerfield" && !isLandscape()) WHISKER_PORTRAIT_FIXED_CONTENT_DP else 0
+        val availableQrSizeDp = (campaignContentHeightDp - tileContentHeightDp).coerceAtLeast(0)
+        val actualQrSize = minOf(qrSizeDp, availableQrSizeDp)
+        if (actualQrSize > 0) {
+            addView(qr, LinearLayout.LayoutParams(dp(actualQrSize), dp(actualQrSize)))
+        }
         addView(TextView(this@AdScreensaverActivity).apply {
             text = campaign.qrPrompt
-            textSize = 12.5f
+            textSize = QR_PROMPT_TEXT_SIZE_SP * textScale
             letterSpacing = .02f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(textColor)
             gravity = Gravity.CENTER
-            maxLines = 2
+            maxLines = QR_PROMPT_MAX_LINES
             setPadding(0, dp(6), 0, dp(2))
         }, LinearLayout.LayoutParams(-1, -2))
         addView(Button(this@AdScreensaverActivity).apply {
             text = PassengerStrings.translate(this@AdScreensaverActivity, "Keep QR on screen")
             contentDescription = text
-            textSize = 12f
+            textSize = QR_BUTTON_TEXT_SIZE_SP * textScale
             setAllCaps(false)
             setTextColor(textColor)
+            maxLines = QR_BUTTON_MAX_LINES
             background = GradientDrawable().apply {
                 setColor(backgroundColor)
                 cornerRadius = dp(12).toFloat()
@@ -708,7 +706,7 @@ class AdScreensaverActivity : Activity() {
                 contentDescription = text
                 if (!qrRotationHeld && activityResumed) handler.postDelayed(nextImage, QR_CARD_DURATION_MS)
             }
-        }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(6) })
+        }, LinearLayout.LayoutParams(-1, dp(buttonHeightDp)).apply { topMargin = dp(QR_BUTTON_TOP_MARGIN_DP) })
     }
 
     private fun campaignText(
@@ -719,7 +717,7 @@ class AdScreensaverActivity : Activity() {
         family: Typeface = Typeface.DEFAULT,
     ) = TextView(this).apply {
         text = value
-        textSize = sizeSp * PassengerDisplaySettings.textScale(this@AdScreensaverActivity).coerceIn(.95f, 1.12f)
+        textSize = sizeSp * PassengerDisplaySettings.textScale(this@AdScreensaverActivity)
         setTextColor(color)
         if (bold || family == Typeface.SERIF) setTypeface(Typeface.create(family, if (bold) Typeface.BOLD else Typeface.NORMAL))
         gravity = if (isLandscape()) Gravity.START else Gravity.CENTER
@@ -729,9 +727,11 @@ class AdScreensaverActivity : Activity() {
     private fun campaignPill(label: String, backgroundColor: Int, textColor: Int, sizeSp: Float = 12f) =
         TextView(this).apply {
             text = label
-            textSize = sizeSp
+            textSize = sizeSp * PassengerDisplaySettings.textScale(this@AdScreensaverActivity)
             gravity = Gravity.CENTER
-            maxLines = 1
+            maxLines = CAMPAIGN_PILL_MAX_LINES
+            minHeight = dp(CAMPAIGN_PILL_MIN_HEIGHT_DP)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(textColor)
             background = GradientDrawable().apply {
@@ -875,13 +875,13 @@ class AdScreensaverActivity : Activity() {
         root.addView(message, FrameLayout.LayoutParams(-1, -1))
     }
 
-    @Suppress("DEPRECATION")
     private fun hideSystemBars() {
-        window.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
     }
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
@@ -974,6 +974,23 @@ class AdScreensaverActivity : Activity() {
         private const val VIDEO_PREPARE_TIMEOUT_MS = 30_000L
         private const val VIDEO_PROGRESS_CHECK_MS = 5_000L
         private const val VIDEO_STALL_TIMEOUT_MS = 20_000L
+        private const val QR_PROMPT_TEXT_SIZE_SP = 12.5f
+        private const val QR_BUTTON_TEXT_SIZE_SP = 12f
+        private const val QR_TEXT_LINE_HEIGHT_MULTIPLIER = 1.3f
+        private const val QR_PROMPT_MAX_LINES = 3
+        private const val QR_BUTTON_MAX_LINES = 3
+        private const val QR_BUTTON_HEIGHT_DP = 48
+        private const val QR_BUTTON_TOP_MARGIN_DP = 6
+        private const val QR_BUTTON_VERTICAL_PADDING_DP = 8
+        private const val QR_PROMPT_VERTICAL_PADDING_DP = 8
+        private const val QR_TILE_VERTICAL_PADDING_DP = 19
+        private const val QR_LANDSCAPE_CARD_HEIGHT_DP = 390
+        private const val QR_PORTRAIT_CARD_HEIGHT_DP = 620
+        private const val QR_CARD_SCREEN_MARGIN_DP = 72
+        private const val QR_CAMPAIGN_CARD_VERTICAL_PADDING_DP = 48
+        private const val WHISKER_PORTRAIT_FIXED_CONTENT_DP = 134
+        private const val CAMPAIGN_PILL_MAX_LINES = 2
+        private const val CAMPAIGN_PILL_MIN_HEIGHT_DP = 34
         private const val TAG = "RideCompanionAds"
         private const val MAX_DECODED_IMAGE_PIXELS = 4_000_000L
         private const val MAX_DECODED_IMAGE_EDGE = 4_096L

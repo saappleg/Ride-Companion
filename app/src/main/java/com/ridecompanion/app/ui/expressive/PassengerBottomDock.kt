@@ -422,8 +422,12 @@ private fun PlaybackButton(
             },
         enabled = enabled,
         shape = MaterialTheme.shapes.small,
-        color = if (prominent) DockColors.PlayButton else Color.Transparent,
-        contentColor = DockColors.Text,
+        color = when {
+            prominent && enabled -> DockColors.PlayButton
+            prominent -> DockColors.DisabledPlayButton
+            else -> Color.Transparent
+        },
+        contentColor = if (enabled) DockColors.Text else DockColors.Muted,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
     ) {
@@ -432,7 +436,7 @@ private fun PlaybackButton(
                 painter = painter,
                 contentDescription = null,
                 modifier = Modifier.size(if (prominent) 23.dp else 20.dp),
-                tint = if (enabled) DockColors.Text else DockColors.Disabled,
+                tint = if (enabled) DockColors.Text else DockColors.Muted,
             )
         }
     }
@@ -492,7 +496,7 @@ private fun DockControlButton(
                     text = caption,
                     color = DockColors.Muted,
                     style = MaterialTheme.typography.labelSmall,
-                    fontSize = 9.sp,
+                    fontSize = 10.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -511,5 +515,5 @@ private object DockColors {
     val Accent = Color(0xFFB5E2BE)
     val Selected = Color(0xFF294133)
     val PlayButton = Color(0xFF3D654D)
-    val Disabled = Color(0xFF788588)
+    val DisabledPlayButton = Color(0xFF39464B)
 }

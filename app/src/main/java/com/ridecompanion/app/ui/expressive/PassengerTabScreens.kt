@@ -21,9 +21,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -374,7 +376,12 @@ fun PassengerMusicScreen(
                         placeholder = { Text(copy.text("Search songs, artists, albums, or playlists")) },
                         shape = MaterialTheme.shapes.large,
                     )
-                    Button(onClick = { actions.onSearch(state.query) }, enabled = state.phoneConnected && state.query.isNotBlank() && !state.isLoading, modifier = Modifier.heightIn(min = 56.dp)) {
+                    Button(
+                        onClick = { actions.onSearch(state.query) },
+                        enabled = state.phoneConnected && state.query.isNotBlank() && !state.isLoading,
+                        modifier = Modifier.heightIn(min = 56.dp),
+                        colors = readableDisabledButtonColors(),
+                    ) {
                         Text(copy.text("Search"))
                     }
                 }
@@ -405,7 +412,13 @@ fun PassengerMusicScreen(
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                FilledTonalButton(onClick = actions.onBrowse, enabled = state.phoneConnected) { Text(copy.text("Browse MySpoti")) }
+                FilledTonalButton(
+                    onClick = actions.onBrowse,
+                    enabled = state.phoneConnected,
+                    colors = readableDisabledTonalButtonColors(),
+                ) {
+                    Text(copy.text("Browse MySpoti"))
+                }
                 if (state.showBrowseBack) OutlinedButton(onClick = actions.onBrowseBack) { Text(copy.text("Back")) }
             }
         }
@@ -439,7 +452,12 @@ fun PassengerMusicScreen(
                 }
                 if (state.hasMore) {
                     item {
-                        FilledTonalButton(onClick = actions.onLoadMore, enabled = !state.isLoading, modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
+                        FilledTonalButton(
+                            onClick = actions.onLoadMore,
+                            enabled = !state.isLoading,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
+                            colors = readableDisabledTonalButtonColors(),
+                        ) {
                             Text(copy.text(if (state.isLoadingMore) "Loading more music…" else "More results"))
                         }
                     }
@@ -468,11 +486,30 @@ private fun NowPlayingSection(
                 state.errorKey?.let { Text(copy.text(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                TextButton(onClick = actions.onPrevious, enabled = state.controlsEnabled, modifier = Modifier.semantics { contentDescription = copy.text("Previous track") }) { Text("|◀", style = MaterialTheme.typography.titleMedium) }
-                Button(onClick = actions.onTogglePlayback, enabled = state.controlsEnabled, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = copy.text("Play or pause") }) {
-                Text(if (state.isPlaying) state.pauseLabel else state.playLabel)
+                TextButton(
+                    onClick = actions.onPrevious,
+                    enabled = state.controlsEnabled,
+                    modifier = Modifier.semantics { contentDescription = copy.text("Previous track") },
+                    colors = readableDisabledTextButtonColors(),
+                ) {
+                    Text("|◀", style = MaterialTheme.typography.titleMedium)
                 }
-                TextButton(onClick = actions.onNext, enabled = state.controlsEnabled, modifier = Modifier.semantics { contentDescription = copy.text("Next track") }) { Text("▶|", style = MaterialTheme.typography.titleMedium) }
+                Button(
+                    onClick = actions.onTogglePlayback,
+                    enabled = state.controlsEnabled,
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = copy.text("Play or pause") },
+                    colors = readableDisabledButtonColors(),
+                ) {
+                    Text(if (state.isPlaying) state.pauseLabel else state.playLabel)
+                }
+                TextButton(
+                    onClick = actions.onNext,
+                    enabled = state.controlsEnabled,
+                    modifier = Modifier.semantics { contentDescription = copy.text("Next track") },
+                    colors = readableDisabledTextButtonColors(),
+                ) {
+                    Text("▶|", style = MaterialTheme.typography.titleMedium)
+                }
             }
         }
     }
@@ -480,16 +517,27 @@ private fun NowPlayingSection(
 
 @Composable
 private fun MusicResultRow(item: PassengerMusicItem, copy: PassengerScreenCopy, onClick: () -> Unit) {
+    val canSelect = !item.isStarting && item.id.isNotBlank() && (item.browsable || item.playable)
     val actionLabel = when {
         item.isStarting -> copy.text("Starting")
         item.playsOnTap -> copy.text("Play")
         item.browsable -> copy.text("Browse MySpoti")
         else -> copy.text("Selected")
     }
+    val actionColor = when {
+        item.isStarting -> MaterialTheme.colorScheme.tertiary
+        canSelect -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
     Card(
         onClick = onClick,
-        enabled = !item.isStarting && item.id.isNotBlank() && (item.browsable || item.playable),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        enabled = canSelect,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        ),
     ) {
         Row(modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp).padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Artwork(item.artwork, modifier = Modifier.size(72.dp))
@@ -498,7 +546,7 @@ private fun MusicResultRow(item: PassengerMusicItem, copy: PassengerScreenCopy, 
                 Text(item.subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(item.typeLabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             }
-            Text(actionLabel, style = MaterialTheme.typography.labelLarge, color = if (item.isStarting) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary)
+            Text(actionLabel, style = MaterialTheme.typography.labelLarge, color = actionColor)
         }
     }
 }
@@ -544,11 +592,20 @@ fun PassengerComfortScreen(
                 onClick = { actions.onQuickRequest(request) },
                 enabled = !state.isSending,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 84.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
             ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 15.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(copy.text(request.labelKey), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Text(copy.text("Tap to send"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        copy.text("Tap to send"),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (state.isSending) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                    )
                 }
             }
         }
@@ -571,6 +628,11 @@ fun PassengerComfortScreen(
                             onClick = { actions.onPreferenceSelected(group.id, choice.id) },
                             enabled = !state.isSending,
                             label = { Text(copy.text(choice.labelKey)) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                disabledLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                disabledSelectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            ),
                         )
                     }
                 }
@@ -582,10 +644,19 @@ fun PassengerComfortScreen(
                     onClick = actions.onSendPreferences,
                     enabled = !state.isSending && state.preferenceGroups.any { it.selectedChoiceId != null },
                     modifier = Modifier.weight(1f).heightIn(min = 56.dp),
+                    colors = readableDisabledButtonColors(),
                 ) {
                     Text(copy.text(if (state.isSending) "Sending request to the driver…" else "Send preferences to driver"))
                 }
-                OutlinedButton(onClick = actions.onClearChoices, enabled = !state.isSending, modifier = Modifier.heightIn(min = 56.dp)) {
+                OutlinedButton(
+                    onClick = actions.onClearChoices,
+                    enabled = !state.isSending,
+                    modifier = Modifier.heightIn(min = 56.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    ),
+                ) {
                     Text(copy.text("Clear choices"))
                 }
             }
@@ -746,3 +817,20 @@ private fun InfoSection(title: String? = null, content: @Composable ColumnScope.
         }
     }
 }
+
+@Composable
+private fun readableDisabledButtonColors() = ButtonDefaults.buttonColors(
+    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+)
+
+@Composable
+private fun readableDisabledTonalButtonColors() = ButtonDefaults.filledTonalButtonColors(
+    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+)
+
+@Composable
+private fun readableDisabledTextButtonColors() = ButtonDefaults.textButtonColors(
+    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+)

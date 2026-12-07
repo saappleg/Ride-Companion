@@ -34,6 +34,8 @@ internal object PassengerScoreNameDialog {
             filters = arrayOf(InputFilter.LengthFilter(18))
             isSingleLine = true
             minHeight = dp(activity, 54)
+            setPadding(dp(activity, 12), dp(activity, 8), dp(activity, 12), dp(activity, 8))
+            PassengerDisplaySettings.styleTextInput(activity, this)
             setText(savedDraft?.getString("first_name").orEmpty())
         }
         val lastInitial = EditText(activity).apply {
@@ -45,15 +47,22 @@ internal object PassengerScoreNameDialog {
             filters = arrayOf(InputFilter.LengthFilter(1))
             isSingleLine = true
             minHeight = dp(activity, 54)
+            setPadding(dp(activity, 12), dp(activity, 8), dp(activity, 12), dp(activity, 8))
+            PassengerDisplaySettings.styleTextInput(activity, this)
             setText(savedDraft?.getString("last_initial").orEmpty())
         }
         val fields = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(activity, 24), dp(activity, 4), dp(activity, 24), 0)
             addView(firstName, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            addView(lastInitial, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(lastInitial, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(activity, 10)
+            })
         }
-        val dialog = AlertDialog.Builder(activity)
+        val dialogTheme = if (PassengerDisplaySettings.isNightMode(activity)) {
+            android.R.style.Theme_Material_Dialog_Alert
+        } else android.R.style.Theme_Material_Light_Dialog_Alert
+        val dialog = AlertDialog.Builder(activity, dialogTheme)
             .setTitle(if (spanish) "Agrega tu nombre a la tabla" else "Add your name to the high scores")
             .setMessage(if (spanish) {
                 "Tu nombre y puntaje se mostrarán a futuros pasajeros en esta tableta compartida durante un máximo de ${PassengerLeaderboard.RETENTION_DAYS} días. Elige Jugar como invitado si prefieres no compartir tu nombre."
