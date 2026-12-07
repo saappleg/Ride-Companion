@@ -23,8 +23,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ShortNavigationBar
-import androidx.compose.material3.ShortNavigationBarItem
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -113,7 +113,7 @@ fun PhoneDriverConsole(
                     cornerRadius = 24.dp,
                     tint = MaterialTheme.colorScheme.surface,
                 ) {
-                    ShortNavigationBar(
+                    NavigationBar(
                         modifier = Modifier.fillMaxWidth(),
                         containerColor = Color.Transparent,
                         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -122,7 +122,7 @@ fun PhoneDriverConsole(
                         ),
                     ) {
                         PhoneConsoleSection.entries.forEach { section ->
-                            ShortNavigationBarItem(
+                            NavigationBarItem(
                                 selected = selectedSection == section,
                                 onClick = { selectedSection = section },
                                 icon = {
@@ -133,6 +133,7 @@ fun PhoneDriverConsole(
                                     )
                                 },
                                 label = { Text(copy.text(section.labelKey)) },
+                                alwaysShowLabel = true,
                             )
                         }
                     }
@@ -169,6 +170,46 @@ private fun ColumnScope.OverviewPage(
         title = copy.text("Driver setup"),
         description = copy.text("Keep MySpoti on this phone for Android Auto. The tablet connects over Bluetooth."),
     )
+
+    ConsoleSection(
+        title = copy.text("Tablet pairing"),
+        description = copy.text("Enter this code on the passenger tablet."),
+    ) {
+        if (state.pairingCode.isBlank()) {
+            StatusWell(
+                label = copy.text("Pairing code"),
+                message = "A pairing code is not available yet.",
+                copy = copy,
+            )
+        } else {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        copy.text("Pairing code"),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        state.pairingCode,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+        Button(
+            onClick = actions.onStartBridge,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        ) {
+            Text(copy.text("Start / retry phone bridge"))
+        }
+    }
 
     ConsoleSection(
         title = copy.text("Connection status"),

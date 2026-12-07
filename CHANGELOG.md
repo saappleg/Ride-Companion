@@ -1,5 +1,10 @@
 # Changelog
 
+## Version 0.5.54
+
+- Keeps all four phone destinations visible with a standard Material bottom bar and persistent labels.
+- Shows the tablet pairing code and phone bridge action on Home for quicker recovery.
+
 ## Version 0.5.53
 
 - Replaces the phone's long setup page with Material 3 Expressive Overview, Connect, Ride, and Profile tabs, plus a pinned Next passenger action.
