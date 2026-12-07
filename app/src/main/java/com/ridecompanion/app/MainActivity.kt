@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.TimePickerDialog
 import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
@@ -28,8 +29,10 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewConfiguration
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
@@ -49,11 +52,14 @@ import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Density
 import com.ridecompanion.app.ui.expressive.PassengerBottomDock
 import com.ridecompanion.app.ui.expressive.PassengerComfortActions
 import com.ridecompanion.app.ui.expressive.PassengerComfortChoice
@@ -153,6 +159,8 @@ class MainActivity : ComponentActivity() {
     private var passengerRoot: View? = null
     private var activePassengerTab = "Home"
     private var phoneTabletPreviewMode = false
+    private var phoneTabletPreviewCanvas: PhoneTabletPreviewCanvas? = null
+    private var phoneTabletPreviewZoomLabel: TextView? = null
     private val phoneTabletPreviewBackCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             exitPhoneTabletPreview()
@@ -399,7 +407,7 @@ class MainActivity : ComponentActivity() {
         activePassengerTab = "Home"
         val previewRoot = buildPassengerScreen()
         passengerRoot = previewRoot
-        setContentView(previewRoot)
+        setContentView(buildPhoneTabletPreviewShell(previewRoot))
         applyTabletFullscreen()
         window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
         previewRoot.isFocusableInTouchMode = true
@@ -412,6 +420,8 @@ class MainActivity : ComponentActivity() {
         phoneTabletPreviewBackCallback.isEnabled = false
         passengerRoot?.let(::disposePreviewCompositions)
         passengerRoot = null
+        phoneTabletPreviewCanvas = null
+        phoneTabletPreviewZoomLabel = null
         tabContentHost = null
         tabNavigationBar = null
         tabPages.clear()
@@ -467,14 +477,9 @@ class MainActivity : ComponentActivity() {
             setBackgroundColor(backgroundColor(PAGE))
             clipToPadding = false
         }
-        if (phoneTabletPreviewMode && !isTablet) {
-            shell.addView(buildPhoneTabletPreviewHeader(), LinearLayout.LayoutParams(-1, -2).apply {
-                setMargins(dp(14), dp(8), dp(14), dp(8))
-            })
-        }
         shell.addView(tabContentHost, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        val compact = resources.configuration.screenWidthDp < 840
+        val compact = !phoneTabletPreviewMode && resources.configuration.screenWidthDp < 840
         compactPassengerTabs = compact
         val dock = ComposeView(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
@@ -491,37 +496,41 @@ class MainActivity : ComponentActivity() {
                         isPlaying = currentTrackPlaying,
                         controlsEnabled = playerConnected && musicAvailable && !phoneTabletPreviewMode,
                     )
-                    RideCompanionExpressiveTheme(isDark = PassengerDisplaySettings.isNightMode(this@MainActivity)) {
-                        PassengerBottomDock(
-                            state = PassengerDockState(
-                                selectedTab = selectedTab,
-                                media = media,
-                                isNightMode = PassengerDisplaySettings.isNightMode(this@MainActivity),
-                                languageCode = currentLanguageCode(),
-                                compact = compact,
-                            ),
-                            copy = expressiveDockCopy(),
-                            actions = PassengerDockActions(
-                                onTabSelected = { selected ->
-                                    val tab = passengerTabName(selected)
-                                    showPassengerTab(tab)
-                                    if (tab == "Info" && isTablet) registerDeveloperPanelTap()
-                                },
-                                onOpenMediaControls = { if (!phoneTabletPreviewMode) showMediaPopup() },
-                                onPrevious = { if (!phoneTabletPreviewMode) sendControl("previous") },
-                                onTogglePlayback = { if (!phoneTabletPreviewMode) sendControl("toggle") },
-                                onNext = { if (!phoneTabletPreviewMode) sendControl("next") },
-                                onBrightnessNight = { if (!phoneTabletPreviewMode) showBrightnessPicker() },
-                                onTextSize = { if (!phoneTabletPreviewMode) cyclePassengerTextScale() },
-                                onLanguage = { if (!phoneTabletPreviewMode) choosePassengerLanguage() },
-                                onRestMode = {
-                                    if (!phoneTabletPreviewMode) {
-                                        setQuietForRide(true)
-                                        startActivity(Intent(this@MainActivity, RestModeActivity::class.java))
-                                    }
-                                },
-                            ),
-                        )
+                    val baseDensity = LocalDensity.current
+                    val textScale = PassengerDisplaySettings.textScale(this@MainActivity)
+                    CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, baseDensity.fontScale * textScale)) {
+                        RideCompanionExpressiveTheme(isDark = PassengerDisplaySettings.isNightMode(this@MainActivity)) {
+                            PassengerBottomDock(
+                                state = PassengerDockState(
+                                    selectedTab = selectedTab,
+                                    media = media,
+                                    isNightMode = PassengerDisplaySettings.isNightMode(this@MainActivity),
+                                    languageCode = currentLanguageCode(),
+                                    compact = compact,
+                                ),
+                                copy = expressiveDockCopy(),
+                                actions = PassengerDockActions(
+                                    onTabSelected = { selected ->
+                                        val tab = passengerTabName(selected)
+                                        showPassengerTab(tab)
+                                        if (tab == "Info" && isTablet) registerDeveloperPanelTap()
+                                    },
+                                    onOpenMediaControls = { if (!phoneTabletPreviewMode) showMediaPopup() },
+                                    onPrevious = { if (!phoneTabletPreviewMode) sendControl("previous") },
+                                    onTogglePlayback = { if (!phoneTabletPreviewMode) sendControl("toggle") },
+                                    onNext = { if (!phoneTabletPreviewMode) sendControl("next") },
+                                    onBrightnessNight = { if (!phoneTabletPreviewMode) showBrightnessPicker() },
+                                    onTextSize = { if (!phoneTabletPreviewMode) cyclePassengerTextScale() },
+                                    onLanguage = { if (!phoneTabletPreviewMode) choosePassengerLanguage() },
+                                    onRestMode = {
+                                        if (!phoneTabletPreviewMode) {
+                                            setQuietForRide(true)
+                                            startActivity(Intent(this@MainActivity, RestModeActivity::class.java))
+                                        }
+                                    },
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -538,28 +547,279 @@ class MainActivity : ComponentActivity() {
         return shell
     }
 
-    private fun buildPhoneTabletPreviewHeader(): View {
-        val header = LinearLayout(this).apply {
+    private fun buildPhoneTabletPreviewShell(content: View): View {
+        val shell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(backgroundColor(PAGE))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        val controls = column().apply {
+            setPadding(dp(13), dp(9), dp(13), dp(9))
+            background = roundedBackground(SOFT_GREEN, 18, LINE)
+        }
+        val titleRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(4), dp(12), dp(4))
-            background = roundedBackground(SOFT_GREEN, 16, LINE)
         }
-        val copy = column().apply {
+        val description = column().apply {
             addView(text(tr("Tablet preview · read-only"), 15f, INK, bold = true))
-            addView(text(tr("Preview taps won't change the tablet."), 12f, MUTED))
+            addView(text(tr("16:10 view · taps won't change the tablet"), 12f, MUTED))
         }
-        header.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(Switch(this).apply {
-            text = tr("Show preview")
+        titleRow.addView(description, LinearLayout.LayoutParams(0, -2, 1f))
+        titleRow.addView(secondaryButton(tr("Exit preview")) { exitPhoneTabletPreview() }.apply {
+            contentDescription = tr("Exit tablet preview")
             textSize = scaled(13f)
-            setTextColor(color(INK))
-            isChecked = true
-            setOnCheckedChangeListener { _, enabled ->
-                if (!enabled) exitPhoneTabletPreview()
+        }, LinearLayout.LayoutParams(-2, dp(48)).apply { marginStart = dp(8) })
+        controls.addView(titleRow)
+
+        val zoomRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        zoomRow.addView(secondaryButton("−") {
+            phoneTabletPreviewCanvas?.adjustZoom(0.8f)
+        }.apply {
+            contentDescription = tr("Zoom out of tablet preview")
+            textSize = scaled(21f)
+        }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        phoneTabletPreviewZoomLabel = text(tr("Fit · 100%"), 13f, MUTED, bold = true).apply {
+            gravity = Gravity.CENTER
+            contentDescription = "${tr("Tablet preview zoom")}: 100%"
+        }
+        zoomRow.addView(phoneTabletPreviewZoomLabel, LinearLayout.LayoutParams(0, dp(48), 1.5f))
+        zoomRow.addView(secondaryButton(tr("Fit")) {
+            phoneTabletPreviewCanvas?.resetZoom()
+        }.apply {
+            contentDescription = tr("Fit tablet preview to screen")
+        }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(5); marginEnd = dp(5) })
+        zoomRow.addView(secondaryButton("+") {
+            phoneTabletPreviewCanvas?.adjustZoom(1.25f)
+        }.apply {
+            contentDescription = tr("Zoom in on tablet preview")
+            textSize = scaled(21f)
+        }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        controls.addView(zoomRow)
+        controls.addView(text(tr("Pinch to zoom · drag when zoomed"), 12f, MUTED).apply {
+            setPadding(0, dp(4), 0, 0)
+        })
+        shell.addView(controls, LinearLayout.LayoutParams(-1, -2))
+
+        val viewport = FrameLayout(this).apply {
+            clipChildren = true
+            clipToPadding = true
+            setPadding(dp(2), dp(10), dp(2), dp(2))
+        }
+        val canvas = PhoneTabletPreviewCanvas(this) { zoom -> updatePhoneTabletPreviewZoom(zoom) }
+        phoneTabletPreviewCanvas = canvas
+        canvas.setContent(content)
+        viewport.addView(canvas, FrameLayout.LayoutParams(-1, -1))
+        shell.addView(viewport, LinearLayout.LayoutParams(-1, 0, 1f))
+        return shell
+    }
+
+    private fun updatePhoneTabletPreviewZoom(zoom: Float) {
+        val percent = (zoom * 100f).toInt().coerceIn(100, 300)
+        phoneTabletPreviewZoomLabel?.text = if (percent == 100) tr("Fit · 100%") else "$percent%"
+        phoneTabletPreviewZoomLabel?.contentDescription = "${tr("Tablet preview zoom")}: $percent%"
+    }
+
+    private inner class PhoneTabletPreviewCanvas(
+        context: Context,
+        private val onZoomChanged: (Float) -> Unit,
+    ) : FrameLayout(context) {
+        private var canvasContent: View? = null
+        private var zoom = 1f
+        private var fitScale = 1f
+        private var translateX = 0f
+        private var translateY = 0f
+        private var hasInitialLayout = false
+        private var scaleGestureActive = false
+        private var isPanning = false
+        private var downX = 0f
+        private var downY = 0f
+        private var lastX = 0f
+        private var lastY = 0f
+        private var lastScaleEventTime = Long.MIN_VALUE
+        private var lastScaleEventAction = -1
+        private var lastScalePointerCount = -1
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                scaleGestureActive = true
+                isPanning = false
+                return true
             }
-        }, LinearLayout.LayoutParams(-2, dp(54)))
-        return header
+
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                scaleAround(detector.scaleFactor, detector.focusX, detector.focusY)
+                return true
+            }
+        })
+
+        init {
+            background = roundedBackground(Color.WHITE, 16, LINE)
+            clipToOutline = true
+            clipChildren = true
+            clipToPadding = true
+            elevation = dp(3).toFloat()
+            isFocusable = true
+        }
+
+        fun setContent(view: View) {
+            canvasContent = view
+            addView(view, LayoutParams(dp(PREVIEW_CANVAS_WIDTH_DP), dp(PREVIEW_CANVAS_HEIGHT_DP)))
+        }
+
+        fun adjustZoom(factor: Float) {
+            val next = (zoom * factor).coerceIn(1f, MAX_PREVIEW_ZOOM)
+            if (next == zoom) return
+            zoom = next
+            centerIfFitted()
+            applyTransform()
+            onZoomChanged(zoom)
+        }
+
+        fun resetZoom() {
+            zoom = 1f
+            translateX = 0f
+            translateY = 0f
+            centerIfFitted()
+            applyTransform()
+            onZoomChanged(zoom)
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val width = resolveSize(suggestedMinimumWidth, widthMeasureSpec)
+            val height = resolveSize(suggestedMinimumHeight, heightMeasureSpec)
+            setMeasuredDimension(width, height)
+            canvasContent?.measure(
+                MeasureSpec.makeMeasureSpec(dp(PREVIEW_CANVAS_WIDTH_DP), MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(dp(PREVIEW_CANVAS_HEIGHT_DP), MeasureSpec.EXACTLY),
+            )
+        }
+
+        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            val content = canvasContent ?: return
+            content.layout(0, 0, content.measuredWidth, content.measuredHeight)
+            fitScale = minOf(width.toFloat() / content.measuredWidth.coerceAtLeast(1), height.toFloat() / content.measuredHeight.coerceAtLeast(1))
+            if (!hasInitialLayout) {
+                hasInitialLayout = true
+                onZoomChanged(zoom)
+            }
+            centerIfFitted()
+            clampTranslation()
+            applyTransform()
+        }
+
+        override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                downX = event.x
+                downY = event.y
+                lastX = event.x
+                lastY = event.y
+                isPanning = false
+            }
+            feedScaleDetector(event)
+            if (scaleGestureActive || scaleDetector.isInProgress) {
+                if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    scaleGestureActive = false
+                }
+                return true
+            }
+            if (event.actionMasked == MotionEvent.ACTION_MOVE && zoom > 1f) {
+                val dx = event.x - downX
+                val dy = event.y - downY
+                if (dx * dx + dy * dy > touchSlop * touchSlop) isPanning = true
+            }
+            if (isPanning) return true
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                isPanning = false
+            }
+            return false
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            feedScaleDetector(event)
+            if (scaleGestureActive || scaleDetector.isInProgress) {
+                if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    scaleGestureActive = false
+                }
+                return true
+            }
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    lastX = event.x
+                    lastY = event.y
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> if (isPanning) {
+                    translateX += event.x - lastX
+                    translateY += event.y - lastY
+                    lastX = event.x
+                    lastY = event.y
+                    clampTranslation()
+                    applyTransform()
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    isPanning = false
+                    return true
+                }
+            }
+            return true
+        }
+
+        private fun feedScaleDetector(event: MotionEvent) {
+            if (event.eventTime == lastScaleEventTime &&
+                event.actionMasked == lastScaleEventAction &&
+                event.pointerCount == lastScalePointerCount
+            ) return
+            lastScaleEventTime = event.eventTime
+            lastScaleEventAction = event.actionMasked
+            lastScalePointerCount = event.pointerCount
+            scaleDetector.onTouchEvent(event)
+        }
+
+        private fun scaleAround(factor: Float, focusX: Float, focusY: Float) {
+            val previousScale = fitScale * zoom
+            val contentX = (focusX - translateX) / previousScale.coerceAtLeast(0.01f)
+            val contentY = (focusY - translateY) / previousScale.coerceAtLeast(0.01f)
+            zoom = (zoom * factor).coerceIn(1f, MAX_PREVIEW_ZOOM)
+            val nextScale = fitScale * zoom
+            translateX = focusX - contentX * nextScale
+            translateY = focusY - contentY * nextScale
+            clampTranslation()
+            applyTransform()
+            onZoomChanged(zoom)
+        }
+
+        private fun centerIfFitted() {
+            if (zoom <= 1f) {
+                val content = canvasContent ?: return
+                translateX = (width - content.measuredWidth * fitScale) / 2f
+                translateY = (height - content.measuredHeight * fitScale) / 2f
+            }
+        }
+
+        private fun clampTranslation() {
+            val content = canvasContent ?: return
+            val scaledWidth = content.measuredWidth * fitScale * zoom
+            val scaledHeight = content.measuredHeight * fitScale * zoom
+            translateX = if (scaledWidth <= width) (width - scaledWidth) / 2f else translateX.coerceIn(width - scaledWidth, 0f)
+            translateY = if (scaledHeight <= height) (height - scaledHeight) / 2f else translateY.coerceIn(height - scaledHeight, 0f)
+        }
+
+        private fun applyTransform() {
+            val content = canvasContent ?: return
+            val scale = fitScale * zoom
+            content.pivotX = 0f
+            content.pivotY = 0f
+            content.scaleX = scale
+            content.scaleY = scale
+            content.translationX = translateX
+            content.translationY = translateY
+        }
     }
 
     private fun buildExpressivePage(tab: String): ComposeView = ComposeView(this).apply {
@@ -569,8 +829,11 @@ class MainActivity : ComponentActivity() {
             val revision = expressiveRevision.intValue
             if (revision >= 0) {
                 val copy = PassengerScreenCopy(::tr)
-                RideCompanionExpressiveTheme(isDark = PassengerDisplaySettings.isNightMode(this@MainActivity)) {
-                    when (tab) {
+                val baseDensity = LocalDensity.current
+                val textScale = if (tab == "Fun") 1f else PassengerDisplaySettings.textScale(this@MainActivity)
+                CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, baseDensity.fontScale * textScale)) {
+                    RideCompanionExpressiveTheme(isDark = PassengerDisplaySettings.isNightMode(this@MainActivity)) {
+                        when (tab) {
                         "Home" -> PassengerHomeScreen(
                             state = expressiveHomeState(),
                             copy = copy,
@@ -705,6 +968,7 @@ class MainActivity : ComponentActivity() {
                             ),
                             modifier = Modifier.fillMaxSize(),
                         )
+                        }
                     }
                 }
             }
@@ -868,6 +1132,10 @@ class MainActivity : ComponentActivity() {
             "Playlists" -> PassengerMusicCategory.PLAYLISTS
             else -> PassengerMusicCategory.ALL
         }
+        fun normalizeSearchQuery(value: String) = value.trim().replace(Regex("\\s+"), " ")
+        val submittedSearchQuery = catalogParent.removePrefix("search:")
+        val searchDraftOutOfSync = catalogParent.startsWith("search:") &&
+            !normalizeSearchQuery(musicSearchDraft).equals(normalizeSearchQuery(submittedSearchQuery), ignoreCase = true)
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
         val quickPicks = mutableListOf<PassengerQuickPick>()
         val picks = savedMusicPicks?.optJSONArray("picks")
@@ -900,6 +1168,7 @@ class MainActivity : ComponentActivity() {
             phoneConnected = playerConnected,
             mySpotiReady = appearanceReady,
             query = musicSearchDraft,
+            searchDraftOutOfSync = searchDraftOutOfSync,
             category = category,
             categoryLabels = mapOf(
                 PassengerMusicCategory.ALL to tr("All"),
@@ -4687,6 +4956,15 @@ class MainActivity : ComponentActivity() {
         ).apply { setPadding(0, dp(6), 0, 0) })
         root.addView(welcomeCard, panelParams(top = 2))
 
+        val tipsCard = panel()
+        tipsCard.addView(sectionHeading("First-time setup", "Connect MySpoti, then bring the passenger tablet online."))
+        tipsCard.addView(text(
+            "1. Open MySpoti on this phone, connect Android Auto, and start playback.\n2. Enable Notification access for MySpoti controls and optional ride-end reset.\n3. Start the phone bridge and allow Nearby devices when Android asks.\n4. Enter the six-digit pairing code on the tablet. Keep this bridge running during rides.",
+            14f,
+            MUTED,
+        ).apply { setPadding(0, dp(10), 0, 0) })
+        root.addView(tipsCard, panelParams(top = 10))
+
         val previewCard = panel()
         previewCard.addView(sectionHeading(
             tr("Preview the passenger tablet"),
@@ -4713,8 +4991,6 @@ class MainActivity : ComponentActivity() {
         }
         pairingCard.addView(codeLabel)
         pairingCard.addView(text("Enter this six-digit code on the tablet.", 14f, MUTED))
-        root.addView(pairingCard, panelParams(top = 12))
-
         val musicAccessCard = panel()
         musicAccessCard.addView(sectionHeading("Notification access", "Needed for MySpoti playback controls and optional ride-end reset. Android asks you to enable this access on its own screen."))
         val accessStatus = text("", 14f, MUTED).apply {
@@ -4746,7 +5022,7 @@ class MainActivity : ComponentActivity() {
             prefs.edit().putString("pairing_pin", nextPin).remove("paired_addresses").apply()
             stopService(Intent(this, PixelBridgeService::class.java))
             root.findViewWithTag<TextView>("pair-code")?.text = nextPin
-            accessStatus.text = "The previous tablet pairing was cleared. Start the bridge again to pair."
+            pixelBridgeStatus?.text = "The previous tablet pairing was cleared. Start the bridge again, then enter the new code on the tablet."
         }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(8) })
         passengerNotificationStatus = text("", 13f, MUTED).apply {
             setPadding(0, dp(11), 0, dp(4))
@@ -4760,10 +5036,11 @@ class MainActivity : ComponentActivity() {
             setPadding(0, dp(6), 0, 0)
         })
         root.addView(bridgeCard, panelParams(top = 12))
+        root.addView(pairingCard, panelParams(top = 12))
 
         val resetCard = panel().apply { background = roundedBackground(SOFT_GREEN, 21) }
         resetCard.addView(sectionHeading("Ready for the next passenger?", "Clear rider choices on the tablet without stopping MySpoti."))
-        pixelResetStatus = text(
+        val resetStatus = text(
             prefs.getString("tablet_reset_status", "Tap Next passenger after the rider exits to reset the tablet.").orEmpty(),
             14f,
             MUTED,
@@ -4771,7 +5048,7 @@ class MainActivity : ComponentActivity() {
             setPadding(0, dp(9), 0, dp(3))
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        resetCard.addView(pixelResetStatus)
+        pixelResetStatus = resetStatus
         val automaticReset = Switch(this).apply {
             text = "Reset on a ride-end notice"
             textSize = scaled(15f)
@@ -4829,8 +5106,6 @@ class MainActivity : ComponentActivity() {
             13f,
             MUTED,
         ).apply { setPadding(0, dp(2), 0, dp(6)) })
-        resetCard.addView(primaryButton("Next passenger · reset tablet") { resetTabletFromPixel() },
-            LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(9) })
         root.addView(resetCard, panelParams(top = 12))
 
         val profileCard = panel()
@@ -4858,17 +5133,27 @@ class MainActivity : ComponentActivity() {
         })
         root.addView(weatherCard, panelParams(top = 12))
 
-        val tipsCard = panel()
-        tipsCard.addView(sectionHeading("One-time setup", "Four steps to get the passenger tablet ready."))
-        tipsCard.addView(text("1. Open MySpoti, connect it to Android Auto, and start playback once.\n2. Set up Notification access for playback controls and optional ride-end reset.\n3. Start this bridge, then pair from the tablet.\n4. Keep the bridge running. Set Ride Companion as the tablet's Home app to open it like a launcher.", 14f, MUTED).apply {
-            setPadding(0, dp(11), 0, 0)
-        })
-        root.addView(tipsCard, panelParams(top = 12))
-
-        setContentView(ScrollView(this).apply {
+        val setupShell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(backgroundColor(PAGE))
+        }
+        setupShell.addView(ScrollView(this).apply {
             isFillViewport = true
             addView(root)
+        }, LinearLayout.LayoutParams(-1, 0, 1f))
+        val resetAction = column().apply {
+            setPadding(dp(16), dp(8), dp(16), dp(12))
+            background = roundedBackground(SOFT_GREEN, 18, LINE)
+        }
+        resetAction.addView(resetStatus, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(6)
         })
+        resetAction.addView(primaryButton("Next passenger · reset tablet") { resetTabletFromPixel() },
+            LinearLayout.LayoutParams(-1, dp(54)))
+        setupShell.addView(resetAction, LinearLayout.LayoutParams(-1, -2).apply {
+            setMargins(dp(12), dp(6), dp(12), dp(10))
+        })
+        setContentView(setupShell)
         updateNotificationAccessUi()
         pixelBridgeStatus?.text = normalizeLegacyDeviceCopy(
             prefs.getString("pixel_bridge_status", "Bridge has not been started yet.").orEmpty(),
@@ -5780,6 +6065,9 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "RideCompanionProfile"
+        private const val PREVIEW_CANVAS_WIDTH_DP = 1024
+        private const val PREVIEW_CANVAS_HEIGHT_DP = 640
+        private const val MAX_PREVIEW_ZOOM = 3f
         private const val MAX_CATALOG_ARTWORK_BASE64_CHARS = 4_000_000
         private const val MAX_CATALOG_ARTWORK_BYTES = 3_000_000
         private const val REQUEST_AD_MEDIA = 91

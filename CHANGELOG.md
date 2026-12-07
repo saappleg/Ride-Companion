@@ -1,5 +1,11 @@
 # Changelog
 
+## Version 0.5.52
+
+- Brings the phone setup sequence and passenger reset action into easier reach, and routes pairing feedback to the pairing status.
+- Makes the phone preview a zoomable tablet-shaped view, prevents stale music results from appearing under a new search, and gives passenger text sizing and screen-reader labels consistent coverage.
+- Shortens the single-column Home photo shortcuts and brings saved music picks higher on the page.
+
 ## Version 0.5.51
 
 - Adds a read-only passenger tablet preview to the phone setup screen, using the same passenger pages and saved profile details.

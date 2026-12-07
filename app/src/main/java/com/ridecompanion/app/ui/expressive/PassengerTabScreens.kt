@@ -1,7 +1,6 @@
 package com.ridecompanion.app.ui.expressive
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -120,6 +119,8 @@ data class PassengerMusicUiState(
     val phoneConnected: Boolean = false,
     val mySpotiReady: Boolean = false,
     val query: String = "",
+    /** True when the query field has changed since the displayed catalog was requested. */
+    val searchDraftOutOfSync: Boolean = false,
     val category: PassengerMusicCategory = PassengerMusicCategory.ALL,
     val categoryLabels: Map<PassengerMusicCategory, String> = emptyMap(),
     val nowPlaying: PassengerNowPlayingUi? = null,
@@ -226,7 +227,12 @@ fun PassengerHomeScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text(copy.text("Welcome aboard"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                Text(copy.text("Settle in and make the ride yours."), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    copy.text("Settle in and make the ride yours."),
+                    style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.semantics { heading() },
+                )
                 Text(copy.text("Choose music and let your driver know what would make the ride better."), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
                     copy.text(if (state.musicConnected) "MYSPOTI READY" else "PHONE NOT CONNECTED"),
@@ -237,14 +243,6 @@ fun PassengerHomeScreen(
                     Text("${copy.text("You're riding with")} ${state.driverName}", style = MaterialTheme.typography.titleMedium)
                 }
                 state.welcomeNote.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
-            }
-        }
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                HomeShortcut(copy, "Music", "Pick a song or playlist", onClick = { actions.onOpenTab(PassengerTab.MUSIC) }, modifier = Modifier.fillMaxWidth())
-                HomeShortcut(copy, "Comfort", "Share your preferences or request help", onClick = { actions.onOpenTab(PassengerTab.COMFORT) }, modifier = Modifier.fillMaxWidth())
-                HomeShortcut(copy, "Games & breaks", "Play a quick game or take a quiet break", onClick = { actions.onOpenTab(PassengerTab.FUN) }, modifier = Modifier.fillMaxWidth())
-                HomeShortcut(copy, "Local tips and ride information", "A little local context for your trip.", onClick = { actions.onOpenTab(PassengerTab.INFO) }, modifier = Modifier.fillMaxWidth())
             }
         }
         if (state.quickPicks.isNotEmpty()) {
@@ -260,6 +258,14 @@ fun PassengerHomeScreen(
                         }
                     }
                 }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                HomeShortcut(copy, "Music", "Pick a song or playlist", onClick = { actions.onOpenTab(PassengerTab.MUSIC) }, modifier = Modifier.fillMaxWidth())
+                HomeShortcut(copy, "Comfort", "Share your preferences or request help", onClick = { actions.onOpenTab(PassengerTab.COMFORT) }, modifier = Modifier.fillMaxWidth())
+                HomeShortcut(copy, "Games & breaks", "Play a quick game or take a quiet break", onClick = { actions.onOpenTab(PassengerTab.FUN) }, modifier = Modifier.fillMaxWidth())
+                HomeShortcut(copy, "Local tips and ride information", "A little local context for your trip.", onClick = { actions.onOpenTab(PassengerTab.INFO) }, modifier = Modifier.fillMaxWidth())
             }
         }
         state.weather?.let { weather ->
@@ -307,27 +313,21 @@ private fun HomeShortcut(
         else -> com.ridecompanion.app.R.drawable.ride_info
     }
     Card(
-        modifier = modifier.heightIn(min = 208.dp).clickable(onClick = onClick),
-        shape = RoundedCornerShape(24.dp),
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 144.dp),
+        shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
         Column {
             Image(
                 painter = painterResource(imageRes),
-                contentDescription = copy.text(detailKey),
+                contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxWidth().height(136.dp),
+                modifier = Modifier.fillMaxWidth().height(84.dp),
             )
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(copy.text(titleKey), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 Text(copy.text(detailKey), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                val actionKey = when (titleKey) {
-                    "Music" -> "Browse music"
-                    "Comfort" -> "Choose comfort"
-                    "Games & breaks" -> "Play now"
-                    else -> "Local tips"
-                }
-                Text(copy.text(actionKey), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             }
         }
     }
@@ -349,9 +349,9 @@ fun PassengerMusicScreen(
             ScreenHeading(copy.text("Music"), copy.text("Search MySpoti by song, artist, album, or playlist."))
         }
         item {
-            if (!state.phoneConnected) {
+            if (!state.phoneConnected && !state.searchDraftOutOfSync) {
                 MessageSection(copy.text("Connect the phone to browse MySpoti."), isError = true)
-            } else if (!state.mySpotiReady) {
+            } else if (state.phoneConnected && !state.mySpotiReady) {
                 MessageSection(copy.text("MySpoti session not active"), copy.text("Open MySpoti on your phone"), isError = false)
             }
         }
@@ -409,31 +409,46 @@ fun PassengerMusicScreen(
                 if (state.showBrowseBack) OutlinedButton(onClick = actions.onBrowseBack) { Text(copy.text("Back")) }
             }
         }
-        if (state.isLoading) {
+        if (state.searchDraftOutOfSync) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    Text(copy.text(if (state.isLoadingMore) "Loading more music…" else "Searching music…"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!state.phoneConnected) {
+                    MessageSection(copy.text(state.errorKey ?: "Connect the phone to browse MySpoti."), isError = true)
+                } else {
+                    val messageKey = when {
+                        state.query.isNotBlank() -> "Tap Search to load this query."
+                        state.results.isNotEmpty() -> "Enter a search to replace these results."
+                        else -> "Choose an artist, album, playlist, or song."
+                    }
+                    MessageSection(copy.text(messageKey))
                 }
             }
-        }
-        state.errorKey?.takeIf { state.phoneConnected }?.let { key -> item { MessageSection(copy.text(key), isError = true) } }
-        if (state.results.isNotEmpty()) {
-            item { Text(state.resultCountLabel.ifBlank { copy.text("Choose an artist, album, playlist, or song.") }, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            items(state.results, key = { it.id }) { result ->
-                MusicResultRow(result, copy, onClick = { actions.onSelectItem(result) })
-            }
-            if (state.hasMore) {
+        } else {
+            if (state.isLoading) {
                 item {
-                    FilledTonalButton(onClick = actions.onLoadMore, enabled = !state.isLoading, modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
-                        Text(copy.text(if (state.isLoadingMore) "Loading more music…" else "More results"))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(copy.text(if (state.isLoadingMore) "Loading more music…" else "Searching music…"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
-        } else if (!state.isLoading && state.query.isNotBlank()) {
-            item { MessageSection(copy.text(state.messageKey ?: "No matches. Try another spelling or browse the library.")) }
-        } else if (!state.isLoading && state.phoneConnected) {
-            item { MessageSection(copy.text(state.messageKey ?: "Choose an artist, album, playlist, or song.")) }
+            state.errorKey?.takeIf { state.phoneConnected }?.let { key -> item { MessageSection(copy.text(key), isError = true) } }
+            if (state.results.isNotEmpty()) {
+                item { Text(state.resultCountLabel.ifBlank { copy.text("Choose an artist, album, playlist, or song.") }, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                items(state.results, key = { it.id }) { result ->
+                    MusicResultRow(result, copy, onClick = { actions.onSelectItem(result) })
+                }
+                if (state.hasMore) {
+                    item {
+                        FilledTonalButton(onClick = actions.onLoadMore, enabled = !state.isLoading, modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
+                            Text(copy.text(if (state.isLoadingMore) "Loading more music…" else "More results"))
+                        }
+                    }
+                }
+            } else if (!state.isLoading && state.query.isNotBlank()) {
+                item { MessageSection(copy.text(state.messageKey ?: "No matches. Try another spelling or browse the library.")) }
+            } else if (!state.isLoading && state.phoneConnected) {
+                item { MessageSection(copy.text(state.messageKey ?: "Choose an artist, album, playlist, or song.")) }
+            }
         }
     }
 }
@@ -640,7 +655,7 @@ fun PassengerInfoScreen(
             item {
                 InfoSection(title = copy.text("Display & language")) {
                     SettingRow(copy.text("Appearance"), display.appearanceLabel) {
-                        Switch(checked = display.nightMode, onCheckedChange = { actions.onToggleNightMode() }, modifier = Modifier.semantics { contentDescription = copy.text("Night screen brightness") })
+                        Switch(checked = display.nightMode, onCheckedChange = { actions.onToggleNightMode() }, modifier = Modifier.semantics { contentDescription = copy.text("Appearance") })
                     }
                     HorizontalDivider()
                     SettingRow(copy.text("Change passenger language"), display.languageLabel) {
