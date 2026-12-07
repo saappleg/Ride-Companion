@@ -404,7 +404,7 @@ class PassengerGamesActivity : Activity() {
         status.addView(scoreLabel)
         questionCard.addView(status)
 
-        questionLabel = label("", 22f, INK, bold = true).apply { setPadding(0, dp(19), 0, dp(13)) }
+        questionLabel = label("", 24f, INK, bold = true).apply { setPadding(0, dp(19), 0, dp(16)) }
         questionCard.addView(questionLabel)
         answersPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         questionCard.addView(answersPanel)
@@ -453,15 +453,36 @@ class PassengerGamesActivity : Activity() {
         nextButton.visibility = View.GONE
         answersPanel.removeAllViews()
         answersPanel.visibility = View.VISIBLE
-        question.answers.forEachIndexed { index, answer ->
-            val answerButton = button(answer, quiet = true) { chooseAnswer(index) }.apply {
+        question.answers.chunked(2).forEachIndexed { rowIndex, answers ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(10), dp(14), dp(10))
-                minHeight = dp(54)
-                textSize = scaled(16f)
             }
-            answersPanel.addView(answerButton, LinearLayout.LayoutParams(-1, -2).apply {
-                if (index > 0) topMargin = dp(8)
+            answers.forEachIndexed { columnIndex, answer ->
+                val answerIndex = rowIndex * 2 + columnIndex
+                val answerButton = button("${answerIndex + 1}.  $answer", quiet = true) {
+                    chooseAnswer(answerIndex)
+                }.apply {
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    setPadding(dp(18), dp(12), dp(16), dp(12))
+                    minHeight = dp(96)
+                    textSize = scaled(17f)
+                    setSingleLine(false)
+                    setLineSpacing(dp(2).toFloat(), 1f)
+                    contentDescription = "${answerIndex + 1}. $answer"
+                    tag = answerIndex
+                }
+                row.addView(answerButton, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    if (columnIndex > 0) marginStart = dp(10)
+                })
+            }
+            if (answers.size == 1) {
+                row.addView(View(this), LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    marginStart = dp(10)
+                })
+            }
+            answersPanel.addView(row, LinearLayout.LayoutParams(-1, -2).apply {
+                if (rowIndex > 0) topMargin = dp(10)
             })
         }
         questionLabel.announceForAccessibility("${progressLabel.text}. ${question.prompt}")
@@ -474,16 +495,20 @@ class PassengerGamesActivity : Activity() {
         val question = questions[questionIndex]
         val isCorrect = index == question.correctIndex
         if (isCorrect) score++
-        for (childIndex in 0 until answersPanel.childCount) {
-            val answer = answersPanel.getChildAt(childIndex) as Button
-            answer.isEnabled = false
-            val answerFill = when {
-                childIndex == question.correctIndex -> SOFT_GREEN
-                childIndex == index -> SOFT_RED
-                else -> Color.WHITE
+        for (rowIndex in 0 until answersPanel.childCount) {
+            val row = answersPanel.getChildAt(rowIndex) as? LinearLayout ?: continue
+            for (choiceIndex in 0 until row.childCount) {
+                val answer = row.getChildAt(choiceIndex) as? Button ?: continue
+                val answerIndex = answer.tag as? Int ?: continue
+                answer.isEnabled = false
+                val answerFill = when {
+                    answerIndex == question.correctIndex -> SOFT_GREEN
+                    answerIndex == index -> SOFT_RED
+                    else -> Color.WHITE
+                }
+                answer.background = RideButtonStyle.surface(this, answerFill, LINE, 18)
+                answer.setTextColor(color(if (answerIndex == question.correctIndex) GREEN else INK))
             }
-            answer.background = RideButtonStyle.surface(this, answerFill, LINE, 14)
-            answer.setTextColor(color(if (childIndex == question.correctIndex) GREEN else INK))
         }
         scoreLabel.text = "${labelText("SCORE")} $score"
         feedbackLabel.text = if (question.explanation.isBlank()) {

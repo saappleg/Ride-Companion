@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -221,12 +220,12 @@ fun PassengerHomeScreen(
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = PaddingValues(horizontal = 28.dp, vertical = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(copy.text("RIDE MODE"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text(copy.text("Welcome aboard"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 Text(copy.text("Settle in and make the ride yours."), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
                 Text(copy.text("Choose music and let your driver know what would make the ride better."), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
@@ -241,15 +240,11 @@ fun PassengerHomeScreen(
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
-                HomeShortcut(copy, "Music", "Pick a song or playlist", onClick = { actions.onOpenTab(PassengerTab.MUSIC) }, modifier = Modifier.weight(1f))
-                HomeShortcut(copy, "Comfort", "Share your preferences or request help", onClick = { actions.onOpenTab(PassengerTab.COMFORT) }, modifier = Modifier.weight(1f))
-            }
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
-                HomeShortcut(copy, "Games & breaks", "Play a quick game or take a quiet break", onClick = { actions.onOpenTab(PassengerTab.FUN) }, modifier = Modifier.weight(1f))
-                HomeShortcut(copy, "Local tips and ride information", "A little local context for your trip.", onClick = { actions.onOpenTab(PassengerTab.INFO) }, modifier = Modifier.weight(1f))
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                HomeShortcut(copy, "Music", "Pick a song or playlist", onClick = { actions.onOpenTab(PassengerTab.MUSIC) }, modifier = Modifier.fillMaxWidth())
+                HomeShortcut(copy, "Comfort", "Share your preferences or request help", onClick = { actions.onOpenTab(PassengerTab.COMFORT) }, modifier = Modifier.fillMaxWidth())
+                HomeShortcut(copy, "Games & breaks", "Play a quick game or take a quiet break", onClick = { actions.onOpenTab(PassengerTab.FUN) }, modifier = Modifier.fillMaxWidth())
+                HomeShortcut(copy, "Local tips and ride information", "A little local context for your trip.", onClick = { actions.onOpenTab(PassengerTab.INFO) }, modifier = Modifier.fillMaxWidth())
             }
         }
         if (state.quickPicks.isNotEmpty()) {
@@ -312,7 +307,7 @@ private fun HomeShortcut(
         else -> com.ridecompanion.app.R.drawable.ride_info
     }
     Card(
-        modifier = modifier.heightIn(min = 190.dp).clickable(onClick = onClick),
+        modifier = modifier.heightIn(min = 208.dp).clickable(onClick = onClick),
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
@@ -321,7 +316,7 @@ private fun HomeShortcut(
                 painter = painterResource(imageRes),
                 contentDescription = copy.text(detailKey),
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxWidth().height(126.dp),
+                modifier = Modifier.fillMaxWidth().height(136.dp),
             )
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(copy.text(titleKey), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
@@ -451,7 +446,7 @@ private fun NowPlayingSection(
 ) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
         Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Artwork(state.artwork, modifier = Modifier.size(68.dp))
+            Artwork(state.artwork, modifier = Modifier.size(80.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(state.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(state.artist, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onPrimaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -481,8 +476,8 @@ private fun MusicResultRow(item: PassengerMusicItem, copy: PassengerScreenCopy, 
         enabled = !item.isStarting && item.id.isNotBlank() && (item.browsable || item.playable),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
-        Row(modifier = Modifier.fillMaxWidth().heightIn(min = 82.dp).padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Artwork(item.artwork, modifier = Modifier.size(60.dp))
+        Row(modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp).padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Artwork(item.artwork, modifier = Modifier.size(72.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(item.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(item.subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -529,22 +524,17 @@ fun PassengerComfortScreen(
                 Text(copy.text("These requests go to your driver right away."), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        items(state.requests.chunked(3)) { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                row.forEach { request ->
-                    Card(
-                        onClick = { actions.onQuickRequest(request) },
-                        enabled = !state.isSending,
-                        modifier = Modifier.weight(1f).height(112.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-                    ) {
-                        Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                            Text(copy.text(request.labelKey), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Text(copy.text("Tap to send"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                        }
-                    }
+        items(state.requests, key = { it.id }) { request ->
+            Card(
+                onClick = { actions.onQuickRequest(request) },
+                enabled = !state.isSending,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 84.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 15.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(copy.text(request.labelKey), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    Text(copy.text("Tap to send"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 }
-                repeat((3 - row.size).coerceAtLeast(0)) { Spacer(Modifier.weight(1f)) }
             }
         }
         state.statusKey?.let { key -> item { MessageSection(copy.text(key), isError = state.statusIsError) } }
@@ -679,7 +669,7 @@ fun PassengerInfoScreen(
 @Composable
 private fun ProfilePortrait(photo: ImageBitmap?, driverName: String) {
     Surface(
-        modifier = Modifier.size(116.dp).clip(CircleShape),
+        modifier = Modifier.size(136.dp).clip(CircleShape),
         color = MaterialTheme.colorScheme.secondaryContainer,
         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
     ) {
@@ -695,7 +685,7 @@ private fun ProfilePortrait(photo: ImageBitmap?, driverName: String) {
 
 @Composable
 private fun SettingRow(title: String, value: String, control: @Composable () -> Unit) {
-    Row(modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(modifier = Modifier.fillMaxWidth().heightIn(min = 68.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             Text(value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

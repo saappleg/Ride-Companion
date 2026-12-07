@@ -1,5 +1,10 @@
 # Changelog
 
+## Version 0.5.51
+
+- Adds a read-only passenger tablet preview to the phone setup screen, using the same passenger pages and saved profile details.
+- Makes passenger shortcuts, comfort requests, playback artwork, settings, and trivia choices easier to see and use with larger vertically stacked controls.
+
 ## Version 0.5.50
 
 - Adds a GitHub Releases update feed, low-frequency background checks, APK verification and an Android installer handoff for both phone and tablet.

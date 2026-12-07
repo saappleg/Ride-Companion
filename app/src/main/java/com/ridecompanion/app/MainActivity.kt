@@ -47,6 +47,7 @@ import android.widget.Toast
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.graphics.asImageBitmap
@@ -151,6 +152,12 @@ class MainActivity : ComponentActivity() {
     private var pendingRequestIsPreferences = false
     private var passengerRoot: View? = null
     private var activePassengerTab = "Home"
+    private var phoneTabletPreviewMode = false
+    private val phoneTabletPreviewBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            exitPhoneTabletPreview()
+        }
+    }
     private var renderedNightMode = false
     private var tabContentHost: FrameLayout? = null
     private var tabNavigationBar: View? = null
@@ -322,6 +329,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        onBackPressedDispatcher.addCallback(this, phoneTabletPreviewBackCallback)
         window.requestFeature(android.view.Window.FEATURE_NO_TITLE)
         renderedNightMode = PassengerDisplaySettings.isNightMode(this)
         window.statusBarColor = backgroundColor(PAGE)
@@ -336,7 +344,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && isTablet) applyTabletFullscreen()
+        if (hasFocus && (isTablet || phoneTabletPreviewMode)) applyTabletFullscreen()
     }
 
     private fun applyTabletFullscreen() {
@@ -358,6 +366,68 @@ class MainActivity : ComponentActivity() {
                     View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
                     View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
                     View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        }
+    }
+
+    private fun restorePhoneSystemBars() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.decorView.windowInsetsController?.show(
+                android.view.WindowInsets.Type.statusBars() or android.view.WindowInsets.Type.navigationBars(),
+            )
+        }
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+            View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+    }
+
+    private fun showPhoneTabletPreview() {
+        if (isTablet || phoneTabletPreviewMode) return
+        phoneTabletPreviewMode = true
+        phoneTabletPreviewBackCallback.isEnabled = true
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        savedMusicPicks = runCatching { JSONObject(prefs.getString("tablet_music_picks_payload", "").orEmpty()) }.getOrNull()
+        savedLocalGuide = runCatching { JSONObject(prefs.getString("tablet_local_guide_payload", "").orEmpty()) }.getOrNull()
+        passengerTextScaleLevel = prefs.getInt(
+            "passenger_text_scale_level",
+            if (prefs.getBoolean("large_passenger_text", false)) 1 else 0,
+        ).coerceIn(0, 2)
+        driverProfileValues = DRIVER_PROFILE_KEYS.associateWith { key -> prefs.getString(key, "").orEmpty() }
+        quietForRide = prefs.getBoolean("quiet_for_ride", false)
+        expressiveDriverReply = prefs.getString(PREF_LAST_DRIVER_REPLY_TEXT, "").orEmpty()
+        loadFreshWeather(prefs)
+        loadExpressiveProfilePhoto()
+        activePassengerTab = "Home"
+        val previewRoot = buildPassengerScreen()
+        passengerRoot = previewRoot
+        setContentView(previewRoot)
+        applyTabletFullscreen()
+        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+        previewRoot.isFocusableInTouchMode = true
+        previewRoot.requestFocus()
+    }
+
+    private fun exitPhoneTabletPreview() {
+        if (!phoneTabletPreviewMode) return
+        phoneTabletPreviewMode = false
+        phoneTabletPreviewBackCallback.isEnabled = false
+        passengerRoot?.let(::disposePreviewCompositions)
+        passengerRoot = null
+        tabContentHost = null
+        tabNavigationBar = null
+        tabPages.clear()
+        tabPageBuilders.clear()
+        tabItems.clear()
+        restorePhoneSystemBars()
+        showPixelSetup()
+    }
+
+    private fun disposePreviewCompositions(view: View) {
+        if (view is ComposeView) {
+            view.disposeComposition()
+            return
+        }
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) disposePreviewCompositions(view.getChildAt(index))
         }
     }
 
@@ -397,6 +467,11 @@ class MainActivity : ComponentActivity() {
             setBackgroundColor(backgroundColor(PAGE))
             clipToPadding = false
         }
+        if (phoneTabletPreviewMode && !isTablet) {
+            shell.addView(buildPhoneTabletPreviewHeader(), LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(dp(14), dp(8), dp(14), dp(8))
+            })
+        }
         shell.addView(tabContentHost, LinearLayout.LayoutParams(-1, 0, 1f))
 
         val compact = resources.configuration.screenWidthDp < 840
@@ -414,7 +489,7 @@ class MainActivity : ComponentActivity() {
                         artist = tr(currentTrackArtist),
                         artwork = currentTrackArtworkBitmap?.takeIf { !it.isRecycled }?.asImageBitmap(),
                         isPlaying = currentTrackPlaying,
-                        controlsEnabled = playerConnected && musicAvailable,
+                        controlsEnabled = playerConnected && musicAvailable && !phoneTabletPreviewMode,
                     )
                     RideCompanionExpressiveTheme(isDark = PassengerDisplaySettings.isNightMode(this@MainActivity)) {
                         PassengerBottomDock(
@@ -430,18 +505,20 @@ class MainActivity : ComponentActivity() {
                                 onTabSelected = { selected ->
                                     val tab = passengerTabName(selected)
                                     showPassengerTab(tab)
-                                    if (tab == "Info") registerDeveloperPanelTap()
+                                    if (tab == "Info" && isTablet) registerDeveloperPanelTap()
                                 },
-                                onOpenMediaControls = { showMediaPopup() },
-                                onPrevious = { sendControl("previous") },
-                                onTogglePlayback = { sendControl("toggle") },
-                                onNext = { sendControl("next") },
-                                onBrightnessNight = { showBrightnessPicker() },
-                                onTextSize = { cyclePassengerTextScale() },
-                                onLanguage = { choosePassengerLanguage() },
+                                onOpenMediaControls = { if (!phoneTabletPreviewMode) showMediaPopup() },
+                                onPrevious = { if (!phoneTabletPreviewMode) sendControl("previous") },
+                                onTogglePlayback = { if (!phoneTabletPreviewMode) sendControl("toggle") },
+                                onNext = { if (!phoneTabletPreviewMode) sendControl("next") },
+                                onBrightnessNight = { if (!phoneTabletPreviewMode) showBrightnessPicker() },
+                                onTextSize = { if (!phoneTabletPreviewMode) cyclePassengerTextScale() },
+                                onLanguage = { if (!phoneTabletPreviewMode) choosePassengerLanguage() },
                                 onRestMode = {
-                                    setQuietForRide(true)
-                                    startActivity(Intent(this@MainActivity, RestModeActivity::class.java))
+                                    if (!phoneTabletPreviewMode) {
+                                        setQuietForRide(true)
+                                        startActivity(Intent(this@MainActivity, RestModeActivity::class.java))
+                                    }
                                 },
                             ),
                         )
@@ -461,6 +538,30 @@ class MainActivity : ComponentActivity() {
         return shell
     }
 
+    private fun buildPhoneTabletPreviewHeader(): View {
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(4), dp(12), dp(4))
+            background = roundedBackground(SOFT_GREEN, 16, LINE)
+        }
+        val copy = column().apply {
+            addView(text(tr("Tablet preview · read-only"), 15f, INK, bold = true))
+            addView(text(tr("Preview taps won't change the tablet."), 12f, MUTED))
+        }
+        header.addView(copy, LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(Switch(this).apply {
+            text = tr("Show preview")
+            textSize = scaled(13f)
+            setTextColor(color(INK))
+            isChecked = true
+            setOnCheckedChangeListener { _, enabled ->
+                if (!enabled) exitPhoneTabletPreview()
+            }
+        }, LinearLayout.LayoutParams(-2, dp(54)))
+        return header
+    }
+
     private fun buildExpressivePage(tab: String): ComposeView = ComposeView(this).apply {
         setBackgroundColor(backgroundColor(PAGE))
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
@@ -476,14 +577,23 @@ class MainActivity : ComponentActivity() {
                             actions = PassengerHomeActions(
                                 onOpenTab = { showPassengerTab(passengerTabName(it)) },
                                 onSearchQuickPick = { pick ->
-                                    musicSearchDraft = pick.query
-                                    showPassengerTab("Music")
-                                    searchMusic(pick.query)
+                                    if (phoneTabletPreviewMode) {
+                                        musicSearchDraft = pick.query
+                                        showPassengerTab("Music")
+                                    } else {
+                                        musicSearchDraft = pick.query
+                                        showPassengerTab("Music")
+                                        searchMusic(pick.query)
+                                    }
                                 },
-                                onToggleQuietMode = { setQuietForRide(!quietForRide) },
+                                onToggleQuietMode = {
+                                    if (!phoneTabletPreviewMode) setQuietForRide(!quietForRide)
+                                },
                                 onOpenRestMode = {
-                                    setQuietForRide(true)
-                                    startActivity(Intent(this@MainActivity, RestModeActivity::class.java))
+                                    if (!phoneTabletPreviewMode) {
+                                        setQuietForRide(true)
+                                        startActivity(Intent(this@MainActivity, RestModeActivity::class.java))
+                                    }
                                 },
                             ),
                             modifier = Modifier.fillMaxSize(),
@@ -497,29 +607,35 @@ class MainActivity : ComponentActivity() {
                                     updateExpressiveScreens()
                                 },
                                 onSearch = { query ->
-                                    musicSearchDraft = query
-                                    searchMusic(query)
+                                    if (!phoneTabletPreviewMode) {
+                                        musicSearchDraft = query
+                                        searchMusic(query)
+                                    }
                                 },
                                 onCategorySelected = { category ->
-                                    catalogFilter = when (category) {
-                                        PassengerMusicCategory.SONGS -> "Songs"
-                                        PassengerMusicCategory.ARTISTS -> "Artists"
-                                        PassengerMusicCategory.ALBUMS -> "Albums"
-                                        PassengerMusicCategory.PLAYLISTS -> "Playlists"
-                                        PassengerMusicCategory.ALL -> "All"
+                                    if (!phoneTabletPreviewMode) {
+                                        catalogFilter = when (category) {
+                                            PassengerMusicCategory.SONGS -> "Songs"
+                                            PassengerMusicCategory.ARTISTS -> "Artists"
+                                            PassengerMusicCategory.ALBUMS -> "Albums"
+                                            PassengerMusicCategory.PLAYLISTS -> "Playlists"
+                                            PassengerMusicCategory.ALL -> "All"
+                                        }
+                                        renderCatalogItems()
                                     }
-                                    renderCatalogItems()
                                 },
-                                onBrowse = { browseHome() },
-                                onBrowseBack = { browseBack() },
-                                onLoadMore = { moreResults() },
-                                onSelectItem = { item -> selectExpressiveMusicItem(item.id) },
-                                onTogglePlayback = { sendControl("toggle") },
-                                onPrevious = { sendControl("previous") },
-                                onNext = { sendControl("next") },
+                                onBrowse = { if (!phoneTabletPreviewMode) browseHome() },
+                                onBrowseBack = { if (!phoneTabletPreviewMode) browseBack() },
+                                onLoadMore = { if (!phoneTabletPreviewMode) moreResults() },
+                                onSelectItem = { item -> if (!phoneTabletPreviewMode) selectExpressiveMusicItem(item.id) },
+                                onTogglePlayback = { if (!phoneTabletPreviewMode) sendControl("toggle") },
+                                onPrevious = { if (!phoneTabletPreviewMode) sendControl("previous") },
+                                onNext = { if (!phoneTabletPreviewMode) sendControl("next") },
                                 onSearchQuickPick = { pick ->
-                                    musicSearchDraft = pick.query
-                                    searchMusic(pick.query)
+                                    if (!phoneTabletPreviewMode) {
+                                        musicSearchDraft = pick.query
+                                        searchMusic(pick.query)
+                                    }
                                 },
                             ),
                             modifier = Modifier.fillMaxSize(),
@@ -529,31 +645,35 @@ class MainActivity : ComponentActivity() {
                             copy = copy,
                             actions = PassengerComfortActions(
                                 onQuickRequest = { request ->
-                                    if (pendingRequestId == null) {
+                                    if (!phoneTabletPreviewMode && pendingRequestId == null) {
                                         sendRiderRequest(request.id, isPreferences = false)
                                         updateExpressiveScreens()
                                     }
                                 },
                                 onPreferenceSelected = { group, choice ->
-                                    selectedPreferences[group] = choice
-                                    updateExpressiveScreens()
+                                    if (!phoneTabletPreviewMode) {
+                                        selectedPreferences[group] = choice
+                                        updateExpressiveScreens()
+                                    }
                                 },
                                 onSendPreferences = {
-                                    sendSelectedPreferences()
-                                    updateExpressiveScreens()
+                                    if (!phoneTabletPreviewMode) {
+                                        sendSelectedPreferences()
+                                        updateExpressiveScreens()
+                                    }
                                 },
-                                onClearChoices = { clearPassengerSelections() },
+                                onClearChoices = { if (!phoneTabletPreviewMode) clearPassengerSelections() },
                             ),
                             modifier = Modifier.fillMaxSize(),
                         )
                         "Fun" -> PassengerGamesLobby(
                             copy = PassengerGamesCopy.from(this@MainActivity),
-                            onTrivia = { openGame(PassengerGamesActivity.MODE_TRIVIA) },
-                            onBrainBreak = { openGame(PassengerGamesActivity.MODE_BRAIN_BREAK) },
-                            onWordScramble = { openMiniGame(OfflineMiniGamesActivity.MODE_WORD) },
-                            onMemoryMatch = { openMiniGame(OfflineMiniGamesActivity.MODE_MEMORY) },
-                            onFindDifferences = { startActivity(Intent(this@MainActivity, SpotDifferenceActivity::class.java)) },
-                            onHighScores = { openLeaderboard() },
+                            onTrivia = { if (!phoneTabletPreviewMode) openGame(PassengerGamesActivity.MODE_TRIVIA) },
+                            onBrainBreak = { if (!phoneTabletPreviewMode) openGame(PassengerGamesActivity.MODE_BRAIN_BREAK) },
+                            onWordScramble = { if (!phoneTabletPreviewMode) openMiniGame(OfflineMiniGamesActivity.MODE_WORD) },
+                            onMemoryMatch = { if (!phoneTabletPreviewMode) openMiniGame(OfflineMiniGamesActivity.MODE_MEMORY) },
+                            onFindDifferences = { if (!phoneTabletPreviewMode) startActivity(Intent(this@MainActivity, SpotDifferenceActivity::class.java)) },
+                            onHighScores = { if (!phoneTabletPreviewMode) openLeaderboard() },
                             modifier = Modifier.fillMaxSize(),
                             textScale = PassengerDisplaySettings.textScale(this@MainActivity),
                         )
@@ -561,23 +681,27 @@ class MainActivity : ComponentActivity() {
                             state = expressiveInfoState(),
                             copy = copy,
                             actions = PassengerInfoActions(
-                                onToggleLanguage = { choosePassengerLanguage() },
-                                onToggleNightMode = { toggleExpressiveAppearance() },
+                                onToggleLanguage = { if (!phoneTabletPreviewMode) choosePassengerLanguage() },
+                                onToggleNightMode = { if (!phoneTabletPreviewMode) toggleExpressiveAppearance() },
                                 onBrightnessChanged = { value ->
-                                    expressiveBrightnessPreview = value.toInt().coerceIn(20, 100)
-                                    setPassengerBrightness(expressiveBrightnessPreview!!, persist = false)
-                                    updateExpressiveScreens()
+                                    if (!phoneTabletPreviewMode) {
+                                        expressiveBrightnessPreview = value.toInt().coerceIn(20, 100)
+                                        setPassengerBrightness(expressiveBrightnessPreview!!, persist = false)
+                                        updateExpressiveScreens()
+                                    }
                                 },
                                 onBrightnessChangeFinished = {
-                                    expressiveBrightnessPreview?.let { percent ->
-                                        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
-                                            .putInt("passenger_brightness", percent).apply()
+                                    if (!phoneTabletPreviewMode) {
+                                        expressiveBrightnessPreview?.let { percent ->
+                                            getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
+                                                .putInt("passenger_brightness", percent).apply()
+                                        }
+                                        expressiveBrightnessPreview = null
+                                        applySavedBrightness()
+                                        updateExpressiveScreens()
                                     }
-                                    expressiveBrightnessPreview = null
-                                    applySavedBrightness()
-                                    updateExpressiveScreens()
                                 },
-                                onChangeTextSize = { cyclePassengerTextScale() },
+                                onChangeTextSize = { if (!phoneTabletPreviewMode) cyclePassengerTextScale() },
                             ),
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -4562,6 +4686,21 @@ class MainActivity : ComponentActivity() {
             Color.rgb(220, 231, 221),
         ).apply { setPadding(0, dp(6), 0, 0) })
         root.addView(welcomeCard, panelParams(top = 2))
+
+        val previewCard = panel()
+        previewCard.addView(sectionHeading(
+            tr("Preview the passenger tablet"),
+            tr("See what riders see on this phone. Preview taps won't change the tablet."),
+        ))
+        previewCard.addView(Switch(this).apply {
+            text = tr("Show preview")
+            textSize = scaled(15f)
+            setTextColor(color(INK))
+            setOnCheckedChangeListener { _, enabled ->
+                if (enabled) showPhoneTabletPreview()
+            }
+        }, LinearLayout.LayoutParams(-1, dp(54)).apply { topMargin = dp(9) })
+        root.addView(previewCard, panelParams(top = 12))
 
         val pairingCard = panel()
         pairingCard.addView(text("TABLET PAIRING", 13f, GREEN, bold = true).apply {

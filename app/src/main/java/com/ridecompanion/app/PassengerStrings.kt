@@ -6,6 +6,11 @@ object PassengerStrings {
     private val spanish = mapOf(
         "A more comfortable ride" to "Un viaje más cómodo",
         "Welcome aboard" to "Bienvenido/a",
+        "Preview the passenger tablet" to "Vista previa de la tableta para pasajeros",
+        "See what riders see on this phone. Preview taps won't change the tablet." to "Mira en este teléfono lo que ven los pasajeros. Las acciones de la vista previa no cambiarán la tableta.",
+        "Tablet preview · read-only" to "Vista previa de la tableta · solo lectura",
+        "Preview taps won't change the tablet." to "Las acciones de la vista previa no cambiarán la tableta.",
+        "Show preview" to "Mostrar vista previa",
         "Music · comfort · fun" to "Música · comodidad · diversión",
         "Browse and choose a song or playlist." to "Explora y elige una canción o lista.",
         "Set ride preferences or request help." to "Indica tus preferencias o pide ayuda.",
