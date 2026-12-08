@@ -20,10 +20,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -47,7 +50,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -119,7 +124,7 @@ data class PassengerMusicItem(
 
 data class PassengerMusicUiState(
     val phoneConnected: Boolean = false,
-    val mySpotiReady: Boolean = false,
+    val bitChordReady: Boolean = false,
     val query: String = "",
     /** True when the query field has changed since the displayed catalog was requested. */
     val searchDraftOutOfSync: Boolean = false,
@@ -149,6 +154,7 @@ data class PassengerMusicActions(
     val onPrevious: () -> Unit,
     val onNext: () -> Unit,
     val onSearchQuickPick: (PassengerQuickPick) -> Unit,
+    val onRetrySearch: () -> Unit,
 )
 
 data class PassengerComfortChoice(val id: String, val labelKey: String)
@@ -237,7 +243,7 @@ fun PassengerHomeScreen(
                 )
                 Text(copy.text("Choose music and let your driver know what would make the ride better."), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
-                    copy.text(if (state.musicConnected) "MYSPOTI READY" else "PHONE NOT CONNECTED"),
+                    copy.text(if (state.musicConnected) "BITCHORD READY" else "PHONE NOT CONNECTED"),
                     style = MaterialTheme.typography.labelLarge,
                     color = if (state.musicConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -248,7 +254,7 @@ fun PassengerHomeScreen(
             }
         }
         if (state.quickPicks.isNotEmpty()) {
-            item { SectionTitle(copy.text("One-tap MySpoti picks"), copy.text("Choose a saved search, then tap a result.")) }
+            item { SectionTitle(copy.text("One-tap BitChord picks"), copy.text("Choose a saved search, then tap a result.")) }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     state.quickPicks.forEach { pick ->
@@ -348,13 +354,13 @@ fun PassengerMusicScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            ScreenHeading(copy.text("Music"), copy.text("Search MySpoti by song, artist, album, or playlist."))
+            ScreenHeading(copy.text("Music"), copy.text("Search BitChord by song, artist, album, or playlist."))
         }
         item {
             if (!state.phoneConnected && !state.searchDraftOutOfSync) {
-                MessageSection(copy.text("Connect the phone to browse MySpoti."), isError = true)
-            } else if (state.phoneConnected && !state.mySpotiReady) {
-                MessageSection(copy.text("MySpoti session not active"), copy.text("Open MySpoti on your phone"), isError = false)
+                MessageSection(copy.text("Connect the phone to browse BitChord."), isError = true)
+            } else if (state.phoneConnected && !state.bitChordReady) {
+                MessageSection(copy.text("BitChord session not active"), copy.text("Ask your driver to open BitChord for Ride Companion on the phone."), isError = false)
             }
         }
         state.nowPlaying?.let { nowPlaying ->
@@ -364,6 +370,8 @@ fun PassengerMusicScreen(
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val canSubmitSearch = state.phoneConnected && state.query.isNotBlank() &&
+                    (!state.isLoading || state.searchDraftOutOfSync)
                 Text(copy.text("Search"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                 Text(copy.text("Search songs, artists, albums, or playlists"), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -372,13 +380,17 @@ fun PassengerMusicScreen(
                         onValueChange = actions.onQueryChanged,
                         modifier = Modifier.weight(1f).heightIn(min = 58.dp),
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = { if (canSubmitSearch) actions.onSearch(state.query) },
+                        ),
                         label = { Text(copy.text("Search")) },
                         placeholder = { Text(copy.text("Search songs, artists, albums, or playlists")) },
                         shape = MaterialTheme.shapes.large,
                     )
                     Button(
                         onClick = { actions.onSearch(state.query) },
-                        enabled = state.phoneConnected && state.query.isNotBlank() && !state.isLoading,
+                        enabled = canSubmitSearch,
                         modifier = Modifier.heightIn(min = 56.dp),
                         colors = readableDisabledButtonColors(),
                     ) {
@@ -390,7 +402,7 @@ fun PassengerMusicScreen(
         if (state.quickPicks.isNotEmpty()) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(copy.text("One-tap MySpoti picks"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    Text(copy.text("One-tap BitChord picks"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                         state.quickPicks.forEach { pick ->
                             FilterChip(selected = false, onClick = { actions.onSearchQuickPick(pick) }, label = { Text(pick.label) })
@@ -417,7 +429,7 @@ fun PassengerMusicScreen(
                     enabled = state.phoneConnected,
                     colors = readableDisabledTonalButtonColors(),
                 ) {
-                    Text(copy.text("Browse MySpoti"))
+                    Text(copy.text("Browse BitChord"))
                 }
                 if (state.showBrowseBack) OutlinedButton(onClick = actions.onBrowseBack) { Text(copy.text("Back")) }
             }
@@ -425,7 +437,7 @@ fun PassengerMusicScreen(
         if (state.searchDraftOutOfSync) {
             item {
                 if (!state.phoneConnected) {
-                    MessageSection(copy.text(state.errorKey ?: "Connect the phone to browse MySpoti."), isError = true)
+                    MessageSection(copy.text(state.errorKey ?: "Connect the phone to browse BitChord."), isError = true)
                 } else {
                     val messageKey = when {
                         state.query.isNotBlank() -> "Tap Search to load this query."
@@ -444,7 +456,26 @@ fun PassengerMusicScreen(
                     }
                 }
             }
-            state.errorKey?.takeIf { state.phoneConnected }?.let { key -> item { MessageSection(copy.text(key), isError = true) } }
+            val searchFailed = state.phoneConnected && state.query.isNotBlank() && state.errorKey != null
+            state.errorKey?.takeIf { state.phoneConnected }?.let { key ->
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MessageSection(copy.text(key), isError = true)
+                        if (state.query.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = actions.onRetrySearch,
+                                enabled = !state.isLoading,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
+                            ) {
+                                Text(copy.text("Try search again"))
+                            }
+                        }
+                    }
+                }
+            }
             if (state.results.isNotEmpty()) {
                 item { Text(state.resultCountLabel.ifBlank { copy.text("Choose an artist, album, playlist, or song.") }, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 items(state.results, key = { it.id }) { result ->
@@ -462,7 +493,7 @@ fun PassengerMusicScreen(
                         }
                     }
                 }
-            } else if (!state.isLoading && state.query.isNotBlank()) {
+            } else if (!state.isLoading && state.phoneConnected && state.query.isNotBlank() && !searchFailed) {
                 item { MessageSection(copy.text(state.messageKey ?: "No matches. Try another spelling or browse the library.")) }
             } else if (!state.isLoading && state.phoneConnected) {
                 item { MessageSection(copy.text(state.messageKey ?: "Choose an artist, album, playlist, or song.")) }
@@ -521,7 +552,7 @@ private fun MusicResultRow(item: PassengerMusicItem, copy: PassengerScreenCopy, 
     val actionLabel = when {
         item.isStarting -> copy.text("Starting")
         item.playsOnTap -> copy.text("Play")
-        item.browsable -> copy.text("Browse MySpoti")
+        item.browsable -> copy.text("Browse BitChord")
         else -> copy.text("Selected")
     }
     val actionColor = when {
@@ -532,6 +563,9 @@ private fun MusicResultRow(item: PassengerMusicItem, copy: PassengerScreenCopy, 
     Card(
         onClick = onClick,
         enabled = canSelect,
+        modifier = Modifier.semantics {
+            if (item.isStarting) stateDescription = copy.text("Starting")
+        },
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             contentColor = MaterialTheme.colorScheme.onSurface,
@@ -545,6 +579,13 @@ private fun MusicResultRow(item: PassengerMusicItem, copy: PassengerScreenCopy, 
                 Text(item.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(item.subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(item.typeLabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            }
+            if (item.isStarting) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    color = actionColor,
+                    strokeWidth = 2.dp,
+                )
             }
             Text(actionLabel, style = MaterialTheme.typography.labelLarge, color = actionColor)
         }

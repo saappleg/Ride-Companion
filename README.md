@@ -1,6 +1,6 @@
 # Ride Companion
 
-Ride Companion is a native Android passenger launcher for a rideshare tablet, paired with the driver's Android phone. MySpoti stays on the phone and plays through Android Auto; the tablet browses and controls it through MySpoti's media browser service. The tablet and phone communicate over Bluetooth Low Energy, so the tablet does not need the phone hotspot.
+Ride Companion is a native Android passenger launcher for a rideshare tablet, paired with the driver's Android phone. Music runs on the phone through Android Auto. For tablet search and song selection, install the separate **BitChord for Ride Companion** build (`com.ridecompanion.bitchord`); the official BitChord app can remain installed beside it. The tablet and phone communicate over Bluetooth Low Energy, so the tablet does not need the phone hotspot.
 
 ## Build and install
 
@@ -27,6 +27,17 @@ To publish a later release, increment both `versionCode` and `versionName` in `a
 The tablet Home, Music, Comfort, Fun and Info tabs now use Compose Material 3 Expressive, with Ride Companion's forest green, warm cream, photo-led welcome page, and Android Auto charcoal dock. Music, comfort requests, profile, settings and games still call the existing app logic; the Fun lobby launches the existing offline games and high-score board. The native ad screensaver remains separate and keeps its local ad rotation, QR cards, dimming and presence behavior.
 
 The dock and media popup use a restrained frosted surface. Native backdrop blur is available only on Android 17 QPR2 (API 37.2) and above; Android 14 and other older versions use a high-contrast translucent surface. Material 3 components expose loading, empty and error states for music search, while album art is decoded off the UI thread. The original Bluetooth bridge remains responsible for phone connection and playback commands.
+
+## Version 0.5.56 — BitChord tablet search
+
+- Install the compatible [BitChord for Ride Companion release](https://github.com/saappleg/BitChord-Ride-Companion/releases) on the driver's phone. Its separate package keeps the official BitChord installation and its app data untouched.
+- The compatible build allows the Ride Companion phone app to browse and search BitChord's Media3 library. The tablet can search songs and available album, artist, and playlist results, open collections, view supplied cover art, and select tracks for playback. The phone remains the playback device and Android Auto remains the car audio route.
+- Passenger search supports the keyboard Search action, replacing an in-flight query with a newer one, paging through additional results, and retrying a failed request. A selected track shows a starting state while the phone confirms playback.
+- The connection uses BitChord's MediaLibraryService and Media3 player commands. It does not simulate taps or use Accessibility automation. The fork authorizes the Ride Companion package for this integration and retains system and Android Auto media controls.
+
+The phone and tablet still need a real-device check for Bluetooth pairing, search categories, cover art, and selected-track playback. The two APKs can be built locally with the Gradle wrapper; published updates are available through their respective GitHub releases.
+
+BitChord and this compatible fork remain under GPLv3, with the upstream source credited in the fork. The [BitChord project notice](https://github.com/kushagrasinghx/BitChord#disclaimer--legal-notice) describes the client as intended for personal research, educational, and fair-use purposes. The [YouTube Terms of Service](https://www.youtube.com/t/terms) describe listening as personal, non-commercial use unless otherwise authorized. This integration does not grant content or public-performance rights; confirm the applicable terms before using it for passenger playback during paid rides.
 
 ## Version 0.5.49
 
@@ -66,26 +77,26 @@ Long-running camera and thermal behavior, and scanning tablet QR codes with a ph
 
 ## First setup
 
-1. On the phone, install MySpoti, connect it to Android Auto, and start playback once. In Ride Companion, tap **Start / retry phone bridge**. The app requests Nearby devices permission with Android's in-app permission dialog and reports whether it is starting, advertising, paired or needs attention.
-2. Set up Notification access for MySpoti playback controls and artwork notifications. Android requires you to confirm this protected grant in system settings; Ride Companion explains why and opens the notification-listener page. Request-alert notification permission is optional.
+1. On the phone, install **BitChord for Ride Companion** from its release page, open it, connect Android Auto, and start playback once. The official BitChord app is not a compatible tablet-search target. In Ride Companion, tap **Start / retry phone bridge**. The app requests Nearby devices permission with Android's in-app permission dialog and reports whether it is starting, advertising, paired or needs attention.
+2. Optionally enable Notification access for richer BitChord playback-status/artwork sync and automatic ride-end reset. Tablet search and song playback work without it. Android requires you to confirm this protected grant in system settings; Ride Companion explains why and opens the notification-listener page. Request-alert notification permission is separate and optional.
 3. Return to Ride Companion after granting Notification access; the phone bridge starts automatically. If permissions are denied, tap **Start / retry phone bridge** again after changing your choice.
-4. Keep MySpoti connected to Android Auto. Search and browsing require its media library service to be available on the phone.
+4. Keep BitChord for Ride Companion connected to Android Auto and active on the phone. Tablet browsing and search require its MediaLibraryService to be available.
 5. On the tablet, tap **Info** seven times to open private driver setup, create or enter the driver PIN, then tap **Pair with phone** and enter the pairing code shown on the phone. Pairing is remembered for later rides.
 6. On the phone, tap **Next passenger · reset tablet** once to confirm the two devices are paired. You can also use **Next passenger** from Ride Companion's persistent phone notification. Optionally turn on **Reset on a ride-end notice** on the phone.
 7. Optionally set Ride Companion as the tablet's Home app.
-8. On the phone, **Edit passenger-facing profile** lets you set the display name, welcome note, local favorite and weather city. **Edit local recommendations** adds up to two more places, and **Set quick MySpoti picks** configures three rider-facing saved searches.
+8. On the phone, **Edit passenger-facing profile** lets you set the display name, welcome note, local favorite and weather city. **Edit local recommendations** adds up to two more places, and **Set quick BitChord picks** configures three rider-facing saved searches.
 
 ## Between passengers
 
 After the rider exits, tap **Next passenger** on the phone setup screen or its ongoing notification. If **Reset on a ride-end notice** is enabled, Ride Companion checks only explicit completion wording in Uber Driver and Lyft Driver notices on the phone. It tracks notification updates locally, stores no notice text and transmits none. These apps may not post a matching notice for every ride, so detection is best-effort and the manual reset remains available. If the tablet was offline when a ride-end reset was queued, Ride Companion clears the queued action on reconnect and asks the driver to confirm the passenger exited before tapping **Next passenger**. The tablet reconnects with a capped backoff while its app remains open.
 
-The tablet clears the previous rider's comfort selections and request state, leaves ad/rest screens, and resumes its configured ad screensaver. The next rider can use saved MySpoti picks and make fresh selections. MySpoti playback, pairing, driver profile, local recommendations, weather settings and selected ad media stay in place. The Octopus tablet continues to handle the live route.
+The tablet clears the previous rider's comfort selections and request state, leaves ad/rest screens, and resumes its configured ad screensaver. The next rider can use saved BitChord picks and make fresh selections. BitChord playback, pairing, driver profile, local recommendations, weather settings and selected ad media stay in place. The Octopus tablet continues to handle the live route.
 
 ## Passenger features
 
-- A single Android Auto-inspired bottom dock keeps Home, Music, Comfort, Fun and Info, now playing, playback, brightness, text size and language together in one row. Tap the now-playing area for a compact media popup; its artwork follows MySpoti's media session or current media notification, and Browse opens the available library.
-- Home uses photo cards, short labels and current MySpoti playback for quick access to passenger features. The photos are stored in the app, so they load offline.
-- Browse and search the MySpoti Media3 library for songs, albums, artists and playlists; select music and use playback controls while audio continues through Android Auto. Ride Companion uses the service MySpoti exposes and does not use an Accessibility service.
+- A single Android Auto-inspired bottom dock keeps Home, Music, Comfort, Fun and Info, now playing, playback, brightness, text size and language together in one row. Tap the now-playing area for a compact media popup; its artwork follows BitChord's media session or current media notification, and Browse opens the available library.
+- Home uses photo cards, short labels and current BitChord playback for quick access to passenger features. The photos are stored in the app, so they load offline.
+- Browse and search BitChord's Media3 library for songs and available album, artist and playlist results; open collections, select tracks and use playback controls while audio continues through Android Auto. Ride Companion uses the exported media service and does not use an Accessibility service.
 - Rounded, raised passenger buttons use visible tap feedback and selected states throughout the launcher and games.
 - Comfort opens with one-tap charger, luggage and stop requests, followed by music, conversation and temperature preferences. Preferences stay local until the rider taps **Send preferences**. Each sent item gets one driver notification and a clear delivery result; changing or clearing a choice does not send surprise notifications. Requests use Android Auto messaging notifications with voice reply and mark-as-read actions; the reply returns to the tablet over Bluetooth and appears in Comfort until the next passenger reset.
 - An editable driver profile and local favorite, configured on the phone and sent to the tablet over Bluetooth.
@@ -107,9 +118,9 @@ Ride Companion uses WeatherAPI.com's current conditions endpoint. A free account
 
 - Ride Companion does not combine or replace Uber, Lyft, or Mystro, and does not access their accounts or private app data. Keep trip offers, decisions, and driver workflows in their existing apps. Ride Companion handles the passenger tablet experience and optional local ride-end reset. Route display is handled by the Octopus tablet's existing feature.
 - The tablet and phone pair directly over Bluetooth. Weather uses the phone's existing internet connection; the tablet does not need a hotspot.
-- The phone requires Nearby devices permission for the BLE bridge. Request-alert notifications are optional; Notification access is a separate user-controlled grant for MySpoti playback controls and optional ride-end detection. Ride Companion explains special grants and opens the closest available settings screen. The optional ride-end detector inspects only Uber Driver and Lyft Driver notification text on-device. Android shows an ongoing notification while the bridge is active.
-- The phone bridge uses low-power BLE advertising and media-session callbacks instead of polling playback. MySpoti catalog searches run only after a rider searches, use a bounded scan if native search is unavailable, and stop when a newer request replaces them. Passenger-ad images decode off the tablet UI thread and scale near screen resolution; video ads use the tablet's video decoder while visible.
-- MySpoti's browse/search results and song selection depend on the capabilities exposed by its media browser service. Now-playing album art comes from MySpoti's media-session metadata when it includes a bitmap or local artwork URI, with the matching media notification as a fallback. Transport controls use the active MySpoti media session.
-- Install and connect both devices to confirm MySpoti browsing, song selection, playback and notification artwork with the actual phone, tablet and Android versions.
-- Confirm the phone shows “Tablet reset. Ready for the next passenger.” after tapping the reset action; then verify the tablet choices cleared, ad screensaver resumed, and MySpoti kept playing through Android Auto.
-- Try a comfort request, quiet mode, one quick MySpoti pick, local recommendations, TalkBack, and Spanish on the tablet before relying on the app during a ride.
+- The phone requires Nearby devices permission for the BLE bridge. Request-alert notifications are optional; Notification access is a separate user-controlled grant for BitChord playback-status/artwork sync and optional ride-end detection. Tablet search and song playback use the authorized Media3 browser connection and do not require Notification access. Ride Companion explains special grants and opens the closest available settings screen. The optional ride-end detector inspects only Uber Driver and Lyft Driver notification text on-device. Android shows an ongoing notification while the bridge is active.
+- The phone bridge uses low-power BLE advertising and media-session callbacks instead of polling playback. BitChord catalog searches run only after a rider searches, and a newer search replaces an older request. Passenger-ad images decode off the tablet UI thread and scale near screen resolution; video ads use the tablet's video decoder while visible.
+- Now-playing artwork comes from BitChord's media-session metadata or the matching media notification when available. Transport controls use the active BitChord media session. Tablet search and selection require the compatible fork; the official BitChord package is not granted controller access.
+- Install and connect both devices to confirm BitChord browsing, song selection, playback and notification artwork with the actual phone, tablet and Android versions.
+- Confirm the phone shows “Tablet reset. Ready for the next passenger.” after tapping the reset action; then verify the tablet choices cleared, ad screensaver resumed, and BitChord kept playing through Android Auto.
+- Try a comfort request, quiet mode, one quick BitChord pick, local recommendations, TalkBack, and Spanish on the tablet before relying on the app during a ride.

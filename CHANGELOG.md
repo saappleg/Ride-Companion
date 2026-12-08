@@ -1,5 +1,13 @@
 # Changelog
 
+## Version 0.5.56
+
+- Replaces the tablet's MySpoti integration with a side-by-side BitChord build made for Ride Companion; the official BitChord installation stays separate.
+- Adds native Media3 browse/search and selected-track playback through BitChord's media library service, with package-scoped access for Ride Companion and retained Android Auto/system controllers.
+- Improves rider search with keyboard submission, newer-query replacement while a previous search is loading, an explicit retry after search errors, and visible accessible playback-start feedback.
+- Makes Notification access optional for tablet search and song playback; it remains available for richer now-playing/artwork sync and optional ride-end reset.
+- Updates current music setup instructions and labels to BitChord while preserving prior release history.
+
 ## Version 0.5.55
 
 - Sets explicit light and night colors, focus outlines, and cursor colors for driver and rider input fields.

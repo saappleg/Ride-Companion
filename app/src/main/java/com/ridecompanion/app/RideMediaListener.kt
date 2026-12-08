@@ -33,12 +33,12 @@ class RideMediaListener : NotificationListenerService() {
         super.onListenerConnected()
         runCatching { activeNotifications.orEmpty() }
             .getOrDefault(emptyArray())
-            .filter { it.packageName in BridgeProtocol.MYSPOTI_PACKAGES }
+            .filter { it.packageName in BridgeProtocol.BITCHORD_PACKAGES }
             .forEach(::cacheMusicArtwork)
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        if (sbn.packageName in BridgeProtocol.MYSPOTI_PACKAGES) cacheMusicArtwork(sbn)
+        if (sbn.packageName in BridgeProtocol.BITCHORD_PACKAGES) cacheMusicArtwork(sbn)
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
         if (!prefs.getBoolean("auto_reset_enabled", false)) return
 
@@ -79,7 +79,7 @@ class RideMediaListener : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         RideCompletionDetector.clearNotification(sbn.packageName, sbn.key)
-        if (sbn.packageName in BridgeProtocol.MYSPOTI_PACKAGES && latestArtwork?.notificationKey == sbn.key) {
+        if (sbn.packageName in BridgeProtocol.BITCHORD_PACKAGES && latestArtwork?.notificationKey == sbn.key) {
             clearArtwork()
         }
     }
@@ -130,7 +130,7 @@ class RideMediaListener : NotificationListenerService() {
         if (sameTrack && bitmap == null && icon == null &&
             (previous?.encoded != null || lastArtworkBitmap != null || lastArtworkIcon != null)
         ) return
-        // MySpoti can post track text first and attach the cover in a later update.
+        // BitChord can post track text first and attach the cover in a later update.
         // Skip only an already encoded, unchanged image; a missing image is retried.
         if (sameTrack && previous?.encoded != null && bitmap === lastArtworkBitmap &&
             (bitmap?.generationId ?: -1) == lastArtworkBitmapGeneration && icon === lastArtworkIcon
@@ -146,7 +146,7 @@ class RideMediaListener : NotificationListenerService() {
         if (title.isBlank()) return
         artworkExecutor.execute {
             val encodeResult = runCatching { encodeArtwork(bitmap, icon) }
-            encodeResult.exceptionOrNull()?.let { Log.w(TAG, "Couldn't encode MySpoti notification artwork", it) }
+            encodeResult.exceptionOrNull()?.let { Log.w(TAG, "Couldn't encode BitChord notification artwork", it) }
             artworkHandler.post {
                 if (generation != artworkGeneration) return@post
                 latestArtwork = Artwork(sbn.key, title, artist, sessionToken, encodeResult.getOrNull())

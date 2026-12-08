@@ -168,7 +168,7 @@ private fun ColumnScope.OverviewPage(
 ) {
     PageHeading(
         title = copy.text("Driver setup"),
-        description = copy.text("Keep MySpoti on this phone for Android Auto. The tablet connects over Bluetooth."),
+        description = copy.text("BitChord for Ride Companion is a separate build from the regular BitChord app. Use it for tablet search; the tablet connects over Bluetooth."),
     )
 
     ConsoleSection(
@@ -224,7 +224,7 @@ private fun ColumnScope.OverviewPage(
             label = copy.text("Notification access"),
             message = statusOrFallback(
                 state.accessStatus,
-                "Enable access to use MySpoti playback controls and optional ride-end reset.",
+                "Optional: enable this for BitChord artwork/status sync and ride-end reset. Tablet search and playback work without it.",
             ),
             copy = copy,
         )
@@ -232,10 +232,10 @@ private fun ColumnScope.OverviewPage(
 
     ConsoleSection(
         title = copy.text("First-time setup"),
-        description = copy.text("Connect MySpoti, then pair the passenger tablet."),
+        description = copy.text("Open BitChord for Ride Companion, then pair the passenger tablet."),
     ) {
-        SetupStep(number = "1", text = copy.text("Open MySpoti, connect Android Auto, and start playback."))
-        SetupStep(number = "2", text = copy.text("Enable notification access for playback controls."))
+        SetupStep(number = "1", text = copy.text("Open BitChord for Ride Companion, connect Android Auto, and start playback."))
+        SetupStep(number = "2", text = copy.text("Optional: enable notification access for BitChord artwork and status sync. Search and song playback work without it."))
         SetupStep(number = "3", text = copy.text("Start the phone bridge and allow Nearby devices."))
         SetupStep(number = "4", text = copy.text("Enter the pairing code on the tablet."))
     }
@@ -313,10 +313,10 @@ private fun ColumnScope.ConnectPage(
         description = copy.text("Android confirms this protected permission in its own settings screen."),
     ) {
         StatusWell(
-            label = copy.text("MySpoti playback"),
+            label = copy.text("Playback status and artwork"),
             message = statusOrFallback(
                 state.accessStatus,
-                "Enable notification access for MySpoti playback controls and optional ride-end reset.",
+                "Optional: enable notification access for BitChord artwork/status sync and ride-end reset. Search and song playback work without it.",
             ),
             copy = copy,
         )
@@ -336,7 +336,7 @@ private fun ColumnScope.ConnectPage(
             label = copy.text("Request notification status"),
             message = statusOrFallback(
                 state.passengerNotificationStatus,
-                "Request alerts are not set up yet. Bluetooth pairing and MySpoti controls work without them.",
+                "Request alerts are not set up yet. Bluetooth pairing and BitChord controls work without them.",
             ),
             copy = copy,
         )
@@ -357,7 +357,7 @@ private fun ColumnScope.RidePage(
 ) {
     PageHeading(
         title = copy.text("Ride"),
-        description = copy.text("Clear rider choices between trips without stopping MySpoti."),
+        description = copy.text("Clear rider choices between trips without stopping BitChord."),
     )
 
     ConsoleSection(
@@ -424,7 +424,7 @@ private fun ColumnScope.ProfilePage(
             onClick = actions.onEditMusicPicks,
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
         ) {
-            Text(copy.text("Set quick MySpoti picks"))
+            Text(copy.text("Set quick BitChord picks"))
         }
         OutlinedButton(
             onClick = actions.onEditLocalGuide,

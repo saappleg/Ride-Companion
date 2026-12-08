@@ -10,13 +10,8 @@ object BridgeProtocol {
     val STATE_UUID: UUID = UUID.fromString("8d6b9c03-6f4b-4b2e-9d52-4b9e5d4a1000")
     val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     const val PREFS = "ride_companion"
-    const val MYSPOTI_PACKAGE = "app.myspoti"
-    val MYSPOTI_PACKAGES = linkedSetOf(
-        "$MYSPOTI_PACKAGE.dev",
-        MYSPOTI_PACKAGE,
-        "$MYSPOTI_PACKAGE.beta",
-        "$MYSPOTI_PACKAGE.stable",
-    )
+    const val BITCHORD_PACKAGE = "com.ridecompanion.bitchord"
+    val BITCHORD_PACKAGES = setOf(BITCHORD_PACKAGE)
     const val ACTION_RESET_TABLET = "com.ridecompanion.app.action.RESET_TABLET"
     const val ACTION_RESET_STATUS = "com.ridecompanion.app.action.RESET_STATUS"
     const val ACTION_RIDE_END_DETECTED = "com.ridecompanion.app.action.RIDE_END_DETECTED"

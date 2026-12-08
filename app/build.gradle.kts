@@ -26,8 +26,8 @@ android {
         applicationId = "com.ridecompanion.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 61
-        versionName = "0.5.55"
+        versionCode = 62
+        versionName = "0.5.56"
     }
 
 
@@ -73,7 +73,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.work:work-runtime:2.12.0")
-    // Media3 provides the Android Auto library and playback interface used by MySpoti.
+    // Media3 provides the Android Auto library and playback interface used by BitChord.
     implementation("androidx.media3:media3-session:1.10.1")
 
     val composeBom = platform("androidx.compose:compose-bom:2026.12.00")

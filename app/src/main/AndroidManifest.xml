@@ -16,10 +16,7 @@
     <uses-permission android:name="android.permission.CAMERA" />
 
     <queries>
-        <package android:name="app.myspoti" />
-        <package android:name="app.myspoti.dev" />
-        <package android:name="app.myspoti.beta" />
-        <package android:name="app.myspoti.stable" />
+        <package android:name="com.ridecompanion.bitchord" />
         <intent><action android:name="android.media.browse.MediaBrowserService" /></intent>
     </queries>
 

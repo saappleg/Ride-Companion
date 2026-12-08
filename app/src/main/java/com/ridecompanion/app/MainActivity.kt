@@ -132,9 +132,16 @@ class MainActivity : ComponentActivity() {
     private val catalogTimeoutHandler = Handler(Looper.getMainLooper())
     private val catalogTimeout = Runnable {
         if (catalogLoading) {
+            val searchTimedOut = catalogParent.startsWith("search:")
             catalogRequestId = null
             setCatalogLoading(false)
-            expressiveMusicMessage = "Music search took too long. Try again or ask your driver."
+            val timeoutMessage = "Music search took too long. Try again or ask your driver."
+            if (searchTimedOut) {
+                expressiveMusicSearchError = timeoutMessage
+                expressiveMusicMessage = null
+            } else {
+                expressiveMusicMessage = timeoutMessage
+            }
             catalogMessage?.text = tr("Music search took too long. Try again or ask your driver.")
             updateExpressiveScreens()
         }
@@ -190,6 +197,7 @@ class MainActivity : ComponentActivity() {
     private var expressiveComfortStatusError = false
     private var expressiveDriverReply = ""
     private var expressiveMusicMessage: String? = null
+    private var expressiveMusicSearchError: String? = null
     private data class PassengerTabItem(
         val container: LinearLayout,
         val iconChip: FrameLayout,
@@ -219,7 +227,7 @@ class MainActivity : ComponentActivity() {
     private var mediaPopupPreviousButton: ImageButton? = null
     private var mediaPopupNextButton: ImageButton? = null
     private var currentTrackTitle = "Choose your music"
-    private var currentTrackArtist = "Open Music to browse MySpoti"
+    private var currentTrackArtist = "Open Music to browse BitChord"
     private var currentTrackArtwork = ""
     private var currentTrackArtworkBitmap: android.graphics.Bitmap? = null
     @Volatile private var trackArtworkGeneration = 0
@@ -925,6 +933,9 @@ class MainActivity : ComponentActivity() {
                                         searchMusic(pick.query)
                                     }
                                 },
+                                onRetrySearch = {
+                                    if (!phoneTabletPreviewMode) searchMusic(musicSearchDraft)
+                                },
                             ),
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -1085,7 +1096,7 @@ class MainActivity : ComponentActivity() {
         restModeShortLabel = tr("Rest"),
         moreControlsDescription = tr("More display controls"),
         emptyTrackTitle = tr("Choose your music"),
-        emptyTrackArtist = tr("Open Music to browse MySpoti"),
+        emptyTrackArtist = tr("Open Music to browse BitChord"),
     )
 
     private fun expressiveHomeState(): PassengerHomeUiState {
@@ -1191,7 +1202,7 @@ class MainActivity : ComponentActivity() {
         val appearanceReady = playerConnected && musicAvailable
         return PassengerMusicUiState(
             phoneConnected = playerConnected,
-            mySpotiReady = appearanceReady,
+            bitChordReady = appearanceReady,
             query = musicSearchDraft,
             searchDraftOutOfSync = searchDraftOutOfSync,
             category = category,
@@ -1210,11 +1221,7 @@ class MainActivity : ComponentActivity() {
             showBrowseBack = catalogStack.isNotEmpty(),
             resultCountLabel = if (results.isNotEmpty()) "${results.size} ${tr("results")}" else "",
             messageKey = messageKey,
-            errorKey = when {
-                !playerConnected -> "Connect the phone to browse MySpoti."
-                currentTrackPlaybackError -> "This song couldn't play. Try another selection."
-                else -> null
-            },
+            errorKey = expressiveMusicSearchError.takeIf { !searchDraftOutOfSync },
             quickPicks = quickPicks,
         )
     }
@@ -1952,7 +1959,7 @@ class MainActivity : ComponentActivity() {
         card.addView(text("Search music", 18f, INK, bold = true).apply {
             setPadding(0, dp(18), 0, dp(3))
         })
-        card.addView(text("Search MySpoti by song, artist, album, or playlist.", 13f, MUTED))
+        card.addView(text("Search BitChord by song, artist, album, or playlist.", 13f, MUTED))
 
         val searchRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1987,7 +1994,7 @@ class MainActivity : ComponentActivity() {
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             setPadding(dp(10), 0, dp(5), 0)
             background = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
-            contentDescription = tr("Search MySpoti music")
+            contentDescription = tr("Search BitChord music")
             setOnEditorActionListener { _, actionId, event ->
                 val enterPressed = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_UP
                 if (actionId == EditorInfo.IME_ACTION_SEARCH || enterPressed) {
@@ -3289,7 +3296,7 @@ class MainActivity : ComponentActivity() {
                 notificationAccessSettingsPending = false
                 if (notificationAccessEnabled) {
                     phoneConsoleState.value = phoneConsoleState.value.copy(
-                        accessStatus = "Access enabled. Refreshing MySpoti playback access…",
+                        accessStatus = "Access enabled. Refreshing BitChord status and artwork sync…",
                     )
                     startPixelBridgeFromSetup()
                 } else {
@@ -3653,9 +3660,12 @@ class MainActivity : ComponentActivity() {
                 "error" -> {
                     val responseRequestId = data.optString("requestId")
                     if (responseRequestId.isNotBlank() && responseRequestId != catalogRequestId) return@runOnUiThread
-                    val message = data.optString("message", "MySpoti could not complete that request.")
-                    if ((catalogLoading && (responseRequestId.isBlank() || responseRequestId == catalogRequestId)) ||
-                        isBluetoothConnectionError(message)) setCatalogLoading(false)
+                    val failedCatalogRequest = catalogLoading &&
+                        (responseRequestId.isBlank() || responseRequestId == catalogRequestId)
+                    val failedSearchRequest = failedCatalogRequest && catalogParent.startsWith("search:")
+                    val message = data.optString("message", "BitChord could not complete that request.")
+                    if (failedCatalogRequest) catalogRequestId = null
+                    if (failedCatalogRequest || isBluetoothConnectionError(message)) setCatalogLoading(false)
                     val riderMessage = if (isBluetoothConnectionError(message)) {
                         "Music is unavailable right now. Please let your driver know."
                     } else passengerMusicError(message)
@@ -3666,7 +3676,12 @@ class MainActivity : ComponentActivity() {
                             .apply()
                         refreshTabletConnectionHealth()
                     }
-                    expressiveMusicMessage = riderMessage
+                    if (failedSearchRequest) {
+                        expressiveMusicSearchError = riderMessage
+                        expressiveMusicMessage = null
+                    } else {
+                        expressiveMusicMessage = riderMessage
+                    }
                     catalogMessage?.text = tr(riderMessage)
                     updateExpressiveScreens()
                     Toast.makeText(this, tr(riderMessage), Toast.LENGTH_LONG).show()
@@ -3756,14 +3771,14 @@ class MainActivity : ComponentActivity() {
                     if (!data.has("available") || data.optBoolean("statusOnly")) return@runOnUiThread
                     musicAvailable = data.optBoolean("available")
                     transportButtons.forEach { it.isEnabled = musicAvailable }
-                    connectionLabel?.text = tr(if (musicAvailable) "MYSPOTI READY" else "MYSPOTI NOT ACTIVE · OPEN ON PHONE")
+                    connectionLabel?.text = tr(if (musicAvailable) "BITCHORD READY" else "BITCHORD NOT ACTIVE · OPEN ON PHONE")
                     if (!musicAvailable) {
                         currentTrackTitle = "Music is getting ready"
                         currentTrackArtist = "Your driver may need to start playback."
                         currentTrackPlaying = false
                         currentTrackPlaybackError = false
                     } else {
-                        val title = data.optString("title").ifBlank { "MySpoti is ready" }
+                        val title = data.optString("title").ifBlank { "BitChord is ready" }
                         val artist = data.optString("artist").ifBlank { "Choose a style below" }
                         currentTrackTitle = title
                         currentTrackArtist = artist
@@ -3813,7 +3828,7 @@ class MainActivity : ComponentActivity() {
         playerConnected = connected
         connectionLabel?.text = tr(
             if (!connected) "PHONE NOT CONNECTED"
-            else if (musicAvailable) "MYSPOTI READY"
+            else if (musicAvailable) "BITCHORD READY"
             else "PHONE CONNECTED",
         )
         pairButton?.text = tr(if (connected) "Connected ✓" else "Connect phone")
@@ -3930,7 +3945,7 @@ class MainActivity : ComponentActivity() {
             normalized.contains("no readable results") -> "No matches. Try another spelling or browse the library."
             normalized.contains("unlock the phone") || normalized.contains("unlock the pixel") -> "Music search needs your driver's attention. Please ask them for help."
             normalized.contains("on the phone") || normalized.contains("on the pixel") ||
-                normalized.contains("search isn't available") || normalized.contains("couldn't open myspoti") ->
+                normalized.contains("search isn't available") || normalized.contains("couldn't open bitchord") ->
                 "Music search is temporarily unavailable. Try again or ask your driver for help."
             else -> message
         }
@@ -4034,6 +4049,10 @@ class MainActivity : ComponentActivity() {
         val append = responseOffset > 0 && responseParent == catalogParent
         val previousItemCount = catalogItems.size
         catalogParent = responseParent
+        if (responseParent.startsWith("search:")) {
+            expressiveMusicSearchError = null
+            expressiveMusicMessage = null
+        }
         catalogOffset = data.optInt("offset", 0)
         catalogPageSize = data.optInt("pageSize", 4).coerceAtLeast(1)
         catalogBackButton?.isEnabled = catalogStack.isNotEmpty()
@@ -4044,7 +4063,7 @@ class MainActivity : ComponentActivity() {
         }
         Log.i(
             "RideCompanionMusic",
-            "MySpoti catalog artwork received: ${pageItems.count { it.optString("artwork").isNotBlank() }}/${pageItems.size} items",
+            "BitChord catalog artwork received: ${pageItems.count { it.optString("artwork").isNotBlank() }}/${pageItems.size} items",
         )
         val merged = linkedMapOf<String, JSONObject>()
         if (append) catalogItems.forEach { merged[catalogItemKey(it)] = it }
@@ -4263,6 +4282,8 @@ class MainActivity : ComponentActivity() {
 
     private fun browseHome() {
         if (!playerConnected) return Toast.makeText(this, tr("Music is unavailable right now."), Toast.LENGTH_SHORT).show()
+        expressiveMusicSearchError = null
+        expressiveMusicMessage = null
         catalogStack.clear()
         catalogBackButton?.isEnabled = false
         catalogFilter = "All"
@@ -4306,7 +4327,9 @@ class MainActivity : ComponentActivity() {
         catalogResults?.removeAllViews()
         catalogFilterBar?.tag?.let { (it as? View)?.visibility = View.GONE }
         updateCatalogFilterStyles()
-        catalogMessage?.text = tr("Searching MySpoti for “$query”…")
+        catalogMessage?.text = tr("Searching BitChord for “$query”…")
+        expressiveMusicSearchError = null
+        expressiveMusicMessage = null
         catalogMoreButton?.visibility = View.GONE
         recentSearchPanel?.visibility = View.GONE
         saveRecentSearch(query)
@@ -4315,6 +4338,8 @@ class MainActivity : ComponentActivity() {
 
     private fun sendBrowse(parentId: String, offset: Int) {
         clearMusicSelectionFeedback()
+        expressiveMusicSearchError = null
+        expressiveMusicMessage = null
         if (offset == 0) {
             catalogItems = emptyList()
             catalogHasMore = false
@@ -4330,6 +4355,8 @@ class MainActivity : ComponentActivity() {
 
     private fun sendMusicSearch(query: String, offset: Int = 0) {
         clearMusicSelectionFeedback()
+        expressiveMusicSearchError = null
+        expressiveMusicMessage = null
         if (offset == 0) {
             catalogItems = emptyList()
             catalogHasMore = false
@@ -4372,7 +4399,7 @@ class MainActivity : ComponentActivity() {
         validPicks.forEachIndexed { index, (label, query) ->
             val button = secondaryButton(label) { searchMusic(query) }.apply {
                 minWidth = dp(72)
-                contentDescription = "${tr("Search MySpoti for")} $label"
+                contentDescription = "${tr("Search BitChord for")} $label"
             }
             row.addView(button, LinearLayout.LayoutParams(-2, dp(48)).apply {
                 if (index > 0) marginStart = dp(8)
@@ -4450,6 +4477,7 @@ class MainActivity : ComponentActivity() {
     private fun resetForNextPassenger() {
         clearMusicSelectionFeedback()
         developerPanelDialog?.dismiss()
+        expressiveMusicSearchError = null
         catalogHasMore = false
         setCatalogLoading(false)
         musicSearchDraft = ""
@@ -4473,7 +4501,7 @@ class MainActivity : ComponentActivity() {
         catalogOffset = 0
         catalogBackButton?.isEnabled = false
         catalogMoreButton?.visibility = View.GONE
-        catalogMessage?.text = tr("Search or browse MySpoti to choose music.")
+        catalogMessage?.text = tr("Search or browse BitChord to choose music.")
         expressiveMusicMessage = null
         expressiveDriverReply = ""
         setExpressiveComfortStatus("Choose preferences, then send them. Quick requests notify the driver.")
@@ -5092,9 +5120,9 @@ class MainActivity : ComponentActivity() {
             phoneConsoleState.value = phoneConsoleState.value.copy(
                 bridgeStatus = "Starting bridge… Pair the tablet when it appears as connected.",
                 accessStatus = if (isNotificationAccessEnabled()) {
-                    "Notification access is enabled for MySpoti playback controls and optional ride-end reset."
+                    "Notification access is enabled for BitChord status/artwork sync and optional ride-end reset."
                 } else {
-                    "Bluetooth bridge can run now. Set up notification access separately for MySpoti playback controls and optional ride-end reset."
+                    "Bluetooth bridge and BitChord search/playback can work now. Enable notification access separately for richer playback status, artwork, and optional ride-end reset."
                 },
             )
             setPhoneResetStatus(resetStatus)
@@ -5190,7 +5218,7 @@ class MainActivity : ComponentActivity() {
             passengerNotificationStatus = if (enabled) {
                 "Passenger request alerts are available."
             } else {
-                "Passenger request alerts are off. The bridge and MySpoti controls can still run."
+                "Passenger request alerts are off. The bridge and BitChord controls can still run."
             },
             passengerNotificationLabel = if (enabled) {
                 "Manage request notifications"
@@ -5203,7 +5231,7 @@ class MainActivity : ComponentActivity() {
     private fun explainNotificationAccess() {
         passengerDialogBuilder()
             .setTitle("Turn on notification access")
-            .setMessage("Android manages this access in Settings. Find Ride Companion in the Notification access list and turn on its switch, then return here. Ride Companion checks whether access is enabled automatically. This access supports MySpoti playback and optional ride-end reset; ride notice text is checked on this phone and is not stored or sent.")
+            .setMessage("Android manages this access in Settings. Find Ride Companion in the Notification access list and turn on its switch, then return here. Ride Companion checks whether access is enabled automatically. Notification access adds BitChord playback-status/artwork sync and optional ride-end reset; tablet search and song playback do not require it. Ride notice text is checked on this phone and is not stored or sent.")
             .setNegativeButton("Not now") { _, _ ->
                 pendingAutoResetEnable = false
             }
@@ -5248,7 +5276,7 @@ class MainActivity : ComponentActivity() {
     private fun updateNotificationAccessUi(enabled: Boolean = isNotificationAccessEnabled()) {
         phoneConsoleState.value = phoneConsoleState.value.copy(
             accessStatus = if (enabled) {
-                "Enabled. MySpoti playback controls can connect, and optional ride-end reset is available."
+                "Enabled. BitChord status/artwork sync and optional ride-end reset are available."
             } else {
                 "Off. Tap Enable notification access, select Ride Companion in Android Settings, and turn on its switch."
             },
@@ -5627,7 +5655,7 @@ class MainActivity : ComponentActivity() {
             return if (label.isBlank() || query.isBlank()) {
                 "Hidden from riders until both fields are filled in."
             } else {
-                "Button: $label\nMySpoti search: $query"
+                "Button: $label\nBitChord search: $query"
             }
         }
 
@@ -5665,7 +5693,7 @@ class MainActivity : ComponentActivity() {
             }
 
             val label = field("Button name", "Short text shown to riders.", "music_pick_${index}_label", 18, defaultLabels[index - 1])
-            val query = field("MySpoti search", "The search Ride Companion sends when a rider taps this pick.", "music_pick_${index}_query", 36, defaultQueries[index - 1])
+            val query = field("BitChord search", "The search Ride Companion sends when a rider taps this pick.", "music_pick_${index}_query", 36, defaultQueries[index - 1])
             val editor = passengerDialogBuilder()
                 .setTitle("Edit pick $index")
                 .setMessage("Set the passenger button and the search it opens.")
@@ -5689,7 +5717,7 @@ class MainActivity : ComponentActivity() {
                 background = roundedBackground(PAGE, 16, LINE)
             }
             card.addView(text("Pick $index", 17f, INK, bold = true))
-            card.addView(text("A saved MySpoti search for riders.", 13f, MUTED).apply {
+            card.addView(text("A saved BitChord search for riders.", 13f, MUTED).apply {
                 setPadding(0, dp(3), 0, dp(7))
             })
             val summary = text(pickSummary(index), 14f, MUTED).apply { maxLines = 3 }
@@ -5702,8 +5730,8 @@ class MainActivity : ComponentActivity() {
             })
         }
         passengerDialogBuilder()
-            .setTitle("Quick MySpoti picks")
-            .setMessage("Choose a pick to update. Riders tap it to search MySpoti, then choose a result to play.")
+            .setTitle("Quick BitChord picks")
+            .setMessage("Choose a pick to update. Riders tap it to search BitChord, then choose a result to play.")
             .setView(ScrollView(this).apply { isFillViewport = true; addView(dashboard) })
             .setNegativeButton("Done", null)
             .show()
@@ -5872,7 +5900,7 @@ class MainActivity : ComponentActivity() {
                 ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) {
                 phoneConsoleState.value = phoneConsoleState.value.copy(
-                    passengerNotificationStatus = "Request alerts remain off. The bridge and MySpoti controls are unaffected.",
+                    passengerNotificationStatus = "Request alerts remain off. The bridge and BitChord controls are unaffected.",
                 )
             }
             return
@@ -6057,7 +6085,9 @@ class MainActivity : ComponentActivity() {
         private const val DEVELOPER_PIN_HASH_KEY = "tablet_driver_pin_hash"
         private const val RECENT_SEARCHES_KEY = "music_recent_searches"
         private const val MAX_MUSIC_SEARCH_LENGTH = 80
-        private const val INITIAL_SEARCH_RESULT_COUNT = 8
+        // Fill the passenger search with several small Bluetooth pages. Keeping
+        // each page small leaves room for album-art bytes in the bridge packet.
+        private const val INITIAL_SEARCH_RESULT_COUNT = 12
         private const val PREF_AUTO_NIGHT_DIM = "auto_night_dim_enabled"
         private const val PREF_APPEARANCE = "passenger_appearance"
         private const val PREF_NIGHT_START = "night_start_minute"

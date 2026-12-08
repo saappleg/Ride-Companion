@@ -135,6 +135,7 @@ class PixelBridgeService : Service() {
             libraryBrowser = null
             libraryBrowserFuture = null
             nativeCatalogItems.clear()
+            publishPlayback()
             nativeSearchUnavailableUntilMs = System.currentTimeMillis() + NATIVE_SEARCH_RETRY_AFTER_MS
             val waiting = pendingNativeSearches.toMutableMap()
             activeNativeSearchPage?.takeIf { it.browser === controller }?.let { page ->
@@ -146,16 +147,16 @@ class PixelBridgeService : Service() {
             nativeSearchTimeouts.clear()
             waiting.entries.distinctBy { it.value.requestId }.forEach { (query, pending) ->
                 if (!isCurrentCatalogRequest(pending.requestId)) return@forEach
-                Log.i(TAG, "MySpoti native search disconnected; retrying with the library scan")
+                Log.i(TAG, "BitChord native search disconnected; retrying with the library scan")
                 ensureBrowser(
                     action = { fallbackSearch(query, pending.offset, pending.requestId) },
                     onUnavailable = {
-                        publishError("MySpoti disconnected during search. Try again.", pending.requestId)
+                        publishError("BitChord disconnected during search. Try again.", pending.requestId)
                     },
                     coalesceKey = "library-request",
                 )
             }
-            Log.w(TAG, "MySpoti's native library disconnected; next request will reconnect")
+            Log.w(TAG, "BitChord's native library disconnected; next request will reconnect")
         }
 
         override fun onSearchResultChanged(
@@ -168,8 +169,8 @@ class PixelBridgeService : Service() {
             val pending = pendingNativeSearches.remove(query) ?: return
             nativeSearchTimeouts.remove(query)?.let(handler::removeCallbacks)
             if (!isCurrentCatalogRequest(pending.requestId)) return
-            Log.i(TAG, "MySpoti native search ready for ${query.take(48)}: $itemCount items")
-            // MySpoti redoes its search for each requested page. Fetch only the prefix
+            Log.i(TAG, "BitChord native search ready for ${query.take(48)}: $itemCount items")
+            // BitChord redoes its search for each requested page. Fetch only the prefix
             // needed for this tablet page plus one item to determine hasMore.
             requestNativeSearchPage(query, pending.offset, pending.requestId)
         }
@@ -330,7 +331,7 @@ class PixelBridgeService : Service() {
         } catch (error: SecurityException) {
             currentController = null
             currentMetadata = null
-            Log.i(TAG, "Notification access is needed for MySpoti playback controls", error)
+            Log.i(TAG, "Notification access is off; notification-based BitChord artwork and session updates are unavailable", error)
             publishPlayback()
         }
     }
@@ -454,7 +455,7 @@ class PixelBridgeService : Service() {
         }
     }
 
-    private fun bridgeNotification(status: String = "Bluetooth controls for MySpoti are available to your paired tablet."): Notification {
+    private fun bridgeNotification(status: String = "Bluetooth controls for BitChord are available to your paired tablet."): Notification {
         val resetIntent = Intent(this, PixelBridgeService::class.java).setAction(BridgeProtocol.ACTION_RESET_TABLET)
         val resetPendingIntent = PendingIntent.getService(
             this,
@@ -809,15 +810,7 @@ class PixelBridgeService : Service() {
             action = command.optString("action")
             if (action in PLAYBACK_ACTIONS) playbackSelectionGeneration++
             when (action) {
-                "play" -> activeSession()?.transportControls?.play()
-                "pause" -> activeSession()?.transportControls?.pause()
-                "toggle" -> {
-                    val session = activeSession()
-                    if (session?.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING) session.transportControls.pause()
-                    else session?.transportControls?.play()
-                }
-                "next" -> activeSession()?.transportControls?.skipToNext()
-                "previous" -> activeSession()?.transportControls?.skipToPrevious()
+                "play", "pause", "toggle", "next", "previous" -> controlPlayback(action)
                 "browse" -> {
                     val requestId = command.optString("requestId")
                     beginCatalogRequest(requestId)
@@ -847,10 +840,10 @@ class PixelBridgeService : Service() {
                 }
                 "driverCommandResult" -> handleTabletResetResult(command)
             }
-            if (action != "riderRequest" && action != "driverCommandResult") handler.postDelayed(::publishPlayback, 250)
+            if (action != "riderRequest" && action != "driverCommandResult") handler.postDelayed(::publishCurrentPlayback, 250)
         } catch (error: Exception) {
-            Log.e(TAG, "Couldn't handle MySpoti bridge command: $action", error)
-            publishError("MySpoti couldn't process that music request. Try Browse MySpoti again.")
+            Log.e(TAG, "Couldn't handle BitChord bridge command: $action", error)
+            publishError("BitChord couldn't process that music request. Try Browse BitChord again.")
         }
     }
 
@@ -859,7 +852,7 @@ class PixelBridgeService : Service() {
         try {
             val listener = ComponentName(this, RideMediaListener::class.java)
             val sessions = manager.getActiveSessions(listener)
-                .filter { it.packageName in BridgeProtocol.MYSPOTI_PACKAGES }
+                .filter { it.packageName in BridgeProtocol.BITCHORD_PACKAGES }
             val found = sessions.firstOrNull {
                 it.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING
             } ?: sessions.firstOrNull()
@@ -871,7 +864,12 @@ class PixelBridgeService : Service() {
                 clearPlaybackArtwork()
             }
             if (publishState) publishPlayback()
-        } catch (_: SecurityException) { publishError("Enable music access in Notification access on the phone.") }
+        } catch (error: SecurityException) {
+            currentController = null
+            currentMetadata = null
+            Log.i(TAG, "Notification access is off; using the BitChord media browser for playback status", error)
+            publishPlayback()
+        }
     }
 
     private fun activeSession(): android.media.session.MediaController? {
@@ -880,8 +878,106 @@ class PixelBridgeService : Service() {
         return currentController
     }
 
+    private fun isAuthorizedBitChordBrowser(browser: Media3Browser?): Boolean =
+        browser != null && browser === libraryBrowser && browser.isConnected &&
+            browser.connectedToken?.packageName in BridgeProtocol.BITCHORD_PACKAGES
+
+    private fun isBitChordBrowserReady(browser: Media3Browser?): Boolean {
+        if (!isAuthorizedBitChordBrowser(browser)) return false
+        val connectedBrowser = checkNotNull(browser)
+        val sessionCommands = connectedBrowser.availableSessionCommands
+        return sessionCommands.contains(SessionCommand.COMMAND_CODE_LIBRARY_GET_LIBRARY_ROOT) &&
+            sessionCommands.contains(SessionCommand.COMMAND_CODE_LIBRARY_GET_CHILDREN) &&
+            sessionCommands.contains(SessionCommand.COMMAND_CODE_LIBRARY_SEARCH) &&
+            sessionCommands.contains(SessionCommand.COMMAND_CODE_LIBRARY_GET_SEARCH_RESULT) &&
+            connectedBrowser.isCommandAvailable(Media3Player.COMMAND_SET_MEDIA_ITEM) &&
+            connectedBrowser.isCommandAvailable(Media3Player.COMMAND_PREPARE) &&
+            connectedBrowser.isCommandAvailable(Media3Player.COMMAND_PLAY_PAUSE) &&
+            connectedBrowser.isCommandAvailable(Media3Player.COMMAND_GET_CURRENT_MEDIA_ITEM) &&
+            connectedBrowser.isCommandAvailable(Media3Player.COMMAND_GET_METADATA)
+    }
+
+    private fun controlPlayback(action: String) {
+        val session = activeSession()?.takeIf { it.packageName in BridgeProtocol.BITCHORD_PACKAGES }
+        if (session != null) {
+            when (action) {
+                "play" -> session.transportControls.play()
+                "pause" -> session.transportControls.pause()
+                "toggle" -> if (session.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING) {
+                    session.transportControls.pause()
+                } else session.transportControls.play()
+                "next" -> session.transportControls.skipToNext()
+                "previous" -> session.transportControls.skipToPrevious()
+            }
+            return
+        }
+
+        val browser = libraryBrowser
+        if (!isAuthorizedBitChordBrowser(browser) || !sendBrowserPlaybackCommand(browser, action)) {
+            publishError("BitChord playback controls aren't available right now. Search again or ask your driver for help.")
+        }
+    }
+
+    private fun sendBrowserPlaybackCommand(browser: Media3Browser?, action: String): Boolean {
+        if (!isAuthorizedBitChordBrowser(browser)) return false
+        val connectedBrowser = checkNotNull(browser)
+        val command = when (action) {
+            "play", "pause", "toggle" -> Media3Player.COMMAND_PLAY_PAUSE
+            "next" -> Media3Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM
+            "previous" -> Media3Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM
+            else -> return false
+        }
+        if (!connectedBrowser.isCommandAvailable(command)) return false
+        when (action) {
+            "play" -> connectedBrowser.play()
+            "pause" -> connectedBrowser.pause()
+            "toggle" -> if (connectedBrowser.isPlaying) connectedBrowser.pause() else connectedBrowser.play()
+            "next" -> connectedBrowser.seekToNextMediaItem()
+            "previous" -> connectedBrowser.seekToPreviousMediaItem()
+        }
+        return true
+    }
+
+    private fun publishCurrentPlayback() {
+        publishPlayback()
+    }
+
+    private fun publishBrowserPlayback(browser: Media3Browser) {
+        if (!isBitChordBrowserReady(browser)) return
+        val item = browser.currentMediaItem
+        val metadata = browser.mediaMetadata
+        val itemMetadata = item?.mediaMetadata
+        val title = (metadata.title ?: itemMetadata?.title)?.toString().orEmpty()
+        val artist = (metadata.artist ?: itemMetadata?.artist)?.toString().orEmpty()
+        val session = activeSession()?.takeIf { it.packageName in BridgeProtocol.BITCHORD_PACKAGES }
+        val sessionMetadata = session?.metadata?.takeIf {
+            val sessionTitle = it.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
+            title.isNotBlank() && normalizeCatalogSearchText(sessionTitle) == normalizeCatalogSearchText(title)
+        }
+        val artwork = sessionMetadata?.let(::encodePlaybackArtwork)
+            ?: RideMediaListener.currentMusicArtwork(title, artist, session?.sessionToken)
+        val json = JSONObject()
+            .put("kind", "player")
+            .put("connected", pairedAddresses.isNotEmpty())
+            .put("available", true)
+            .put("title", title.take(160))
+            .put("artist", artist.take(120))
+            .put("isPlaying", browser.isPlaying)
+            .put("playbackError", false)
+        if (!artwork.isNullOrBlank()) json.put("artwork", artwork)
+        val encoded = json.toString()
+        if (encoded == lastPublishedPlaybackJson && lastCatalogState.optString("kind") == "player") return
+        lastPublishedPlaybackJson = encoded
+        publish(json)
+    }
+
     private fun publishPlayback() {
-        val controller = currentController
+        val controller = currentController?.takeIf { it.packageName in BridgeProtocol.BITCHORD_PACKAGES }
+        val browser = libraryBrowser
+        if (controller == null && isBitChordBrowserReady(browser)) {
+            publishBrowserPlayback(checkNotNull(browser))
+            return
+        }
         val metadata = currentMetadata
         val state = controller?.playbackState
         val playbackError = state?.state == android.media.session.PlaybackState.STATE_ERROR
@@ -1189,7 +1285,7 @@ class PixelBridgeService : Service() {
                 bytes = state.toString().toByteArray(StandardCharsets.UTF_8)
             }
             if (bytes.size > MAX_STATE_BYTES) {
-                state = JSONObject().put("kind", "error").put("message", "MySpoti returned too many results to display. Try a shorter search.")
+                state = JSONObject().put("kind", "error").put("message", "BitChord returned too many results to display. Try a shorter search.")
                 bytes = state.toString().toByteArray(StandardCharsets.UTF_8)
             }
         }
@@ -1608,7 +1704,7 @@ class PixelBridgeService : Service() {
             val superseded = pendingBrowserActions.firstOrNull { it.coalesceKey != null }
             if (superseded != null) pendingBrowserActions.remove(superseded)
             else {
-                onUnavailable?.invoke() ?: publishError("MySpoti's library is busy. Try that request again.")
+                onUnavailable?.invoke() ?: publishError("BitChord's library is busy. Try that request again.")
                 return
             }
         }
@@ -1616,8 +1712,8 @@ class PixelBridgeService : Service() {
         if (browserConnecting) return
         try {
             val preferredPackages = listOfNotNull(currentController?.packageName)
-                .filter { it in BridgeProtocol.MYSPOTI_PACKAGES } +
-                BridgeProtocol.MYSPOTI_PACKAGES.filter { it != currentController?.packageName }
+                .filter { it in BridgeProtocol.BITCHORD_PACKAGES } +
+                BridgeProtocol.BITCHORD_PACKAGES.filter { it != currentController?.packageName }
             val libraryInterfaces = listOf(MediaLibraryService.SERVICE_INTERFACE, MediaBrowserService.SERVICE_INTERFACE)
             val info = preferredPackages.asSequence()
                 .flatMap { packageName ->
@@ -1628,10 +1724,10 @@ class PixelBridgeService : Service() {
                         ).asSequence()
                     }
                 }
-                .firstOrNull { it.serviceInfo.exported && it.serviceInfo.packageName in BridgeProtocol.MYSPOTI_PACKAGES }
+                .firstOrNull { it.serviceInfo.exported && it.serviceInfo.packageName in BridgeProtocol.BITCHORD_PACKAGES }
                 ?.serviceInfo
             if (info == null) {
-                failPendingBrowserActions("MySpoti's music library isn't available. Open MySpoti on the phone and try again.")
+                failPendingBrowserActions("BitChord for Ride Companion isn't available. Open the compatible app on the phone and try again.")
                 return
             }
             val token = SessionToken(this, ComponentName(info.packageName, info.name))
@@ -1646,21 +1742,22 @@ class PixelBridgeService : Service() {
                 libraryBrowser = connectedBrowser
                 browserConnecting = false
                 nativeSearchUnavailableUntilMs = 0L
-                Log.i(TAG, "MySpoti native library connected: component=${info.name}, search=${connectedBrowser.availableSessionCommands.contains(SessionCommand.COMMAND_CODE_LIBRARY_SEARCH)}, searchResults=${connectedBrowser.availableSessionCommands.contains(SessionCommand.COMMAND_CODE_LIBRARY_GET_SEARCH_RESULT)}, select=${connectedBrowser.isCommandAvailable(Media3Player.COMMAND_SET_MEDIA_ITEM)}, prepare=${connectedBrowser.isCommandAvailable(Media3Player.COMMAND_PREPARE)}, play=${connectedBrowser.isCommandAvailable(Media3Player.COMMAND_PLAY_PAUSE)}")
+                Log.i(TAG, "BitChord native library connected: component=${info.name}, search=${connectedBrowser.availableSessionCommands.contains(SessionCommand.COMMAND_CODE_LIBRARY_SEARCH)}, searchResults=${connectedBrowser.availableSessionCommands.contains(SessionCommand.COMMAND_CODE_LIBRARY_GET_SEARCH_RESULT)}, select=${connectedBrowser.isCommandAvailable(Media3Player.COMMAND_SET_MEDIA_ITEM)}, prepare=${connectedBrowser.isCommandAvailable(Media3Player.COMMAND_PREPARE)}, play=${connectedBrowser.isCommandAvailable(Media3Player.COMMAND_PLAY_PAUSE)}")
+                publishPlayback()
                 val waiting = pendingBrowserActions.toList()
                 pendingBrowserActions.clear()
                 waiting.forEach { it.run() }
             }, { error ->
-                Log.e(TAG, "Opening MySpoti's Media3 library failed", error)
+                Log.e(TAG, "Opening BitChord's Media3 library failed", error)
                 browserConnecting = false
                 libraryBrowserFuture = null
-                failPendingBrowserActions("MySpoti wouldn't open its music library. Reopen MySpoti on the phone and try again.")
+                failPendingBrowserActions("BitChord for Ride Companion wouldn't open its music library. Reopen the compatible app on the phone and try again.")
             })
         } catch (error: Exception) {
-            Log.e(TAG, "Couldn't create MySpoti's Media3 browser", error)
+            Log.e(TAG, "Couldn't create BitChord's Media3 browser", error)
             browserConnecting = false
             libraryBrowserFuture = null
-            failPendingBrowserActions("Couldn't connect to MySpoti's music library.")
+            failPendingBrowserActions("Couldn't connect to BitChord for Ride Companion's music library.")
         }
     }
 
@@ -1689,34 +1786,34 @@ class PixelBridgeService : Service() {
         }
         ensureBrowser(action = {
             if (parentId == "__root__") {
-                val mediaBrowser = libraryBrowser ?: return@ensureBrowser publishError("MySpoti's library is not connected.", requestId)
+                val mediaBrowser = libraryBrowser ?: return@ensureBrowser publishError("BitChord's library is not connected.", requestId)
                 listen(mediaBrowser.getLibraryRoot(null), { root ->
                     val rootId = root.value?.mediaId
                     if (root.resultCode != LibraryResult.RESULT_SUCCESS || rootId.isNullOrBlank()) {
-                        publishError("MySpoti didn't provide a browseable music library.", requestId)
+                        publishError("BitChord didn't provide a browseable music library.", requestId)
                     } else loadChildren(rootId, offset, requestId)
                 }, { error ->
-                    Log.e(TAG, "MySpoti library root request failed", error)
-                    publishError("Couldn't open MySpoti's music library.", requestId)
+                    Log.e(TAG, "BitChord library root request failed", error)
+                    publishError("Couldn't open BitChord's music library.", requestId)
                 })
             } else loadChildren(parentId, offset, requestId)
-        }, onUnavailable = { publishError("MySpoti's music library isn't available. Open MySpoti on the phone and try again.", requestId) }, coalesceKey = "library-request")
+        }, onUnavailable = { publishError("BitChord for Ride Companion isn't available. Open the compatible app on the phone and try again.", requestId) }, coalesceKey = "library-request")
     }
 
     private fun loadChildren(parentId: String, offset: Int, requestId: String) {
         if (!isCurrentCatalogRequest(requestId)) return
-        val mediaBrowser = libraryBrowser ?: run { publishError("MySpoti's library is not connected.", requestId); return }
+        val mediaBrowser = libraryBrowser ?: run { publishError("BitChord's library is not connected.", requestId); return }
         val safeOffset = offset.coerceIn(0, MAX_BROWSE_OFFSET)
         val count = safeOffset + PAGE_SIZE + 1
         listen(mediaBrowser.getChildren(parentId, 0, count, null), { result ->
             if (result.resultCode != LibraryResult.RESULT_SUCCESS) {
-                publishError("MySpoti couldn't load that music list.", requestId)
+                publishError("BitChord couldn't load that music list.", requestId)
             } else {
                 publishItems(parentId, result.value.orEmpty(), safeOffset, requestId)
             }
         }, { error ->
-            Log.e(TAG, "MySpoti music list request failed for $parentId", error)
-            publishError("MySpoti couldn't load that music list.", requestId)
+            Log.e(TAG, "BitChord music list request failed for $parentId", error)
+            publishError("BitChord couldn't load that music list.", requestId)
         })
     }
 
@@ -1725,13 +1822,13 @@ class PixelBridgeService : Service() {
         if (query.isBlank()) { publishError("Enter an artist, song, album, or playlist.", requestId); return }
         val normalizedQuery = query.trim().take(80)
         val safeOffset = offset.coerceIn(0, MAX_NATIVE_SEARCH_ITEMS - PAGE_SIZE - 1)
-        // Prefer MySpoti's native Android Auto search. If it is unavailable, use a
+        // Prefer BitChord's native Android Auto search. If it is unavailable, use a
         // bounded scan of the browsable library and report a clear error if that fails.
         if (System.currentTimeMillis() < nativeSearchUnavailableUntilMs) {
             ensureBrowser(
                 action = { fallbackSearch(normalizedQuery, safeOffset, requestId) },
                 onUnavailable = {
-                    publishError("MySpoti's music library isn't available. Open MySpoti on the phone and try again.", requestId)
+                    publishError("BitChord's music library isn't available. Open BitChord on the phone and try again.", requestId)
                 },
                 coalesceKey = "library-request",
             )
@@ -1742,7 +1839,7 @@ class PixelBridgeService : Service() {
             if (!isCurrentCatalogRequest(requestId)) return@ensureBrowser
             if (!mediaBrowser.availableSessionCommands.contains(SessionCommand.COMMAND_CODE_LIBRARY_SEARCH) ||
                 !mediaBrowser.availableSessionCommands.contains(SessionCommand.COMMAND_CODE_LIBRARY_GET_SEARCH_RESULT)) {
-                Log.w(TAG, "MySpoti doesn't expose native search/result commands to Ride Companion")
+                Log.w(TAG, "BitChord doesn't expose native search/result commands to Ride Companion")
                 nativeSearchUnavailableUntilMs = System.currentTimeMillis() + NATIVE_SEARCH_RETRY_AFTER_MS
                 fallbackSearch(normalizedQuery, safeOffset, requestId)
                 return@ensureBrowser
@@ -1752,7 +1849,7 @@ class PixelBridgeService : Service() {
             val timeout = Runnable {
                 val pending = pendingNativeSearches[normalizedQuery]
                 if (pending != null) {
-                    Log.w(TAG, "MySpoti did not announce native search results for ${normalizedQuery.take(48)}; requesting the result page directly")
+                    Log.w(TAG, "BitChord did not announce native search results for ${normalizedQuery.take(48)}; requesting the result page directly")
                     requestNativeSearchPage(normalizedQuery, pending.offset, pending.requestId)
                 }
             }
@@ -1761,15 +1858,15 @@ class PixelBridgeService : Service() {
             listen(mediaBrowser.search(normalizedQuery, null), { result ->
                 if (!isCurrentCatalogRequest(requestId)) return@listen
                 if (result.resultCode != LibraryResult.RESULT_SUCCESS) {
-                    Log.w(TAG, "MySpoti native search request failed for ${normalizedQuery.take(48)}: ${result.resultCode}")
+                    Log.w(TAG, "BitChord native search request failed for ${normalizedQuery.take(48)}: ${result.resultCode}")
                     fallbackNativeSearch(normalizedQuery)
                 }
             }, { error ->
                 if (!isCurrentCatalogRequest(requestId)) return@listen
-                Log.w(TAG, "MySpoti native search request errored for ${normalizedQuery.take(48)}", error)
+                Log.w(TAG, "BitChord native search request errored for ${normalizedQuery.take(48)}", error)
                 fallbackNativeSearch(normalizedQuery)
             })
-        }, onUnavailable = { publishError("MySpoti's music library isn't available. Open MySpoti and try again.", requestId) }, coalesceKey = "library-request")
+        }, onUnavailable = { publishError("BitChord for Ride Companion isn't available. Open the compatible app on the phone and try again.", requestId) }, coalesceKey = "library-request")
     }
 
     private fun fallbackNativeSearch(query: String) {
@@ -1784,7 +1881,7 @@ class PixelBridgeService : Service() {
         if (!isCurrentCatalogRequest(requestId)) return
         val browser = libraryBrowser
         if (browser == null || !browser.isConnected) {
-            publishError("MySpoti's music library disconnected during search. Try again.", requestId)
+            publishError("BitChord's music library disconnected during search. Try again.", requestId)
             return
         }
         pendingNativeSearches.remove(query)
@@ -1797,7 +1894,7 @@ class PixelBridgeService : Service() {
             if (!isCurrentCatalogRequest(requestId) || browser !== libraryBrowser || activeNativeSearchPage !== page) return@listen
             activeNativeSearchPage = null
             if (result.resultCode != LibraryResult.RESULT_SUCCESS) {
-                Log.w(TAG, "MySpoti direct search page failed: query=${query.take(48)}, result=${result.resultCode}; scanning the library")
+                Log.w(TAG, "BitChord direct search page failed: query=${query.take(48)}, result=${result.resultCode}; scanning the library")
                 nativeSearchUnavailableUntilMs = System.currentTimeMillis() + NATIVE_SEARCH_RETRY_AFTER_MS
                 fallbackSearch(query, safeOffset, requestId)
                 return@listen
@@ -1807,13 +1904,13 @@ class PixelBridgeService : Service() {
                 fallbackSearch(query, offset, requestId)
             } else {
                 nativeSearchUnavailableUntilMs = 0L
-                Log.i(TAG, "MySpoti direct search page returned ${items.size} items for ${query.take(48)}")
+                Log.i(TAG, "BitChord direct search page returned ${items.size} items for ${query.take(48)}")
                 publishItems("search:$query", items, safeOffset, requestId)
             }
         }, { error ->
             if (!isCurrentCatalogRequest(requestId) || browser !== libraryBrowser || activeNativeSearchPage !== page) return@listen
             activeNativeSearchPage = null
-            Log.w(TAG, "MySpoti direct search page errored for ${query.take(48)}; scanning the library", error)
+            Log.w(TAG, "BitChord direct search page errored for ${query.take(48)}; scanning the library", error)
             nativeSearchUnavailableUntilMs = System.currentTimeMillis() + NATIVE_SEARCH_RETRY_AFTER_MS
             fallbackSearch(query, safeOffset, requestId)
         })
@@ -1830,10 +1927,10 @@ class PixelBridgeService : Service() {
         if (!isCurrentCatalogRequest(requestId)) return
         val mediaBrowser = libraryBrowser
         if (mediaBrowser == null || !mediaBrowser.isConnected) {
-            publishError("MySpoti's music library isn't connected. Open MySpoti and search again.", requestId)
+            publishError("BitChord for Ride Companion isn't connected. Ask your driver to open the compatible app and search again.", requestId)
             return
         }
-        Log.i(TAG, "Starting MySpoti catalog search for ${query.take(48)}")
+        Log.i(TAG, "Starting BitChord catalog search for ${query.take(48)}")
         val safeOffset = offset.coerceIn(0, MAX_NATIVE_SEARCH_ITEMS - PAGE_SIZE - 1)
         val words = normalizeCatalogSearchText(query).split(' ').filter(String::isNotBlank)
         if (words.isEmpty()) {
@@ -1850,7 +1947,7 @@ class PixelBridgeService : Service() {
         fun hasEnoughMatches() = matches.size >= requiredMatches
         fun finishSearch() {
             if (!isCurrentCatalogRequest(requestId)) return
-            Log.i(TAG, "MySpoti fallback search finished: ${matches.size} results from $scannedItems items across $scannedFolders folders")
+            Log.i(TAG, "BitChord fallback search finished: ${matches.size} results from $scannedItems items across $scannedFolders folders")
             publishItems("search:$query", matches.values.toList(), safeOffset, requestId)
         }
         fun matchesQuery(item: Media3Item, parentText: String): Boolean {
@@ -1896,7 +1993,7 @@ class PixelBridgeService : Service() {
             } else if (page >= MAX_SEARCH_PAGES || scannedPages >= MAX_FALLBACK_SEARCH_PAGES ||
                 scannedItems >= MAX_FALLBACK_SEARCH_ITEMS
             ) {
-                Log.w(TAG, "Stopped MySpoti search pagination at page $page for ${folder.id.take(80)}")
+                Log.w(TAG, "Stopped BitChord search pagination at page $page for ${folder.id.take(80)}")
                 onComplete()
             } else {
                 scannedPages++
@@ -1905,7 +2002,7 @@ class PixelBridgeService : Service() {
                     val children = result.value.orEmpty()
                     if (result.resultCode == LibraryResult.RESULT_SUCCESS) {
                         if (page == 0) {
-                            Log.i(TAG, "MySpoti fallback search folder loaded: result=${result.resultCode}, count=${children.size}")
+                            Log.i(TAG, "BitChord fallback search folder loaded: result=${result.resultCode}, count=${children.size}")
                         }
                         val pageChildren = children.take((MAX_FALLBACK_SEARCH_ITEMS - scannedItems).coerceAtLeast(0))
                         scannedItems += pageChildren.size
@@ -1918,12 +2015,12 @@ class PixelBridgeService : Service() {
                         ) onComplete()
                         else scanFolderPage(folder, page + 1, onComplete)
                     } else {
-                        Log.w(TAG, "MySpoti search page failed: folder=${folder.id.take(80)}, page=$page, result=${result.resultCode}")
+                        Log.w(TAG, "BitChord search page failed: folder=${folder.id.take(80)}, page=$page, result=${result.resultCode}")
                         onComplete()
                     }
                 }, { error ->
                     if (!isCurrentCatalogRequest(requestId)) return@listen
-                    Log.w(TAG, "MySpoti search page request failed: folder=${folder.id.take(80)}, page=$page", error)
+                    Log.w(TAG, "BitChord search page request failed: folder=${folder.id.take(80)}, page=$page", error)
                     onComplete()
                 })
             }
@@ -1946,19 +2043,19 @@ class PixelBridgeService : Service() {
         listen(mediaBrowser.getLibraryRoot(null), { root ->
             if (!isCurrentCatalogRequest(requestId)) return@listen
             val rootId = root.value?.mediaId
-            Log.i(TAG, "MySpoti search root result=${root.resultCode}, id=${rootId?.take(80)}")
+            Log.i(TAG, "BitChord search root result=${root.resultCode}, id=${rootId?.take(80)}")
             if (root.resultCode != LibraryResult.RESULT_SUCCESS || rootId.isNullOrBlank()) {
-                publishError("MySpoti didn't provide a browsable music library for the search fallback.", requestId)
+                publishError("BitChord didn't provide a browsable music library for the search fallback.", requestId)
             } else if (rootId == "empty") {
-                Log.w(TAG, "MySpoti returned its empty library root to Ride Companion; catalog search is not available to this client")
-                publishError("MySpoti search isn't available from this tablet. Please ask your driver to find that music.", requestId)
+                Log.w(TAG, "BitChord returned its empty library root to Ride Companion; catalog search is not available to this client")
+                publishError("BitChord search isn't available from this tablet. Ask your driver to check the compatible app on the phone.", requestId)
             } else {
                 scanFolderPage(SearchFolder(rootId, ""), 0, scanNextFolder)
             }
         }, { error ->
             if (!isCurrentCatalogRequest(requestId)) return@listen
-            Log.e(TAG, "MySpoti search root request failed", error)
-            publishError("Couldn't open MySpoti's library to search. Try again.", requestId)
+            Log.e(TAG, "BitChord search root request failed", error)
+            publishError("Couldn't open BitChord's library to search. Try again.", requestId)
         })
     }
 
@@ -1979,7 +2076,7 @@ class PixelBridgeService : Service() {
                 val artworkUri = metadata.artworkUri
                 Log.i(
                     TAG,
-                    "MySpoti catalog artwork metadata: type=${mediaType(item)}, inline=${metadata.artworkData != null}, uri=${artworkUri?.scheme}://${artworkUri?.authority}${artworkUri?.path}",
+                    "BitChord catalog artwork metadata: type=${mediaType(item)}, inline=${metadata.artworkData != null}, uri=${artworkUri?.scheme}://${artworkUri?.authority}${artworkUri?.path}",
                 )
             }
             val row = JSONObject()
@@ -1995,7 +2092,7 @@ class PixelBridgeService : Service() {
             for (index in 0 until rows.length()) {
                 artwork.getOrNull(index)?.let { rows.optJSONObject(index)?.put("artwork", it) }
             }
-            Log.i(TAG, "MySpoti catalog artwork encoded: ${artwork.count { !it.isNullOrBlank() }}/${artwork.size} items")
+            Log.i(TAG, "BitChord catalog artwork encoded: ${artwork.count { !it.isNullOrBlank() }}/${artwork.size} items")
             publish(JSONObject()
                 .put("kind", "catalog")
                 .put("connected", true)
@@ -2012,7 +2109,7 @@ class PixelBridgeService : Service() {
                 for (index in pageItems.indices) {
                     if (!isCurrentCatalogRequest(requestId) || Thread.currentThread().isInterrupted) return@execute
                     try { artwork[index] = encodeArtwork(pageItems[index]) }
-                    catch (error: Exception) { Log.w(TAG, "Couldn't encode MySpoti artwork", error) }
+                    catch (error: Exception) { Log.w(TAG, "Couldn't encode BitChord artwork", error) }
                 }
                 if (!isCurrentCatalogRequest(requestId)) return@execute
                 handler.post {
@@ -2088,18 +2185,18 @@ class PixelBridgeService : Service() {
         try {
             val boundsStream = contentResolver.openInputStream(uri)
             if (boundsStream == null) {
-                Log.w(TAG, "MySpoti catalog artwork provider returned no stream (authority=${uri.authority})")
+                Log.w(TAG, "BitChord catalog artwork provider returned no stream (authority=${uri.authority})")
                 return null
             }
             boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
             val sampleSize = calculateArtworkSampleSize(bounds.outWidth, bounds.outHeight)
             if (sampleSize == 0) {
-                Log.w(TAG, "MySpoti catalog artwork had invalid image bounds (authority=${uri.authority})")
+                Log.w(TAG, "BitChord catalog artwork had invalid image bounds (authority=${uri.authority})")
                 return null
             }
             val imageStream = contentResolver.openInputStream(uri)
             if (imageStream == null) {
-                Log.w(TAG, "MySpoti catalog artwork stream disappeared between reads (authority=${uri.authority})")
+                Log.w(TAG, "BitChord catalog artwork stream disappeared between reads (authority=${uri.authority})")
                 return null
             }
             return imageStream.use { stream ->
@@ -2108,7 +2205,7 @@ class PixelBridgeService : Service() {
                 })
             }
         } catch (error: Exception) {
-            Log.w(TAG, "Couldn't read MySpoti catalog artwork (scheme=${uri.scheme}, authority=${uri.authority})", error)
+            Log.w(TAG, "Couldn't read BitChord catalog artwork (scheme=${uri.scheme}, authority=${uri.authority})", error)
             return null
         }
     }
@@ -2129,49 +2226,57 @@ class PixelBridgeService : Service() {
         }
         ensureBrowser(action = {
             if (destroyed || generation != playbackSelectionGeneration) return@ensureBrowser
-            val browser = libraryBrowser
-            if (browser == null || !browser.isConnected) {
-                publishError("MySpoti's music library disconnected. Search again and retry.")
+            val browser = libraryBrowser ?: run {
+                publishError("BitChord's music library disconnected. Search again and retry.")
+                return@ensureBrowser
+            }
+            if (!isAuthorizedBitChordBrowser(browser)) {
+                publishError("BitChord's music library disconnected. Search again and retry.")
                 return@ensureBrowser
             }
             fun startSelection(item: Media3Item) {
-                if (destroyed || generation != playbackSelectionGeneration || browser !== libraryBrowser || !browser.isConnected) return
+                if (destroyed || generation != playbackSelectionGeneration || !isAuthorizedBitChordBrowser(browser)) return
                 if (item.mediaMetadata.isPlayable != true) {
                     publishError("Open that collection and choose a song to play.")
                     return
                 }
                 try {
-                    // MySpoti exports MediaBrowserServiceCompat and handles picks through
-                    // onPlayFromMediaId. Media3 set/prepare/play does not reliably reach that
-                    // legacy callback, so send the exact ID returned by its library.
-                    refreshSession(publishState = false)
-                    val controller = activeSession()
-                    if (controller == null || controller.packageName !in BridgeProtocol.MYSPOTI_PACKAGES) {
-                        publishError("MySpoti's playback session isn't active. Open MySpoti on the phone and try again.")
+                    // BitChord resolves its browse and search result IDs through its Media3
+                    // onSetMediaItems path. Use the exact validated item returned by its library.
+                    val connectedBrowser = checkNotNull(browser)
+                    if (!connectedBrowser.isCommandAvailable(Media3Player.COMMAND_SET_MEDIA_ITEM) ||
+                        !connectedBrowser.isCommandAvailable(Media3Player.COMMAND_PREPARE) ||
+                        !connectedBrowser.isCommandAvailable(Media3Player.COMMAND_PLAY_PAUSE)
+                    ) {
+                        publishError("BitChord for Ride Companion isn't accepting song selections. Ask your driver to open the compatible app and retry.")
                         return
                     }
-                    val actions = controller.playbackState?.actions ?: 0L
-                    if ((actions and android.media.session.PlaybackState.ACTION_PLAY_FROM_MEDIA_ID) == 0L) {
-                        publishError("MySpoti isn't accepting song selections. Open MySpoti on the phone and retry.")
-                        return
-                    }
-                    controller.transportControls.playFromMediaId(item.mediaId, null)
+                    connectedBrowser.setMediaItem(item)
+                    connectedBrowser.prepare()
+                    connectedBrowser.play()
                     val expectedTitle = item.mediaMetadata.title?.toString()?.trim().orEmpty()
-                    Log.i(TAG, "Sent MySpoti play-from-media-ID request")
+                    Log.i(TAG, "Sent BitChord Media3 item-selection request")
                     handler.postDelayed({
                         if (destroyed || generation != playbackSelectionGeneration) return@postDelayed
-                        refreshSession(publishState = false)
-                        val latest = activeSession()
-                        val actualTitle = latest?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty().trim()
-                        val playingSelectedItem = latest?.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING &&
+                        if (!isAuthorizedBitChordBrowser(connectedBrowser) ||
+                            !connectedBrowser.isCommandAvailable(Media3Player.COMMAND_GET_CURRENT_MEDIA_ITEM) ||
+                            !connectedBrowser.isCommandAvailable(Media3Player.COMMAND_GET_METADATA)
+                        ) {
+                            publishError("BitChord disconnected before the song started. Search again and retry.")
+                            return@postDelayed
+                        }
+                        val currentItem = connectedBrowser.currentMediaItem
+                        val actualTitle = (connectedBrowser.mediaMetadata.title ?: currentItem?.mediaMetadata?.title)
+                            ?.toString()?.trim().orEmpty()
+                        val playingSelectedItem = connectedBrowser.isPlaying && currentItem != null &&
                             expectedTitle.isNotBlank() && actualTitle.isNotBlank() &&
                             normalizeCatalogSearchText(actualTitle) == normalizeCatalogSearchText(expectedTitle)
-                        if (playingSelectedItem) publishPlayback()
-                        else publishError("MySpoti didn't start this song. Ask your driver to check MySpoti on the phone.")
+                        if (playingSelectedItem) publishBrowserPlayback(connectedBrowser)
+                        else publishError("BitChord didn't start this song. Ask your driver to check BitChord for Ride Companion on the phone.")
                     }, PLAY_SELECTION_CONFIRM_MS)
                 } catch (error: Exception) {
-                    Log.e(TAG, "MySpoti could not accept a native item selection", error)
-                    publishError("MySpoti couldn't play that selection. Search again and retry.")
+                    Log.e(TAG, "BitChord could not accept a native item selection", error)
+                    publishError("BitChord couldn't play that selection. Search again and retry.")
                 }
             }
             val cached = nativeCatalogItems[mediaId]
@@ -2179,24 +2284,24 @@ class PixelBridgeService : Service() {
                 startSelection(cached)
             } else if (browser.availableSessionCommands.contains(SessionCommand.COMMAND_CODE_LIBRARY_GET_ITEM)) {
                 listen(browser.getItem(mediaId), { result ->
-                    if (destroyed || generation != playbackSelectionGeneration || browser !== libraryBrowser) return@listen
+                    if (destroyed || generation != playbackSelectionGeneration || !isAuthorizedBitChordBrowser(browser)) return@listen
                     val item = result.value
                     if (result.resultCode == LibraryResult.RESULT_SUCCESS && item != null) startSelection(item)
                     else {
-                        Log.w(TAG, "MySpoti native selected item lookup failed: ${result.resultCode}")
+                        Log.w(TAG, "BitChord native selected item lookup failed: ${result.resultCode}")
                         publishError("That selection is no longer available. Search again and retry.")
                     }
                 }, { error ->
-                    if (destroyed || generation != playbackSelectionGeneration || browser !== libraryBrowser) return@listen
-                    Log.w(TAG, "MySpoti native selected item lookup failed", error)
-                    publishError("MySpoti couldn't load that selection. Search again and retry.")
+                    if (destroyed || generation != playbackSelectionGeneration || !isAuthorizedBitChordBrowser(browser)) return@listen
+                    Log.w(TAG, "BitChord native selected item lookup failed", error)
+                    publishError("BitChord couldn't load that selection. Search again and retry.")
                 })
             } else {
                 publishError("Search again to refresh that song selection.")
             }
         }, onUnavailable = {
             if (!destroyed && generation == playbackSelectionGeneration) {
-                publishError("MySpoti's music library isn't available. Reopen MySpoti on the phone and search again.")
+                publishError("BitChord for Ride Companion isn't available. Ask your driver to reopen the compatible app and search again.")
             }
         }, coalesceKey = "play-selection")
     }
