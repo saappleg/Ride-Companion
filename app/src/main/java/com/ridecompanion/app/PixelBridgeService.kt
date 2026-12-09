@@ -37,6 +37,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
+import android.util.LruCache
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import android.service.notification.NotificationListenerService
@@ -56,6 +57,8 @@ import com.google.common.util.concurrent.ListenableFuture
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.text.Normalizer
 import java.util.ArrayDeque
@@ -84,6 +87,7 @@ class PixelBridgeService : Service() {
         },
         ThreadPoolExecutor.AbortPolicy(),
     )
+    private val remoteArtworkCache = LruCache<String, String>(MAX_REMOTE_ARTWORK_CACHE_ENTRIES)
     private var server: BluetoothGattServer? = null
     private var gattServerGeneration = 0
     private var advertiser: android.bluetooth.le.BluetoothLeAdvertiser? = null
@@ -126,6 +130,7 @@ class PixelBridgeService : Service() {
         val requestId: String,
     )
     private data class SearchFolder(val id: String, val parentText: String)
+    @Volatile private var activeCatalogParentId: String? = null
     private var activeNativeSearchPage: ActiveNativeSearchPage? = null
     private val pendingNativeSearches = mutableMapOf<String, PendingNativeSearch>()
     private val nativeSearchTimeouts = mutableMapOf<String, Runnable>()
@@ -1263,6 +1268,7 @@ class PixelBridgeService : Service() {
 
     private fun cancelCatalogRequest() {
         activeCatalogRequestId = null
+        activeCatalogParentId = null
         activeNativeSearchPage = null
         discardStaleCatalogNotifications(null)
         pendingNativeSearches.clear()
@@ -1289,8 +1295,10 @@ class PixelBridgeService : Service() {
                 bytes = state.toString().toByteArray(StandardCharsets.UTF_8)
             }
         }
-        lastCatalogState = state
-        if (bytes.size <= MAX_NOTIFICATION_BYTES) stateCharacteristic?.value = bytes
+        if (state.optString("kind") != "catalogArtwork") {
+            lastCatalogState = state
+            if (bytes.size <= MAX_NOTIFICATION_BYTES) stateCharacteristic?.value = bytes
+        }
         subscribers.toList().forEach(::sendState)
     }
 
@@ -1784,6 +1792,7 @@ class PixelBridgeService : Service() {
             search(parentId.removePrefix("search:"), offset, requestId)
             return
         }
+        activeCatalogParentId = parentId
         ensureBrowser(action = {
             if (parentId == "__root__") {
                 val mediaBrowser = libraryBrowser ?: return@ensureBrowser publishError("BitChord's library is not connected.", requestId)
@@ -1802,6 +1811,7 @@ class PixelBridgeService : Service() {
 
     private fun loadChildren(parentId: String, offset: Int, requestId: String) {
         if (!isCurrentCatalogRequest(requestId)) return
+        activeCatalogParentId = parentId
         val mediaBrowser = libraryBrowser ?: run { publishError("BitChord's library is not connected.", requestId); return }
         val safeOffset = offset.coerceIn(0, MAX_BROWSE_OFFSET)
         val count = safeOffset + PAGE_SIZE + 1
@@ -1821,6 +1831,7 @@ class PixelBridgeService : Service() {
         if (!isCurrentCatalogRequest(requestId)) return
         if (query.isBlank()) { publishError("Enter an artist, song, album, or playlist.", requestId); return }
         val normalizedQuery = query.trim().take(80)
+        activeCatalogParentId = "search:$normalizedQuery"
         val safeOffset = offset.coerceIn(0, MAX_NATIVE_SEARCH_ITEMS - PAGE_SIZE - 1)
         // Prefer BitChord's native Android Auto search. If it is unavailable, use a
         // bounded scan of the browsable library and report a clear error if that fails.
@@ -2046,8 +2057,8 @@ class PixelBridgeService : Service() {
             Log.i(TAG, "BitChord search root result=${root.resultCode}, id=${rootId?.take(80)}")
             if (root.resultCode != LibraryResult.RESULT_SUCCESS || rootId.isNullOrBlank()) {
                 publishError("BitChord didn't provide a browsable music library for the search fallback.", requestId)
-            } else if (rootId == "empty") {
-                Log.w(TAG, "BitChord returned its empty library root to Ride Companion; catalog search is not available to this client")
+            } else if (rootId == "empty" || rootId == "ride_companion") {
+                Log.w(TAG, "BitChord returned its search-only library root to Ride Companion; catalog fallback scan is not available")
                 publishError("BitChord search isn't available from this tablet. Ask your driver to check the compatible app on the phone.", requestId)
             } else {
                 scanFolderPage(SearchFolder(rootId, ""), 0, scanNextFolder)
@@ -2088,42 +2099,51 @@ class PixelBridgeService : Service() {
                 .put("playable", metadata.isPlayable == true)
             rows.put(row)
         }
-        fun publishFinal(artwork: Array<String?>) {
-            for (index in 0 until rows.length()) {
-                artwork.getOrNull(index)?.let { rows.optJSONObject(index)?.put("artwork", it) }
-            }
-            Log.i(TAG, "BitChord catalog artwork encoded: ${artwork.count { !it.isNullOrBlank() }}/${artwork.size} items")
-            publish(JSONObject()
-                .put("kind", "catalog")
-                .put("connected", true)
-                .put("parentId", parentId)
-                .put("offset", offset)
-                .put("hasMore", offset + PAGE_SIZE < all.size)
-                .put("pageSize", rows.length())
-                .put("items", rows)
-                .put("requestId", requestId))
-        }
+        publish(JSONObject()
+            .put("kind", "catalog")
+            .put("connected", true)
+            .put("parentId", parentId)
+            .put("offset", offset)
+            .put("hasMore", offset + PAGE_SIZE < all.size)
+            .put("pageSize", rows.length())
+            .put("items", rows)
+            .put("requestId", requestId))
         try {
             artworkExecutor.execute {
                 val artwork = arrayOfNulls<String>(pageItems.size)
                 for (index in pageItems.indices) {
-                    if (!isCurrentCatalogRequest(requestId) || Thread.currentThread().isInterrupted) return@execute
+                    if (!isCurrentCatalogArtworkRequest(parentId) || Thread.currentThread().isInterrupted) return@execute
                     try { artwork[index] = encodeArtwork(pageItems[index]) }
                     catch (error: Exception) { Log.w(TAG, "Couldn't encode BitChord artwork", error) }
                 }
-                if (!isCurrentCatalogRequest(requestId)) return@execute
+                if (!isCurrentCatalogArtworkRequest(parentId)) return@execute
+                val artworkItems = JSONArray()
+                artwork.forEachIndexed { index, encoded ->
+                    if (!encoded.isNullOrBlank()) {
+                        artworkItems.put(JSONObject()
+                            .put("id", pageItems[index].mediaId.take(128))
+                            .put("artwork", encoded))
+                    }
+                }
+                if (artworkItems.length() == 0) return@execute
                 handler.post {
-                    if (isCurrentCatalogRequest(requestId)) publishFinal(artwork)
+                    if (!isCurrentCatalogArtworkRequest(parentId)) return@post
+                    val currentRequestId = activeCatalogRequestId ?: return@post
+                    Log.i(TAG, "BitChord catalog artwork encoded: ${artworkItems.length()}/${pageItems.size} items")
+                    publish(JSONObject()
+                        .put("kind", "catalogArtwork")
+                        .put("parentId", parentId)
+                        .put("items", artworkItems)
+                        .put("requestId", currentRequestId))
                 }
             }
         } catch (_: RejectedExecutionException) {
-            // Keep the requested catalog results available if artwork jobs are backed up.
-            // The bounded worker queue must never push bitmap work onto the main thread.
-            handler.post {
-                if (isCurrentCatalogRequest(requestId)) publishFinal(arrayOfNulls(pageItems.size))
-            }
+            // Results are already visible; a busy worker only postpones cover art.
         }
     }
+
+    private fun isCurrentCatalogArtworkRequest(parentId: String): Boolean =
+        !destroyed && activeCatalogParentId == parentId
 
     private fun mediaType(item: Media3Item): String {
         return when (item.mediaMetadata.mediaType) {
@@ -2137,6 +2157,10 @@ class PixelBridgeService : Service() {
     private fun encodeArtwork(item: Media3Item): String? {
         val metadata = item.mediaMetadata
         val artworkData = metadata.artworkData
+        val remoteCacheKey = metadata.artworkUri
+            ?.takeIf { artworkData == null && isTrustedArtworkUri(it) }
+            ?.toString()
+        if (remoteCacheKey != null) remoteArtworkCache.get(remoteCacheKey)?.let { return it }
         val bitmap = artworkData?.let(::decodeSampledArtwork)
             ?: metadata.artworkUri?.let(::decodeSampledArtwork)
             ?: return null
@@ -2164,13 +2188,16 @@ class PixelBridgeService : Service() {
                 targetSize = (targetSize - 16).coerceAtLeast(MIN_ARTWORK_EDGE)
                 quality = (quality - 5).coerceAtLeast(30)
             }
-            return if (encoded.size <= MAX_ARTWORK_BYTES) Base64.encodeToString(encoded, Base64.NO_WRAP) else null
+            val encodedArtwork = if (encoded.size <= MAX_ARTWORK_BYTES) Base64.encodeToString(encoded, Base64.NO_WRAP) else null
+            if (encodedArtwork != null && remoteCacheKey != null) remoteArtworkCache.put(remoteCacheKey, encodedArtwork)
+            return encodedArtwork
         } finally {
             bitmap.recycle()
         }
     }
 
     private fun decodeSampledArtwork(data: ByteArray): Bitmap? {
+        if (data.isEmpty() || data.size > MAX_ARTWORK_DOWNLOAD_BYTES) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
         val sampleSize = calculateArtworkSampleSize(bounds.outWidth, bounds.outHeight)
@@ -2181,6 +2208,14 @@ class PixelBridgeService : Service() {
     }
 
     private fun decodeSampledArtwork(uri: Uri): Bitmap? {
+        if (uri.scheme.equals("https", ignoreCase = true)) {
+            val imageBytes = downloadRemoteArtwork(uri) ?: return null
+            return decodeSampledArtwork(imageBytes)
+        }
+        if (uri.scheme.equals("http", ignoreCase = true)) {
+            Log.w(TAG, "Rejected insecure BitChord artwork URI")
+            return null
+        }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         try {
             val boundsStream = contentResolver.openInputStream(uri)
@@ -2210,8 +2245,78 @@ class PixelBridgeService : Service() {
         }
     }
 
+    private fun downloadRemoteArtwork(startUri: Uri): ByteArray? {
+        var currentUri = startUri
+        repeat(MAX_REMOTE_ARTWORK_REDIRECTS + 1) { redirectCount ->
+            if (!isTrustedArtworkUri(currentUri)) {
+                Log.w(TAG, "Rejected untrusted BitChord artwork host: ${currentUri.host}")
+                return null
+            }
+            val connection = try {
+                URL(currentUri.toString()).openConnection() as? HttpURLConnection
+            } catch (error: Exception) {
+                Log.w(TAG, "Couldn't open BitChord artwork connection", error)
+                return null
+            } ?: return null
+
+            try {
+                connection.connectTimeout = ARTWORK_CONNECT_TIMEOUT_MS
+                connection.readTimeout = ARTWORK_READ_TIMEOUT_MS
+                connection.instanceFollowRedirects = false
+                connection.useCaches = true
+                connection.setRequestProperty("Accept", "image/avif,image/webp,image/png,image/jpeg")
+                val status = connection.responseCode
+                if (status in 300..399) {
+                    val location = connection.getHeaderField("Location") ?: return null
+                    if (redirectCount >= MAX_REMOTE_ARTWORK_REDIRECTS) return null
+                    currentUri = Uri.parse(URL(URL(currentUri.toString()), location).toExternalForm())
+                    return@repeat
+                }
+                if (status !in 200..299) return null
+                val contentType = connection.contentType.orEmpty().substringBefore(';').trim()
+                if (!contentType.startsWith("image/", ignoreCase = true)) {
+                    Log.w(TAG, "BitChord artwork response was not an image: $contentType")
+                    return null
+                }
+                val declaredLength = connection.contentLengthLong
+                if (declaredLength > MAX_ARTWORK_DOWNLOAD_BYTES) return null
+                val bytes = ByteArrayOutputStream(
+                    if (declaredLength in 1L..MAX_ARTWORK_DOWNLOAD_BYTES.toLong()) declaredLength.toInt() else 8_192,
+                )
+                connection.inputStream.use { input ->
+                    val buffer = ByteArray(8_192)
+                    var total = 0
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        if (total > MAX_ARTWORK_DOWNLOAD_BYTES) {
+                            Log.w(TAG, "BitChord artwork exceeded the download limit")
+                            return null
+                        }
+                        bytes.write(buffer, 0, count)
+                    }
+                }
+                return bytes.toByteArray()
+            } catch (error: Exception) {
+                Log.w(TAG, "Couldn't download BitChord artwork from ${currentUri.host}", error)
+                return null
+            } finally {
+                connection.disconnect()
+            }
+        }
+        return null
+    }
+
+    private fun isTrustedArtworkUri(uri: Uri): Boolean {
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        if (uri.port != -1 && uri.port != 443) return false
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+        return TRUSTED_ARTWORK_HOST_SUFFIXES.any { suffix -> host == suffix || host.endsWith(".$suffix") }
+    }
+
     private fun calculateArtworkSampleSize(width: Int, height: Int): Int {
-        if (width <= 0 || height <= 0) return 0
+        if (width <= 0 || height <= 0 || maxOf(width, height) > MAX_ARTWORK_SOURCE_EDGE) return 0
         val longestEdge = maxOf(width, height)
         var sampleSize = 1
         while (longestEdge / (sampleSize * 2) >= ARTWORK_EDGE) sampleSize *= 2
@@ -2385,11 +2490,11 @@ class PixelBridgeService : Service() {
         private const val REQUEST_NOTIFICATION_ID = 702
         private const val RESET_ACTION_REQUEST_CODE = 712
         private const val REQUEST_RESULT_HOLD_MS = 1_500L
-        private const val NATIVE_SEARCH_TIMEOUT_MS = 2_000L
+        private const val NATIVE_SEARCH_TIMEOUT_MS = 5_000L
         private const val PLAY_SELECTION_CONFIRM_MS = 10_000L
         private const val TABLET_RESET_TIMEOUT_MS = 6_000L
         private const val AUTO_RESET_PENDING_MAX_AGE_MS = 5 * 60_000L
-        private const val NATIVE_SEARCH_RETRY_AFTER_MS = 30 * 60_000L
+        private const val NATIVE_SEARCH_RETRY_AFTER_MS = 5_000L
         private const val PASSENGER_INFO_DELAY_MS = 220L
         private const val PAGE_SIZE = 4
         private const val MAX_NATIVE_SEARCH_ITEMS = 50
@@ -2399,6 +2504,13 @@ class PixelBridgeService : Service() {
         private const val MAX_CACHED_NATIVE_ITEMS = 64
         private val PLAYBACK_ACTIONS = setOf("play", "pause", "toggle", "next", "previous", "playItem")
         private const val MAX_PENDING_ARTWORK_JOBS = 4
+        private const val MAX_REMOTE_ARTWORK_CACHE_ENTRIES = 24
+        private const val MAX_REMOTE_ARTWORK_REDIRECTS = 2
+        private const val MAX_ARTWORK_DOWNLOAD_BYTES = 2 * 1_024 * 1_024
+        private const val MAX_ARTWORK_SOURCE_EDGE = 16_384
+        private const val ARTWORK_CONNECT_TIMEOUT_MS = 2_000
+        private const val ARTWORK_READ_TIMEOUT_MS = 2_500
+        private val TRUSTED_ARTWORK_HOST_SUFFIXES = setOf("googleusercontent.com", "ytimg.com", "ggpht.com")
         private const val MAX_FALLBACK_FOLDERS = 24
         private const val MAX_FALLBACK_SEARCH_PAGES = 96
         private const val MAX_FALLBACK_SEARCH_ITEMS = 384

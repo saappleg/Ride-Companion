@@ -26,7 +26,14 @@ To publish a later release, increment both `versionCode` and `versionName` in `a
 
 The tablet Home, Music, Comfort, Fun and Info tabs now use Compose Material 3 Expressive, with Ride Companion's forest green, warm cream, photo-led welcome page, and Android Auto charcoal dock. Music, comfort requests, profile, settings and games still call the existing app logic; the Fun lobby launches the existing offline games and high-score board. The native ad screensaver remains separate and keeps its local ad rotation, QR cards, dimming and presence behavior.
 
-The dock and media popup use a restrained frosted surface. Native backdrop blur is available only on Android 17 QPR2 (API 37.2) and above; Android 14 and other older versions use a high-contrast translucent surface. Material 3 components expose loading, empty and error states for music search, while album art is decoded off the UI thread. The original Bluetooth bridge remains responsible for phone connection and playback commands.
+The dock and media popup use a restrained frosted surface. Native backdrop blur is available only on Android 17 QPR2 (API 37.2) and above; Android 14 and other older versions use a high-contrast translucent surface. Material 3 components expose loading, empty and error states for music search. Artwork loads off the UI thread from a small allowlist of HTTPS image hosts, with download and image-size limits. The original Bluetooth bridge remains responsible for phone connection and playback commands.
+
+## Version 0.5.57 — Passenger search and game refinements
+
+- Keeps artist, album, playlist, and song categories intact from BitChord search through the tablet results.
+- Loads and briefly caches cover art from BitChord's HTTPS artwork links without delaying the initial search results. Failed searches can be retried without scanning the private driver library.
+- Stacks trivia topics and answers into large full-width choices and includes the WeatherAPI credit and safety note with Home weather.
+- Announces comfort request status and driver replies to TalkBack, and restores the translucency of the frosted dock on Android 17 QPR2.
 
 ## Version 0.5.56 — BitChord tablet search
 

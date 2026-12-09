@@ -49,6 +49,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -84,6 +86,8 @@ data class PassengerWeatherUi(
     val temperature: String = "",
     val tip: String = "",
     val refreshedLabel: String = "",
+    val providerCredit: String = "",
+    val disclaimer: String = "",
 )
 
 data class PassengerHomeActions(
@@ -283,6 +287,8 @@ fun PassengerHomeScreen(
                     Text(current.ifBlank { copy.text("Weather isn't available right now.") }, style = MaterialTheme.typography.titleMedium)
                     weather.tip.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
                     weather.refreshedLabel.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    weather.providerCredit.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    weather.disclaimer.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
             }
         }
@@ -650,9 +656,13 @@ fun PassengerComfortScreen(
                 }
             }
         }
-        state.statusKey?.let { key -> item { MessageSection(copy.text(key), isError = state.statusIsError) } }
+        state.statusKey?.let { key -> item { MessageSection(copy.text(key), isError = state.statusIsError, announceChanges = true) } }
         state.driverReply?.takeIf(String::isNotBlank)?.let { reply ->
-            item { InfoSection(copy.text("Your driver replied:")) { Text(reply, style = MaterialTheme.typography.bodyLarge) } }
+            item {
+                InfoSection(copy.text("Your driver replied:")) {
+                    Text(reply, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                }
+            }
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -838,10 +848,11 @@ private fun SectionTitle(title: String, subtitle: String) {
 }
 
 @Composable
-private fun MessageSection(message: String, supporting: String? = null, isError: Boolean = false) {
+private fun MessageSection(message: String, supporting: String? = null, isError: Boolean = false, announceChanges: Boolean = false) {
     val color = if (isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh
     val contentColor = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
-    Surface(shape = RoundedCornerShape(18.dp), color = color, contentColor = contentColor) {
+    val statusSemantics = if (announceChanges) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier
+    Surface(modifier = statusSemantics, shape = RoundedCornerShape(18.dp), color = color, contentColor = contentColor) {
         Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(message, style = MaterialTheme.typography.titleMedium)
             supporting?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }

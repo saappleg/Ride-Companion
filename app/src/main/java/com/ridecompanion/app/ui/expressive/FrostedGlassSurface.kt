@@ -35,7 +35,7 @@ fun FrostedGlassSurface(
 ) {
     val shape = RoundedCornerShape(cornerRadius)
     val usesPlatformBlur = supportsPlatformBackdropBlur()
-    val fallbackTint = tint.copy(alpha = if (usesPlatformBlur) 0.78f else 0.96f)
+    val fallbackTint = if (usesPlatformBlur) Color.Transparent else tint.copy(alpha = 0.96f)
     val outline = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
 
     Box(

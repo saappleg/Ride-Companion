@@ -1,5 +1,13 @@
 # Changelog
 
+## Version 0.5.57
+
+- Shows BitChord results immediately, then loads covers from bounded, HTTPS-only image sources and reuses recent artwork while the bridge is running.
+- Preserves album, artist, and playlist result types so the tablet's category filters show the right results.
+- Waits for BitChord's normal search response before requesting a result page, avoids scanning its deliberately restricted passenger library, and retries search sooner after a failure.
+- Shows WeatherAPI attribution and its safety note wherever Home displays weather, announces comfort updates to screen readers, and removes the extra tint over supported frosted blur.
+- Stacks trivia topics and four large answer choices vertically for easier reading and tapping.
+
 ## Version 0.5.56
 
 - Replaces the tablet's MySpoti integration with a side-by-side BitChord build made for Ride Companion; the official BitChord installation stays separate.

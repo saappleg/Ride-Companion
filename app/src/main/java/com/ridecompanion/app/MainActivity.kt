@@ -1115,6 +1115,8 @@ class MainActivity : ComponentActivity() {
             conditions = weatherSummaryValue,
             tip = weatherTipValue,
             refreshedLabel = weatherUpdatedLabel(prefs),
+            providerCredit = tr("Weather data by WeatherAPI.com"),
+            disclaimer = tr("Weather information displayed here is provided for general informational purposes only. Forecasts and conditions are probabilistic and may not be accurate for your specific location or time. This data should not be used as the sole basis for decisions involving personal safety, aviation, marine navigation, emergency planning, or other safety-critical activities. Always consult official meteorological services and relevant authorities for decisions where accuracy is critical."),
         )
         return PassengerHomeUiState(
             driverName = prefs.getString("driver_display_name", "").orEmpty(),
@@ -3748,6 +3750,10 @@ class MainActivity : ComponentActivity() {
                     updateConnection(data.optBoolean("connected"))
                     renderCatalog(data)
                 }
+                "catalogArtwork" -> {
+                    if (data.optString("parentId") != catalogParent) return@runOnUiThread
+                    renderCatalogArtwork(data)
+                }
                 "player" -> {
                     val connected = data.optBoolean("connected")
                     val statusMessage = data.optString("message").takeIf(String::isNotBlank)
@@ -4107,6 +4113,32 @@ class MainActivity : ComponentActivity() {
 
     private fun catalogItemKey(item: JSONObject): String = item.optString("id").ifBlank {
         listOf(item.optString("title"), item.optString("subtitle"), item.optString("type")).joinToString("\u001f")
+    }
+
+    private fun renderCatalogArtwork(data: JSONObject) {
+        val responseItems = data.optJSONArray("items") ?: return
+        Log.i("RideCompanionMusic", "BitChord artwork update received: ${responseItems.length()} items")
+        val artworkById = buildMap {
+            for (index in 0 until responseItems.length()) {
+                val item = responseItems.optJSONObject(index) ?: continue
+                val id = item.optString("id")
+                val artwork = item.optString("artwork")
+                if (id.isNotBlank() && artwork.isNotBlank()) put(id, artwork)
+            }
+        }
+        if (artworkById.isEmpty()) return
+        var updated = false
+        catalogItems.forEach { item ->
+            val artwork = artworkById[catalogItemKey(item)] ?: return@forEach
+            if (item.optString("artwork") != artwork) {
+                item.put("artwork", artwork)
+                updated = true
+            }
+        }
+        if (!updated) return
+        scheduleExpressiveCatalogArtwork(catalogItems.take(MAX_EXPRESSIVE_ARTWORK_ITEMS))
+        renderCatalogItems()
+        updateExpressiveScreens()
     }
 
     private fun setCatalogLoading(loading: Boolean) {
