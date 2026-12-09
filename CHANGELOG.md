@@ -1,5 +1,10 @@
 # Changelog
 
+## Version 0.5.58
+
+- Delivers BitChord search cover-art updates to the tablet instead of replaying the previous catalog snapshot.
+- Sends play, pause, and skip commands through BitChord's connected Media3 controller first, keeping the legacy media-session route as a fallback.
+
 ## Version 0.5.57
 
 - Shows BitChord results immediately, then loads covers from bounded, HTTPS-only image sources and reuses recent artwork while the bridge is running.

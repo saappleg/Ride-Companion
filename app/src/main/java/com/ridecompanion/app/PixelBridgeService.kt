@@ -903,8 +903,17 @@ class PixelBridgeService : Service() {
     }
 
     private fun controlPlayback(action: String) {
+        // This is the same connected Media3 browser used for search and song
+        // selection. Prefer it over the legacy session snapshot, which can
+        // remain active while its reported playback state is stale.
+        if (sendBrowserPlaybackCommand(libraryBrowser, action)) {
+            Log.i(TAG, "BitChord playback command sent through Media3: action=$action")
+            return
+        }
+
         val session = activeSession()?.takeIf { it.packageName in BridgeProtocol.BITCHORD_PACKAGES }
         if (session != null) {
+            Log.i(TAG, "BitChord playback command sent through the legacy media session: action=$action")
             when (action) {
                 "play" -> session.transportControls.play()
                 "pause" -> session.transportControls.pause()
@@ -1283,6 +1292,14 @@ class PixelBridgeService : Service() {
         if (destroyed) return
         var state = json
         var bytes = state.toString().toByteArray(StandardCharsets.UTF_8)
+        if (state.optString("kind") == "catalogArtwork") {
+            // Artwork is a follow-up event, not the saved catalog snapshot.
+            // Sending the snapshot here would silently discard the cover data.
+            subscribers.toList().forEach { device ->
+                if (subscribers.contains(device)) sendStatePayload(device, bytes)
+            }
+            return
+        }
         if (state.optString("kind") == "catalog") {
             val items = state.optJSONArray("items")
             while (bytes.size > MAX_STATE_BYTES && items != null && items.length() > 1) {
