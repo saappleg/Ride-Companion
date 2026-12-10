@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -319,8 +320,8 @@ private fun DockMediaWidget(
 ) {
     val title = media.title.ifBlank { copy.emptyTrackTitle }
     val artist = media.artist.ifBlank { copy.emptyTrackArtist }
-    val artworkDescription = media.artwork?.let { "${copy.nowPlayingDescription}. $title. $artist" }
-        ?: "${copy.nowPlayingDescription}. $title. $artist"
+    val trackDescription = "${copy.nowPlayingDescription}. $title. $artist"
+    val spacing = if (compact) 4.dp else 7.dp
     val shape = MaterialTheme.shapes.medium
 
     Row(
@@ -329,53 +330,69 @@ private fun DockMediaWidget(
             .clip(shape)
             .background(DockColors.Widget)
             .border(BorderStroke(1.dp, DockColors.Border), shape)
-            .clickable(onClick = onOpenMediaControls)
-            .semantics {
-                contentDescription = "$artworkDescription. ${copy.openMediaControlsDescription}"
-                role = Role.Button
-            }
             .padding(horizontal = if (compact) 5.dp else 7.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(spacing),
     ) {
-        if (media.artwork != null) {
-            androidx.compose.foundation.Image(
-                bitmap = media.artwork,
-                contentDescription = null,
-                modifier = Modifier
-                    .size(if (compact) 34.dp else 42.dp)
-                    .clip(RoundedCornerShape(9.dp)),
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(if (compact) 34.dp else 42.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(DockColors.ArtworkPlaceholder),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("♫", color = DockColors.Accent, style = MaterialTheme.typography.titleLarge)
-            }
-        }
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.Center,
+        // Keep playback buttons outside the track's click and accessibility focus target.
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .clip(shape)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = copy.openMediaControlsDescription,
+                    onClick = onOpenMediaControls,
+                )
+                .semantics { contentDescription = trackDescription },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacing),
         ) {
-            Text(
-                text = title,
-                color = DockColors.Text,
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = artist,
-                color = DockColors.Muted,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (media.artwork != null) {
+                androidx.compose.foundation.Image(
+                    bitmap = media.artwork,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(if (compact) 34.dp else 42.dp)
+                        .clip(RoundedCornerShape(9.dp)),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(if (compact) 34.dp else 42.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(DockColors.ArtworkPlaceholder),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "♫",
+                        modifier = Modifier.clearAndSetSemantics { },
+                        color = DockColors.Accent,
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f).clearAndSetSemantics { },
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = title,
+                    color = DockColors.Text,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = artist,
+                    color = DockColors.Muted,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
 
         if (!compact) {

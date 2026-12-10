@@ -1,0 +1,147 @@
+name: Signed accessibility test
+
+on:
+  push:
+    branches: [codex/aaa-ride-accessibility-test]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Build and publish APK
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out test branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+
+      - name: Install Android 37.2 platform
+        run: sdkmanager --install "platforms;android-37.2" "build-tools;36.0.0"
+
+      - name: Compile app and accessibility instrumentation
+        run: ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+
+      - name: Build and verify both signed APKs
+        env:
+          ANDROID_SIGNING_KEYSTORE_PATH: ${{ runner.temp }}/ride-companion-5389.keystore
+          ANDROID_SIGNING_KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+          ANDROID_SIGNING_ALT_KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_ALT_KEYSTORE_BASE64 }}
+          ANDROID_SIGNING_STORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_STORE_PASSWORD }}
+          ANDROID_SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
+          ANDROID_SIGNING_KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
+        id: apks
+        run: |
+          set -euo pipefail
+
+          for secret_name in \
+            ANDROID_SIGNING_KEYSTORE_BASE64 \
+            ANDROID_SIGNING_ALT_KEYSTORE_BASE64 \
+            ANDROID_SIGNING_STORE_PASSWORD \
+            ANDROID_SIGNING_KEY_ALIAS \
+            ANDROID_SIGNING_KEY_PASSWORD; do
+            if [ -z "${!secret_name}" ]; then
+              echo "::error::$secret_name Actions secret is missing."
+              exit 1
+            fi
+          done
+
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$sdk_root" ]; then
+            echo "::error::Android SDK location is not configured."
+            exit 1
+          fi
+          apksigner="$sdk_root/build-tools/36.0.0/apksigner"
+          aapt="$sdk_root/build-tools/36.0.0/aapt"
+          test -x "$apksigner"
+          test -x "$aapt"
+
+          primary_keystore="$RUNNER_TEMP/ride-companion-5389.keystore"
+          alternate_keystore="$RUNNER_TEMP/ride-companion-0bc8.keystore"
+          printf '%s' "$ANDROID_SIGNING_KEYSTORE_BASE64" | base64 --decode > "$primary_keystore"
+          printf '%s' "$ANDROID_SIGNING_ALT_KEYSTORE_BASE64" | base64 --decode > "$alternate_keystore"
+          chmod 600 "$primary_keystore" "$alternate_keystore"
+
+          metadata="app/build/outputs/apk/release/output-metadata.json"
+          apk="app/build/outputs/apk/release/app-release.apk"
+          primary_digest="5389603d33d0972a46fd9a89bead147668147d509268a79416693216f9e5593a"
+          alternate_digest="0bc826aa0617155349786f1b0669f8f1e9aaa0613456d21295a0cdfa469e9cde"
+          primary_asset="$RUNNER_TEMP/app-release-$primary_digest.apk"
+          alternate_asset="$RUNNER_TEMP/app-release-$alternate_digest.apk"
+
+          ./gradlew --no-daemon --stacktrace :app:assembleRelease
+          test -s "$metadata"
+          test -s "$apk"
+          version_name="$(jq -r '.elements[0].versionName' "$metadata")"
+          version_code="$(jq -r '.elements[0].versionCode' "$metadata")"
+          if [ "$version_name" != "0.5.59-test.1" ] || [ "$version_code" != "65" ]; then
+            echo "::error::Unexpected package version $version_name / $version_code."
+            exit 1
+          fi
+          case "$version_code" in
+            ''|*[!0-9]*) echo "::error::APK metadata has no numeric versionCode."; exit 1 ;;
+          esac
+
+          verify_apk() {
+            local candidate="$1"
+            local expected_digest="$2"
+            local signer_digest
+            local package_line
+            local package_prefix
+
+            signer_digest="$("$apksigner" verify --print-certs "$candidate" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ { print tolower($NF); exit }')"
+            if [ "$signer_digest" != "$expected_digest" ]; then
+              echo "::error::APK signer mismatch for $candidate (expected $expected_digest, received $signer_digest)."
+              exit 1
+            fi
+
+            package_line="$("$aapt" dump badging "$candidate" | sed -n '1p')"
+            package_prefix="package: name='com.ridecompanion.app' versionCode='$version_code' versionName='$version_name'"
+            case "$package_line" in
+              "$package_prefix"*) ;;
+              *)
+                echo "::error::APK package/version mismatch for $candidate: $package_line"
+                exit 1
+                ;;
+            esac
+          }
+
+          verify_apk "$apk" "$primary_digest"
+          cp "$apk" "$primary_asset"
+
+          ANDROID_SIGNING_KEYSTORE_PATH="$alternate_keystore" \
+          ANDROID_SIGNING_STORE_PASSWORD="$ANDROID_SIGNING_STORE_PASSWORD" \
+          ANDROID_SIGNING_KEY_ALIAS="$ANDROID_SIGNING_KEY_ALIAS" \
+          ANDROID_SIGNING_KEY_PASSWORD="$ANDROID_SIGNING_KEY_PASSWORD" \
+            ./gradlew --no-daemon --stacktrace --rerun-tasks :app:assembleRelease
+
+          test -s "$apk"
+          verify_apk "$apk" "$alternate_digest"
+          cp "$apk" "$alternate_asset"
+          echo "version_name=$version_name" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub prerelease
+        if: github.repository == 'saappleg/Ride-Companion'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_NAME: ${{ steps.apks.outputs.version_name }}
+        run: >-
+          gh release create "v0.5.59-test.1"
+          "$RUNNER_TEMP/app-release-5389603d33d0972a46fd9a89bead147668147d509268a79416693216f9e5593a.apk#Ride Companion APK (5389 signing key)"
+          "$RUNNER_TEMP/app-release-0bc826aa0617155349786f1b0669f8f1e9aaa0613456d21295a0cdfa469e9cde.apk#Ride Companion APK (0bc8 signing key)"
+          --repo "$GITHUB_REPOSITORY"
+          --target "$GITHUB_SHA"
+          --prerelease --latest=false
+          --title "Ride Companion $VERSION_NAME (build 65)"
+          --notes "Signed test release. Track details and playback controls now have separate accessibility focus targets. Both production signing certificates are verified. The Android instrumentation APK was compiled; hardware accessibility testing is still pending."
