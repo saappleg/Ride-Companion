@@ -87,7 +87,8 @@ class PassengerBottomDockTest {
         compose.onNodeWithContentDescription("Play").assertIsDisplayed().assertHasClickAction().performClick()
         compose.runOnIdle { assertEquals(listOf("play"), events) }
         val track = compose.onNodeWithContentDescription(trackLabel).assertIsDisplayed().assertHasClickAction()
-        assertTrue("Track details must have at least a 48dp wide target", track.getUnclippedBoundsInRoot().width >= 48.dp)
+        val bounds = track.getUnclippedBoundsInRoot()
+        assertTrue("Track details must have at least a 48dp wide target", bounds.right - bounds.left >= 48.dp)
         track.performClick()
         compose.runOnIdle { assertEquals(listOf("play", "open"), events) }
     }
