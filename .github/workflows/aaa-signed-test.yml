@@ -2,7 +2,7 @@ name: Signed accessibility test
 
 on:
   push:
-    branches: [codex/aaa-ride-accessibility-test]
+    branches: [codex/aaa-ride-narrow-dock-test]
 
 permissions:
   contents: read
@@ -85,7 +85,7 @@ jobs:
           test -s "$apk"
           version_name="$(jq -r '.elements[0].versionName' "$metadata")"
           version_code="$(jq -r '.elements[0].versionCode' "$metadata")"
-          if [ "$version_name" != "0.5.59-test.1" ] || [ "$version_code" != "65" ]; then
+          if [ "$version_name" != "0.5.59-test.2" ] || [ "$version_code" != "66" ]; then
             echo "::error::Unexpected package version $version_name / $version_code."
             exit 1
           fi
@@ -137,11 +137,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION_NAME: ${{ steps.apks.outputs.version_name }}
         run: >-
-          gh release create "v0.5.59-test.1"
+          gh release create "v0.5.59-test.2"
           "$RUNNER_TEMP/app-release-5389603d33d0972a46fd9a89bead147668147d509268a79416693216f9e5593a.apk#Ride Companion APK (5389 signing key)"
           "$RUNNER_TEMP/app-release-0bc826aa0617155349786f1b0669f8f1e9aaa0613456d21295a0cdfa469e9cde.apk#Ride Companion APK (0bc8 signing key)"
           --repo "$GITHUB_REPOSITORY"
           --target "$GITHUB_SHA"
           --prerelease --latest=false
-          --title "Ride Companion $VERSION_NAME (build 65)"
-          --notes "Signed test release. Track details and playback controls now have separate accessibility focus targets. Both production signing certificates are verified. The Android instrumentation APK was compiled; hardware accessibility testing is still pending."
+          --title "Ride Companion $VERSION_NAME (build 66)"
+          --notes "Signed test release. The passenger dock keeps all controls accessible in narrow windows by placing navigation above music and display controls. Both production signing certificates are verified. The Android instrumentation APK was compiled; hardware accessibility testing is still pending."

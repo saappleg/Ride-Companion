@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -112,7 +113,7 @@ data class PassengerDockActions(
 
 /**
  * A responsive Material 3 dock that preserves Ride Companion's Android Auto-inspired layout:
- * navigation, a now-playing widget, and driver-configured display actions stay in one row.
+ * navigation shares a row with media and display controls when there is enough width.
  */
 @Composable
 fun PassengerBottomDock(
@@ -130,17 +131,12 @@ fun PassengerBottomDock(
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val compact = state.compact || maxWidth < 960.dp
+            // Five tabs and three display controls leave too little track space below 600dp.
+            val stacked = maxWidth < 600.dp
             val navItemWidth = if (compact) 48.dp else 68.dp
             val controlWidth = if (compact) 48.dp else 58.dp
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = if (compact) 68.dp else 78.dp)
-                    .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp),
-            ) {
+            val navigation: @Composable () -> Unit = {
                 Row(
                     modifier = Modifier.semantics {
                         contentDescription = copy.navigationDescription
@@ -159,7 +155,8 @@ fun PassengerBottomDock(
                         )
                     }
                 }
-
+            }
+            val mediaAndDisplayControls: @Composable RowScope.() -> Unit = {
                 DockMediaWidget(
                     media = state.media,
                     copy = copy,
@@ -250,6 +247,34 @@ fun PassengerBottomDock(
                         width = controlWidth,
                         onClick = actions.onRestMode,
                     )
+                }
+            }
+
+            if (stacked) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    navigation()
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        content = mediaAndDisplayControls,
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = if (compact) 68.dp else 78.dp)
+                        .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp),
+                ) {
+                    navigation()
+                    mediaAndDisplayControls()
                 }
             }
         }

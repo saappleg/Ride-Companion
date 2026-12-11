@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -12,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -19,12 +22,12 @@ class PassengerBottomDockTest {
     @get:Rule val compose = createComposeRule()
 
     @Test
-    fun compactNowPlayingAndPlaybackAreSeparateActions() {
+    fun narrowDockKeepsTrackAndPlaybackVisibleAndSeparate() {
         val events = mutableListOf<String>()
         val trackLabel = "Now playing. Test Track. Test Artist"
         compose.setContent {
             MaterialTheme {
-                Box(Modifier.requiredWidth(700.dp)) {
+                Box(Modifier.requiredWidth(360.dp)) {
                     PassengerBottomDock(
                         state = PassengerDockState(
                             selectedTab = PassengerDockTab.MUSIC,
@@ -79,9 +82,13 @@ class PassengerBottomDockTest {
             useUnmergedTree = true,
         ).assertDoesNotExist()
 
-        compose.onNodeWithContentDescription("Play").assertHasClickAction().performClick()
+        compose.onNodeWithContentDescription("INFO").assertIsDisplayed()
+        compose.onNodeWithContentDescription("More controls").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Play").assertIsDisplayed().assertHasClickAction().performClick()
         compose.runOnIdle { assertEquals(listOf("play"), events) }
-        compose.onNodeWithContentDescription(trackLabel).assertHasClickAction().performClick()
+        val track = compose.onNodeWithContentDescription(trackLabel).assertIsDisplayed().assertHasClickAction()
+        assertTrue("Track details must have at least a 48dp wide target", track.getUnclippedBoundsInRoot().width >= 48.dp)
+        track.performClick()
         compose.runOnIdle { assertEquals(listOf("play", "open"), events) }
     }
 }
