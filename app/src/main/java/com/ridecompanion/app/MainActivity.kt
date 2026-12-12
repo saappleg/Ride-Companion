@@ -328,7 +328,7 @@ class MainActivity : ComponentActivity() {
                 BridgeProtocol.ACTION_RESET_STATUS -> {
                     phoneConsoleState.value = phoneConsoleState.value.copy(
                         resetStatus = intent.getStringExtra(BridgeProtocol.EXTRA_RESET_STATUS).orEmpty(),
-                        currentRiderName = RideNameAccessibilityService.normalizeRiderName(
+                        currentRiderName = PassengerName.normalizeFirstName(
                             getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
                                 .getString("current_rider_name", "").orEmpty(),
                         ).orEmpty(),
@@ -341,7 +341,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 PixelBridgeService.ACTION_RIDER_NAME_UPDATED -> {
-                    val riderName = RideNameAccessibilityService.normalizeRiderName(
+                    val riderName = PassengerName.normalizeFirstName(
                         intent.getStringExtra(PixelBridgeService.EXTRA_RIDER_NAME).orEmpty(),
                     ).orEmpty()
                     phoneConsoleState.value = phoneConsoleState.value.copy(currentRiderName = riderName)
@@ -1130,7 +1130,7 @@ class MainActivity : ComponentActivity() {
         )
         return PassengerHomeUiState(
             driverName = prefs.getString("driver_display_name", "").orEmpty(),
-            riderName = RideNameAccessibilityService.normalizeRiderName(
+            riderName = PassengerName.normalizeFirstName(
                 prefs.getString("current_rider_name", "").orEmpty(),
             ).orEmpty(),
             welcomeNote = prefs.getString("driver_note", "").orEmpty(),
@@ -3307,7 +3307,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
             updateNotificationAccessUi(notificationAccessEnabled)
-            updateRideNameAccessUi()
+            updateCurrentRiderNameUi()
             if (notificationAccessSettingsPending) {
                 notificationAccessSettingsPending = false
                 if (notificationAccessEnabled) {
@@ -3720,7 +3720,7 @@ class MainActivity : ComponentActivity() {
                 }
                 "passengerInfo" -> {
                     val name = data.optString("driverName").ifBlank { "Your driver" }
-                    val riderName = RideNameAccessibilityService.normalizeRiderName(data.optString("riderName")).orEmpty()
+                    val riderName = PassengerName.normalizeFirstName(data.optString("riderName")).orEmpty()
                     val note = data.optString("driverNote").ifBlank { "Happy to help with bags or a local recommendation." }
                     driverProfileValues = DRIVER_PROFILE_KEYS.associateWith { key -> data.optString(key) }
                     val weatherUpdatedAt = data.optLong("weatherUpdatedAt", 0L)
@@ -5073,7 +5073,7 @@ class MainActivity : ComponentActivity() {
             weatherStatus = phoneWeatherStatusText(prefs),
         )
         updateNotificationAccessUi()
-        updateRideNameAccessUi()
+        updateCurrentRiderNameUi()
         updatePassengerNotificationStatus()
 
         WindowCompat.enableEdgeToEdge(window)
@@ -5088,7 +5088,6 @@ class MainActivity : ComponentActivity() {
                         actions = PhoneDriverConsoleActions(
                             onPreviewTablet = ::showPhoneTabletPreview,
                             onNotificationAccess = ::explainNotificationAccess,
-                            onRideNameAccess = ::explainRideNameAccess,
                             onStartBridge = ::startPixelBridgeFromSetup,
                             onCreatePairingCode = ::createPhonePairingCode,
                             onRequestNotifications = ::requestPassengerNotificationPermission,
@@ -5338,48 +5337,12 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun explainRideNameAccess() {
-        passengerDialogBuilder()
-            .setTitle(tr("Allow screen name access"))
-            .setMessage(tr("Ride Companion can read visible text only while Uber Driver or Lyft Driver is on screen. It looks for a name clearly labeled Rider or Passenger, keeps only the first name on this phone, and sends only that name to your paired tablet over Bluetooth. It does not save screenshots or other screen text. You can turn this access off in Android Settings at any time. Some sideloaded installs also require Settings → Apps → Ride Companion → ⋮ → Allow restricted settings before enabling the service."))
-            .setNegativeButton(tr("Not now"), null)
-            .setPositiveButton(tr("Open Accessibility settings")) { _, _ ->
-                try {
-                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                } catch (_: Exception) {
-                    phoneConsoleState.value = phoneConsoleState.value.copy(
-                        riderNameAccessStatus = tr("Android couldn't open Accessibility settings. Open Settings → Accessibility → Installed apps → Ride Companion and turn on the service."),
-                    )
-                }
-            }
-            .show()
-    }
-
-    private fun updateRideNameAccessUi(enabled: Boolean = isRideNameCaptureEnabled()) {
-        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
-        phoneConsoleState.value = phoneConsoleState.value.copy(
-            currentRiderName = RideNameAccessibilityService.normalizeRiderName(
-                prefs.getString("current_rider_name", "").orEmpty(),
-            ).orEmpty(),
-            riderNameAccessStatus = if (enabled) {
-                "Screen name access is enabled. Ride Companion checks only visible Uber Driver and Lyft Driver screens for a clearly labeled passenger name."
-            } else {
-                "Screen name access is off. Enable it to show a clearly labeled passenger name; otherwise the tablet keeps the generic welcome."
-            },
-            riderNameAccessLabel = if (enabled) "Manage screen name access" else "Allow screen name access",
-        )
-    }
-
-    private fun isRideNameCaptureEnabled(): Boolean {
-        if (Settings.Secure.getInt(contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) != 1) return false
-        val expected = ComponentName(this, RideNameAccessibilityService::class.java)
-        val enabledServices = Settings.Secure.getString(
-            contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+    private fun updateCurrentRiderNameUi() {
+        val riderName = PassengerName.normalizeFirstName(
+            getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+                .getString("current_rider_name", "").orEmpty()
         ).orEmpty()
-        return enabledServices.split(':').any { flattened ->
-            ComponentName.unflattenFromString(flattened) == expected
-        }
+        phoneConsoleState.value = phoneConsoleState.value.copy(currentRiderName = riderName)
     }
 
     private fun hasBluetoothPermissions(advertise: Boolean): Boolean {

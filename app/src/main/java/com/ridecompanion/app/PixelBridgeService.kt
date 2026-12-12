@@ -520,7 +520,7 @@ class PixelBridgeService : Service() {
             ?.trim()
             ?.take(MAX_REMOTE_RIDER_NAME_INPUT_CHARS)
             .orEmpty()
-        val riderName = RideNameAccessibilityService.normalizeRiderName(submittedName)
+        val riderName = PassengerName.normalizeFirstName(submittedName)
         if (riderName == null) {
             publishPixelDriverStatus(
                 if (submittedName.isBlank()) "No name entered. The current passenger name was not changed."
@@ -531,7 +531,7 @@ class PixelBridgeService : Service() {
 
         getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
             .putString(PREF_CURRENT_RIDER_NAME, riderName)
-            .putBoolean(RideNameAccessibilityService.PREF_MANUAL_RIDER_NAME, true)
+            .remove(PREF_LEGACY_MANUAL_RIDER_NAME)
             .apply()
         sendBroadcast(
             Intent(ACTION_RIDER_NAME_UPDATED)
@@ -603,7 +603,7 @@ class PixelBridgeService : Service() {
             getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
                 .putBoolean("auto_reset_pending", false)
                 .remove(PREF_CURRENT_RIDER_NAME)
-                .remove(RideNameAccessibilityService.PREF_MANUAL_RIDER_NAME)
+                .remove(PREF_LEGACY_MANUAL_RIDER_NAME)
                 .remove("auto_reset_pending_at_ms")
                 .apply()
             val manager = getSystemService(NotificationManager::class.java)
@@ -1395,7 +1395,7 @@ class PixelBridgeService : Service() {
         val weatherFresh = WeatherClient.isCurrentConditionsFresh(weatherUpdatedAt)
         val json = JSONObject()
             .put("kind", "passengerInfo")
-            .put("riderName", RideNameAccessibilityService.normalizeRiderName(
+            .put("riderName", PassengerName.normalizeFirstName(
                 prefs.getString("current_rider_name", "").orEmpty(),
             ).orEmpty())
             .put("driverName", prefs.getString("driver_display_name", "Your driver").orEmpty().take(MAX_PROFILE_NAME_CHARS))
@@ -2580,6 +2580,7 @@ class PixelBridgeService : Service() {
         private const val EXTRA_REMOTE_REPLY = "passenger_driver_reply"
         private const val EXTRA_REMOTE_RIDER_NAME = "passenger_first_name"
         private const val PREF_CURRENT_RIDER_NAME = "current_rider_name"
+        private const val PREF_LEGACY_MANUAL_RIDER_NAME = "current_rider_name_manual"
         private const val SET_RIDER_NAME_ACTION_REQUEST_CODE = 713
         private const val MAX_REMOTE_RIDER_NAME_INPUT_CHARS = 96
         private const val MAX_DRIVER_REPLY_LENGTH = 500

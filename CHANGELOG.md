@@ -1,5 +1,10 @@
 # Changelog
 
+## Version 0.5.61
+
+- Removes Uber/Lyft passenger-name screen reading and its Accessibility settings flow. Passenger names now come only from the driver's text entry in the ongoing phone notification.
+- Keeps the current-name display, Bluetooth sync, and tablet-confirmed **Next passenger** reset.
+
 ## Version 0.5.60
 
 - Adds inline passenger first-name entry to the phone's ongoing bridge notification, so the driver can set or change the tablet greeting without opening Ride Companion.
