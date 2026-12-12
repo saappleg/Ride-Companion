@@ -256,6 +256,7 @@ class PixelBridgeService : Service() {
     }
     private val passengerInfoKeys = setOf(
         "driver_display_name", "driver_note", "driver_favorite", "weather_area", "weather_summary", "weather_tip", "weather_updated_at",
+        "current_rider_name",
         "driver_hometown", "driver_favorite_food", "driver_hobby", "driver_favorite_team", "driver_ask_about", "driver_tip_goal",
         "driver_profile_photo_data", "driver_profile_photo_removed",
         "music_pick_1_label", "music_pick_1_query", "music_pick_2_label", "music_pick_2_query", "music_pick_3_label", "music_pick_3_query",
@@ -271,6 +272,7 @@ class PixelBridgeService : Service() {
         } else if (key in passengerInfoKeys) {
             handler.removeCallbacks(passengerInfoUpdate)
             handler.postDelayed(passengerInfoUpdate, 100)
+            if (key == "current_rider_name") handler.post { refreshBridgeNotificationForRiderName() }
         }
     }
 
@@ -461,6 +463,10 @@ class PixelBridgeService : Service() {
     }
 
     private fun bridgeNotification(status: String = "Bluetooth controls for BitChord are available to your paired tablet."): Notification {
+        val riderName = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+            .getString("current_rider_name", "")
+            .orEmpty()
+            .takeIf(String::isNotBlank)
         val resetIntent = Intent(this, PixelBridgeService::class.java).setAction(BridgeProtocol.ACTION_RESET_TABLET)
         val resetPendingIntent = PendingIntent.getService(
             this,
@@ -470,12 +476,21 @@ class PixelBridgeService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle("Ride Companion bridge")
+            .setContentTitle(riderName?.let { "Current passenger · $it" } ?: "Ride Companion bridge")
             .setContentText(status)
             .addAction(android.R.drawable.ic_menu_revert, "Next passenger", resetPendingIntent)
             .setOngoing(true)
             .setSilent(true)
             .build()
+    }
+
+    private fun refreshBridgeNotificationForRiderName() {
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val status = prefs.getString(
+            "tablet_reset_status",
+            prefs.getString("pixel_bridge_status", "Bluetooth controls for BitChord are available to your paired tablet."),
+        ).orEmpty()
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, bridgeNotification(status))
     }
 
     private fun publishPixelDriverStatus(status: String) {
@@ -536,6 +551,7 @@ class PixelBridgeService : Service() {
         if (succeeded) {
             getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
                 .putBoolean("auto_reset_pending", false)
+                .remove("current_rider_name")
                 .remove("auto_reset_pending_at_ms")
                 .apply()
             val manager = getSystemService(NotificationManager::class.java)
@@ -1327,6 +1343,9 @@ class PixelBridgeService : Service() {
         val weatherFresh = WeatherClient.isCurrentConditionsFresh(weatherUpdatedAt)
         val json = JSONObject()
             .put("kind", "passengerInfo")
+            .put("riderName", RideNameAccessibilityService.normalizeRiderName(
+                prefs.getString("current_rider_name", "").orEmpty(),
+            ).orEmpty())
             .put("driverName", prefs.getString("driver_display_name", "Your driver").orEmpty().take(MAX_PROFILE_NAME_CHARS))
             .put("driverNote", prefs.getString("driver_note", "Happy to help with bags or a local recommendation.").orEmpty().take(MAX_PROFILE_TEXT_CHARS))
             .put("driverFavorite", prefs.getString("driver_favorite", "Add a favorite spot").orEmpty().take(MAX_PROFILE_TEXT_CHARS))
@@ -2493,6 +2512,8 @@ class PixelBridgeService : Service() {
     companion object {
         const val ACTION_BRIDGE_STATUS = "com.ridecompanion.app.action.BRIDGE_STATUS"
         const val EXTRA_BRIDGE_STATUS = "bridge_status"
+        const val ACTION_RIDER_NAME_UPDATED = "com.ridecompanion.app.action.RIDER_NAME_UPDATED"
+        const val EXTRA_RIDER_NAME = "rider_name"
         private const val ACTION_PASSENGER_REPLY = "com.ridecompanion.app.action.PASSENGER_REPLY"
         private const val ACTION_MARK_PASSENGER_REQUEST_READ = "com.ridecompanion.app.action.MARK_PASSENGER_REQUEST_READ"
         private const val EXTRA_PASSENGER_REQUEST_ID = "passenger_request_id"

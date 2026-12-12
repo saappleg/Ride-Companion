@@ -55,11 +55,15 @@ data class PhoneDriverConsoleState(
     val resetStatus: String,
     val automaticResetEnabled: Boolean,
     val weatherStatus: String,
+    val currentRiderName: String = "",
+    val riderNameAccessStatus: String = "",
+    val riderNameAccessLabel: String = "",
 )
 
 data class PhoneDriverConsoleActions(
     val onPreviewTablet: () -> Unit,
     val onNotificationAccess: () -> Unit,
+    val onRideNameAccess: () -> Unit,
     val onStartBridge: () -> Unit,
     val onCreatePairingCode: () -> Unit,
     val onRequestNotifications: () -> Unit,
@@ -170,6 +174,45 @@ private fun ColumnScope.OverviewPage(
         title = copy.text("Driver setup"),
         description = copy.text("BitChord for Ride Companion is a separate build from the regular BitChord app. Use it for tablet search; the tablet connects over Bluetooth."),
     )
+
+    ConsoleSection(
+        title = copy.text("Current passenger"),
+        description = copy.text("This name appears on the tablet welcome screen. Use Next passenger after the rider exits."),
+    ) {
+        StatusWell(
+            label = copy.text("Current passenger"),
+            message = state.currentRiderName.ifBlank {
+                "No passenger name has been captured. The tablet will show the generic welcome."
+            },
+            copy = copy,
+        )
+        Button(
+            onClick = actions.onNextPassenger,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        ) {
+            Text(copy.text("Next passenger · reset tablet"))
+        }
+    }
+
+    ConsoleSection(
+        title = copy.text("Passenger name access"),
+        description = copy.text("Uber or Lyft must be on screen. If it does not expose a clearly labeled passenger name, the tablet keeps the generic welcome."),
+    ) {
+        StatusWell(
+            label = copy.text("Screen name access"),
+            message = statusOrFallback(
+                state.riderNameAccessStatus,
+                "Screen name access is still off. Turn on Ride Companion in Android Accessibility settings, then return here.",
+            ),
+            copy = copy,
+        )
+        OutlinedButton(
+            onClick = actions.onRideNameAccess,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        ) {
+            Text(copy.text(state.riderNameAccessLabel.ifBlank { "Allow screen name access" }))
+        }
+    }
 
     ConsoleSection(
         title = copy.text("Tablet pairing"),

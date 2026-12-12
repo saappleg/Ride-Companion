@@ -1,5 +1,12 @@
 # Changelog
 
+## Version 0.5.59
+
+- Adds an optional, explicitly enabled rider-name welcome. A phone accessibility service checks visible Uber Driver and Lyft Driver text for a clearly labeled rider/passenger name, keeps only the first name, and sends it over the existing paired Bluetooth link. It does not save screenshots or surrounding screen text.
+- Shows `Welcome [name]` on the tablet when a name is exposed; otherwise it shows the generic `Welcome` greeting and the requested ride message.
+- Adds the current passenger name and a Next passenger reset action to the phone overview and bridge notification. The phone clears the name only after the tablet confirms its reset.
+- Opens Android Accessibility settings from the phone console after an in-app disclosure. Uber/Lyft label matching still requires a real-device check; unmatched screens keep the generic greeting.
+
 ## Version 0.5.58
 
 - Delivers BitChord search cover-art updates to the tablet instead of replaying the previous catalog snapshot.

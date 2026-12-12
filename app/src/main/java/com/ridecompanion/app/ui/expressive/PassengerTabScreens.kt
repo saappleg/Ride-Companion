@@ -68,6 +68,7 @@ enum class PassengerTab { HOME, MUSIC, COMFORT, FUN, INFO }
 data class PassengerHomeUiState(
     val driverName: String = "",
     val welcomeNote: String = "",
+    val riderName: String = "",
     val musicConnected: Boolean = false,
     val quietMode: Boolean = false,
     val adsPaused: Boolean = false,
@@ -238,23 +239,25 @@ fun PassengerHomeScreen(
     ) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(copy.text("Welcome aboard"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 Text(
-                    copy.text("Settle in and make the ride yours."),
+                    listOf(copy.text("Welcome"), state.riderName.trim())
+                        .filter(String::isNotBlank)
+                        .joinToString(" "),
                     style = MaterialTheme.typography.displaySmall,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.semantics { heading() },
                 )
-                Text(copy.text("Choose music and let your driver know what would make the ride better."), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(copy.text("Please enjoy your ride."), style = MaterialTheme.typography.titleLarge)
+                Text(copy.text("If you need anything, please ask."), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (state.driverName.isNotBlank()) {
+                    Text("${copy.text("You're riding with")} ${state.driverName}", style = MaterialTheme.typography.titleMedium)
+                }
+                state.welcomeNote.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
                 Text(
                     copy.text(if (state.musicConnected) "BITCHORD READY" else "PHONE NOT CONNECTED"),
                     style = MaterialTheme.typography.labelLarge,
                     color = if (state.musicConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (state.driverName.isNotBlank()) {
-                    Text("${copy.text("You're riding with")} ${state.driverName}", style = MaterialTheme.typography.titleMedium)
-                }
-                state.welcomeNote.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
             }
         }
         if (state.quickPicks.isNotEmpty()) {

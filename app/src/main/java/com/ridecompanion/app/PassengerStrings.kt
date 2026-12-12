@@ -6,6 +6,9 @@ object PassengerStrings {
     private val spanish = mapOf(
         "A more comfortable ride" to "Un viaje más cómodo",
         "Welcome aboard" to "Bienvenido/a",
+        "Welcome" to "Te damos la bienvenida",
+        "Please enjoy your ride." to "Disfruta tu viaje.",
+        "If you need anything, please ask." to "Si necesitas algo, por favor avísanos.",
         "Preview the passenger tablet" to "Vista previa de la tableta para pasajeros",
         "See what riders see on this phone. Preview taps won't change the tablet." to "Mira en este teléfono lo que ven los pasajeros. Las acciones de la vista previa no cambiarán la tableta.",
         "Tablet preview · read-only" to "Vista previa de la tableta · solo lectura",
@@ -562,6 +565,20 @@ object PassengerStrings {
         "Android couldn't open Notification access. Open Settings → Notifications → Device & app notifications → Ride Companion, then turn on access." to "Android no pudo abrir el acceso a notificaciones. Abre Ajustes → Notificaciones → Notificaciones de dispositivos y apps → Ride Companion y activa el acceso.",
         "Refresh weather for " to "Actualizando el clima para ",
         "Next passenger · reset tablet" to "Próximo pasajero · restablecer tableta",
+        "Current passenger" to "Pasajero actual",
+        "No passenger name has been captured. The tablet will show the generic welcome." to "Aún no se ha detectado el nombre del pasajero. La tableta mostrará el saludo general.",
+        "This name appears on the tablet welcome screen. Use Next passenger after the rider exits." to "Este nombre aparece en la pantalla de bienvenida de la tableta. Usa Próximo pasajero cuando el pasajero se baje.",
+        "Passenger name access" to "Acceso al nombre del pasajero",
+        "Uber or Lyft must be on screen. If it does not expose a clearly labeled passenger name, the tablet keeps the generic welcome." to "Uber o Lyft debe estar en pantalla. Si no muestra un nombre de pasajero claramente etiquetado, la tableta conservará el saludo general.",
+        "Screen name access" to "Acceso al nombre en pantalla",
+        "Screen name access is off. Enable it to show a clearly labeled passenger name; otherwise the tablet keeps the generic welcome." to "El acceso al nombre en pantalla está desactivado. Actívalo para mostrar un nombre de pasajero claramente etiquetado; de lo contrario, la tableta mostrará el saludo general.",
+        "Allow screen name access" to "Permitir acceso al nombre en pantalla",
+        "Manage screen name access" to "Administrar acceso al nombre en pantalla",
+        "Open Accessibility settings" to "Abrir ajustes de accesibilidad",
+        "Screen name access is enabled. Ride Companion checks only visible Uber Driver and Lyft Driver screens for a clearly labeled passenger name." to "El acceso al nombre en pantalla está activado. Ride Companion solo revisa las pantallas visibles de Uber Driver y Lyft Driver para buscar un nombre de pasajero claramente etiquetado.",
+        "Screen name access is still off. Turn on Ride Companion in Android Accessibility settings, then return here." to "El acceso al nombre en pantalla sigue desactivado. Activa Ride Companion en los ajustes de accesibilidad de Android y vuelve aquí.",
+        "Ride Companion can read visible text only while Uber Driver or Lyft Driver is on screen. It looks for a name clearly labeled Rider or Passenger, keeps only the first name on this phone, and sends only that name to your paired tablet over Bluetooth. It does not save screenshots or other screen text. You can turn this access off in Android Settings at any time. Some sideloaded installs also require Settings → Apps → Ride Companion → ⋮ → Allow restricted settings before enabling the service." to "Ride Companion puede leer texto visible solo cuando Uber Driver o Lyft Driver está en pantalla. Busca un nombre claramente etiquetado como Rider o Passenger, conserva solo el nombre de pila en este teléfono y envía únicamente ese nombre a la tableta emparejada por Bluetooth. No guarda capturas ni otro texto de la pantalla. Puedes desactivar este acceso en los ajustes de Android cuando quieras. Algunas instalaciones externas también requieren Ajustes → Apps → Ride Companion → ⋮ → Permitir ajustes restringidos antes de activar el servicio.",
+        "Android couldn't open Accessibility settings. Open Settings → Accessibility → Installed apps → Ride Companion and turn on the service." to "Android no pudo abrir los ajustes de accesibilidad. Abre Ajustes → Accesibilidad → Aplicaciones instaladas → Ride Companion y activa el servicio.",
     )
 
     fun translate(context: Context, value: String): String {
