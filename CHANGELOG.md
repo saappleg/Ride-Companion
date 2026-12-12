@@ -1,5 +1,11 @@
 # Changelog
 
+## Version 0.5.60
+
+- Adds inline passenger first-name entry to the phone's ongoing bridge notification, so the driver can set or change the tablet greeting without opening Ride Companion.
+- Keeps the manual name authoritative over optional Uber/Lyft screen reading until the tablet confirms **Next passenger**; the name remains saved on the phone and syncs when the tablet reconnects.
+- Retains the existing first-name-only greeting and clears the name after the tablet confirms reset.
+
 ## Version 0.5.59
 
 - Adds an optional, explicitly enabled rider-name welcome. A phone accessibility service checks visible Uber Driver and Lyft Driver text for a clearly labeled rider/passenger name, keeps only the first name, and sends it over the existing paired Bluetooth link. It does not save screenshots or surrounding screen text.

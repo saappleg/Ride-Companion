@@ -467,6 +467,25 @@ class PixelBridgeService : Service() {
             .getString("current_rider_name", "")
             .orEmpty()
             .takeIf(String::isNotBlank)
+        val setRiderNameIntent = Intent(this, PixelBridgeService::class.java)
+            .setAction(ACTION_SET_RIDER_NAME)
+        val setRiderNamePendingIntent = PendingIntent.getService(
+            this,
+            SET_RIDER_NAME_ACTION_REQUEST_CODE,
+            setRiderNameIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+        )
+        val riderNameInput = RemoteInput.Builder(EXTRA_REMOTE_RIDER_NAME)
+            .setLabel("Passenger first name")
+            .build()
+        val setRiderNameAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_edit,
+            if (riderName == null) "Set name" else "Change name",
+            setRiderNamePendingIntent,
+        )
+            .addRemoteInput(riderNameInput)
+            .setShowsUserInterface(false)
+            .build()
         val resetIntent = Intent(this, PixelBridgeService::class.java).setAction(BridgeProtocol.ACTION_RESET_TABLET)
         val resetPendingIntent = PendingIntent.getService(
             this,
@@ -478,6 +497,7 @@ class PixelBridgeService : Service() {
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(riderName?.let { "Current passenger · $it" } ?: "Ride Companion bridge")
             .setContentText(status)
+            .addAction(setRiderNameAction)
             .addAction(android.R.drawable.ic_menu_revert, "Next passenger", resetPendingIntent)
             .setOngoing(true)
             .setSilent(true)
@@ -491,6 +511,37 @@ class PixelBridgeService : Service() {
             prefs.getString("pixel_bridge_status", "Bluetooth controls for BitChord are available to your paired tablet."),
         ).orEmpty()
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, bridgeNotification(status))
+    }
+
+    private fun handleManualRiderName(intent: Intent) {
+        val submittedName = RemoteInput.getResultsFromIntent(intent)
+            ?.getCharSequence(EXTRA_REMOTE_RIDER_NAME)
+            ?.toString()
+            ?.trim()
+            ?.take(MAX_REMOTE_RIDER_NAME_INPUT_CHARS)
+            .orEmpty()
+        val riderName = RideNameAccessibilityService.normalizeRiderName(submittedName)
+        if (riderName == null) {
+            publishPixelDriverStatus(
+                if (submittedName.isBlank()) "No name entered. The current passenger name was not changed."
+                else "Enter a passenger first name with at least two letters.",
+            )
+            return
+        }
+
+        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
+            .putString(PREF_CURRENT_RIDER_NAME, riderName)
+            .putBoolean(RideNameAccessibilityService.PREF_MANUAL_RIDER_NAME, true)
+            .apply()
+        sendBroadcast(
+            Intent(ACTION_RIDER_NAME_UPDATED)
+                .setPackage(packageName)
+                .putExtra(EXTRA_RIDER_NAME, riderName),
+        )
+        publishPixelDriverStatus(
+            if (subscribers.isEmpty()) "Passenger name saved. It will sync when the tablet reconnects."
+            else "Passenger name sent to the tablet.",
+        )
     }
 
     private fun publishPixelDriverStatus(status: String) {
@@ -551,7 +602,8 @@ class PixelBridgeService : Service() {
         if (succeeded) {
             getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
                 .putBoolean("auto_reset_pending", false)
-                .remove("current_rider_name")
+                .remove(PREF_CURRENT_RIDER_NAME)
+                .remove(RideNameAccessibilityService.PREF_MANUAL_RIDER_NAME)
                 .remove("auto_reset_pending_at_ms")
                 .apply()
             val manager = getSystemService(NotificationManager::class.java)
@@ -2450,6 +2502,11 @@ class PixelBridgeService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             BridgeProtocol.ACTION_RESET_TABLET -> requestTabletReset()
+            ACTION_SET_RIDER_NAME -> {
+                if (bridgeRetryRequired && !bridgeStartInProgress) startBluetoothBridge()
+                registerActiveSessionsListener()
+                handleManualRiderName(intent)
+            }
             ACTION_PASSENGER_REPLY -> {
                 if (bridgeRetryRequired && !bridgeStartInProgress) startBluetoothBridge()
                 registerActiveSessionsListener()
@@ -2514,12 +2571,17 @@ class PixelBridgeService : Service() {
         const val EXTRA_BRIDGE_STATUS = "bridge_status"
         const val ACTION_RIDER_NAME_UPDATED = "com.ridecompanion.app.action.RIDER_NAME_UPDATED"
         const val EXTRA_RIDER_NAME = "rider_name"
+        private const val ACTION_SET_RIDER_NAME = "com.ridecompanion.app.action.SET_RIDER_NAME"
         private const val ACTION_PASSENGER_REPLY = "com.ridecompanion.app.action.PASSENGER_REPLY"
         private const val ACTION_MARK_PASSENGER_REQUEST_READ = "com.ridecompanion.app.action.MARK_PASSENGER_REQUEST_READ"
         private const val EXTRA_PASSENGER_REQUEST_ID = "passenger_request_id"
         private const val EXTRA_PASSENGER_REQUEST_TEXT = "passenger_request_text"
         private const val EXTRA_PASSENGER_NOTIFICATION_ID = "passenger_notification_id"
         private const val EXTRA_REMOTE_REPLY = "passenger_driver_reply"
+        private const val EXTRA_REMOTE_RIDER_NAME = "passenger_first_name"
+        private const val PREF_CURRENT_RIDER_NAME = "current_rider_name"
+        private const val SET_RIDER_NAME_ACTION_REQUEST_CODE = 713
+        private const val MAX_REMOTE_RIDER_NAME_INPUT_CHARS = 96
         private const val MAX_DRIVER_REPLY_LENGTH = 500
         private const val TAG = "RideCompanion"
         private const val CHANNEL_ID = "ride-companion-bridge"

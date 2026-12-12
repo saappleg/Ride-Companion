@@ -68,6 +68,7 @@ class RideNameAccessibilityService : AccessibilityService() {
             if (root.packageName?.toString() != expectedPackage || expectedPackage !in SUPPORTED_PACKAGES) return
             val candidate = findLabeledName(root) ?: return
             val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+            if (prefs.getBoolean(PREF_MANUAL_RIDER_NAME, false)) return
             if (prefs.getString(PREF_CURRENT_RIDER_NAME, "").orEmpty() == candidate) return
 
             prefs.edit().putString(PREF_CURRENT_RIDER_NAME, candidate).apply()
@@ -145,6 +146,7 @@ class RideNameAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val PREF_CURRENT_RIDER_NAME = "current_rider_name"
+        internal const val PREF_MANUAL_RIDER_NAME = "current_rider_name_manual"
         private const val MIN_SCAN_INTERVAL_MS = 500L
         private const val MAX_VISITED_NODES = 160
         private const val MAX_NODE_DEPTH = 10
