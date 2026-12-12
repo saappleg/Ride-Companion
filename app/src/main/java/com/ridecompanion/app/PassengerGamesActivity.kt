@@ -281,10 +281,10 @@ class PassengerGamesActivity : Activity() {
             setPadding(0, dp(12), 0, dp(4))
         }
         val hero = android.widget.FrameLayout(this).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFF1748B8.toInt(), 0xFF2875D6.toInt(), 0xFF2544A8.toInt()),
-            ).apply { cornerRadius = dp(20).toFloat() }
+            background = GradientDrawable().apply {
+                cornerRadius = dp(20).toFloat()
+                setColor(GREEN)
+            }
             clipToOutline = true
             setPadding(dp(20), dp(14), dp(20), dp(14))
         }
@@ -301,18 +301,17 @@ class PassengerGamesActivity : Activity() {
         content.addView(topicChoice(
             PassengerTriviaBank.TOPIC_MIX,
             "${facts.size} ${labelText("sourced questions")} · ${labelText("mixed topics")}",
-            0xFF2467D1.toInt(),
+            GREEN,
         ) { selectedTopic = PassengerTriviaBank.TOPIC_MIX; startRound() }, LinearLayout.LayoutParams(-1, dp(66)))
 
         val topicOptions = listOf(
-            PassengerTriviaBank.TOPIC_SPACE to ("16 questions · planets and space discoveries" to 0xFF7049B8.toInt()),
-            PassengerTriviaBank.TOPIC_NATURE to ("16 questions · ocean life and animal surprises" to 0xFF087C83.toInt()),
-            PassengerTriviaBank.TOPIC_PLACES to ("16 questions · landmarks and engineering" to 0xFFC06522.toInt()),
-            PassengerTriviaBank.TOPIC_CULTURE to ("16 questions · books and the Library of Congress" to 0xFFB13E72.toInt()),
+            PassengerTriviaBank.TOPIC_SPACE to "16 questions · planets and space discoveries",
+            PassengerTriviaBank.TOPIC_NATURE to "16 questions · ocean life and animal surprises",
+            PassengerTriviaBank.TOPIC_PLACES to "16 questions · landmarks and engineering",
+            PassengerTriviaBank.TOPIC_CULTURE to "16 questions · books and the Library of Congress",
         )
-        topicOptions.forEach { (topic, descriptionAndColor) ->
-            val (description, accent) = descriptionAndColor
-            content.addView(topicChoice(topic, description, accent) {
+        topicOptions.forEach { (topic, description) ->
+            content.addView(topicChoice(topic, description, GREEN) {
                 selectedTopic = topic
                 startRound()
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
@@ -324,7 +323,7 @@ class PassengerGamesActivity : Activity() {
         content.addView(topicChoice(
             PassengerTriviaBank.TOPIC_CLASSIC,
             "$classicCount ${labelText("classic questions")} · ${labelText("broad general knowledge")}",
-            0xFF386A4B.toInt(),
+            GREEN,
         ) { selectedTopic = PassengerTriviaBank.TOPIC_CLASSIC; startRound() }, LinearLayout.LayoutParams(-1, dp(66)))
         content.addView(label(
             "${facts.size} ${labelText("sourced questions are stored on this tablet.")} ${labelText("No Wi-Fi or account needed.")}",

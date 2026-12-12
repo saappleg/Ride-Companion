@@ -186,12 +186,6 @@ private fun ColumnScope.OverviewPage(
             },
             copy = copy,
         )
-        Button(
-            onClick = actions.onNextPassenger,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-        ) {
-            Text(copy.text("Next passenger · reset tablet"))
-        }
     }
 
     ConsoleSection(

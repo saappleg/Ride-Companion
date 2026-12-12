@@ -60,6 +60,7 @@ import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.text.Normalizer
 import java.util.ArrayDeque
 import java.util.Locale
@@ -104,7 +105,39 @@ class PixelBridgeService : Service() {
     private var libraryBrowserFuture: ListenableFuture<Media3Browser>? = null
     private var browserConnecting = false
     private var playbackSelectionGeneration = 0
+    // Keys sent to the tablet are deliberately bounded. Keep the provider's full
+    // IDs only in this local cache so a passenger selection maps to the exact
+    // MediaItem returned by BitChord.
     private val nativeCatalogItems = linkedMapOf<String, Media3Item>()
+    private val nativeCatalogIds = linkedMapOf<String, String>()
+    private val nativeCatalogWireIds = linkedMapOf<String, String>()
+    private var media3PlaybackArtworkSourceKey: String? = null
+    private var media3PlaybackArtworkCacheKey: String? = null
+    private var media3PlaybackArtwork: String? = null
+    private var media3PlaybackArtworkPendingKey: String? = null
+    private var media3PlaybackArtworkAttemptedKey: String? = null
+    private var media3PlaybackArtworkRetryCount = 0
+    private var media3PlaybackArtworkRetryAtMs = 0L
+    private var media3PlaybackArtworkRetryRunnable: Runnable? = null
+    private var media3PlaybackArtworkGeneration = 0
+    private val browserPlaybackListener = object : Media3Player.Listener {
+        override fun onMediaItemTransition(mediaItem: Media3Item?, reason: Int) {
+            clearMedia3PlaybackArtwork()
+            publishPlayback()
+        }
+
+        override fun onMediaMetadataChanged(mediaMetadata: Media3Metadata) {
+            publishPlayback()
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            publishPlayback()
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            publishPlayback()
+        }
+    }
     private data class PendingBrowserAction(
         val run: () -> Unit,
         val onUnavailable: (() -> Unit)?,
@@ -114,6 +147,8 @@ class PixelBridgeService : Service() {
         val bytes: ByteArray,
         val kind: String,
         val requestId: String?,
+        val commandId: String? = null,
+        val expiresAtMs: Long? = null,
         var retries: Int = 0,
     )
     private data class InFlightNotification(
@@ -136,10 +171,12 @@ class PixelBridgeService : Service() {
     private val nativeSearchTimeouts = mutableMapOf<String, Runnable>()
     private val browserListener = object : Media3Browser.Listener {
         override fun onDisconnected(controller: Media3Controller) {
+            controller.removeListener(browserPlaybackListener)
             if (destroyed || controller !== libraryBrowser) return
             libraryBrowser = null
             libraryBrowserFuture = null
-            nativeCatalogItems.clear()
+            clearNativeCatalogItems()
+            clearMedia3PlaybackArtwork()
             publishPlayback()
             nativeSearchUnavailableUntilMs = System.currentTimeMillis() + NATIVE_SEARCH_RETRY_AFTER_MS
             val waiting = pendingNativeSearches.toMutableMap()
@@ -201,6 +238,7 @@ class PixelBridgeService : Service() {
     private var nextRequestNotificationId = REQUEST_NOTIFICATION_ID
     private var pendingTabletResetId: String? = null
     private var pendingTabletResetAutomatic = false
+    private var pendingTabletResetNameRevision: Long? = null
     private var nativeSearchUnavailableUntilMs = 0L
     private var bridgeStartInProgress = false
     private var bridgeRetryRequired = true
@@ -244,6 +282,8 @@ class PixelBridgeService : Service() {
             pendingTabletResetId = null
             val wasAutomatic = pendingTabletResetAutomatic
             pendingTabletResetAutomatic = false
+            pendingTabletResetNameRevision = null
+            removeQueuedDriverCommand(commandId)
             val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
             if (wasAutomatic && prefs.getBoolean("auto_reset_enabled", false)) {
                 prefs.edit().putBoolean("auto_reset_pending", true).apply()
@@ -531,8 +571,11 @@ class PixelBridgeService : Service() {
             return
         }
 
-        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val nameRevision = nextRiderNameRevision(prefs.getLong(PREF_RIDER_NAME_REVISION, 0L))
+        prefs.edit()
             .putString(PREF_CURRENT_RIDER_NAME, riderName)
+            .putLong(PREF_RIDER_NAME_REVISION, nameRevision)
             .remove(PREF_LEGACY_MANUAL_RIDER_NAME)
             .apply()
         sendBroadcast(
@@ -541,8 +584,28 @@ class PixelBridgeService : Service() {
                 .putExtra(EXTRA_RIDER_NAME, riderName),
         )
         publishPixelDriverStatus(
-            if (subscribers.isEmpty()) "Passenger name saved. It will sync when the tablet reconnects."
-            else "Passenger name sent to the tablet.",
+            when {
+                subscribers.isEmpty() -> "Passenger name saved. It will sync when the tablet reconnects."
+                else -> "Passenger name saved. Waiting for the tablet to confirm it received the update."
+            },
+        )
+    }
+
+    private fun nextRiderNameRevision(current: Long): Long =
+        if (current >= Long.MAX_VALUE - 1L) 1L else current + 1L
+
+    private fun handleRiderNameAck(command: JSONObject) {
+        val acknowledgedRevision = command.optLong("riderNameRevision", -1L)
+        if (acknowledgedRevision < 0L) return
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        if (acknowledgedRevision != prefs.getLong(PREF_RIDER_NAME_REVISION, 0L)) return
+        val namePresent = PassengerName.normalizeFirstName(
+            prefs.getString(PREF_CURRENT_RIDER_NAME, "").orEmpty(),
+        ) != null
+        if (command.optBoolean("riderNamePresent") != namePresent) return
+        publishPixelDriverStatus(
+            if (namePresent) "Tablet confirmed the passenger name is ready."
+            else "Tablet confirmed it is ready for the next passenger.",
         )
     }
 
@@ -582,14 +645,20 @@ class PixelBridgeService : Service() {
         val commandId = System.currentTimeMillis().toString()
         pendingTabletResetId = commandId
         pendingTabletResetAutomatic = automatic
+        pendingTabletResetNameRevision = prefs.getLong(PREF_RIDER_NAME_REVISION, 0L)
         // Keep the in-flight reset marker durable for recovery, but never replay it
         // after a disconnect: the queued event may belong to a later passenger.
         if (automatic) prefs.edit().putBoolean("auto_reset_pending", true).apply()
         publishPixelDriverStatus(if (automatic) "Ride end detected. Resetting the tablet…" else "Sending next-passenger reset to the tablet…")
-        publish(JSONObject()
+        val resetCommand = JSONObject()
             .put("kind", "driverCommand")
             .put("action", "resetForNextPassenger")
-            .put("commandId", commandId))
+            .put("commandId", commandId)
+            .put("expiresAtMs", System.currentTimeMillis() + TABLET_RESET_COMMAND_TTL_MS)
+        val resetBytes = resetCommand.toString().toByteArray(StandardCharsets.UTF_8)
+        subscribers.toList().forEach { device ->
+            if (subscribers.contains(device)) sendStatePayload(device, resetBytes)
+        }
         handler.removeCallbacks(tabletResetTimeout)
         handler.postDelayed(tabletResetTimeout, TABLET_RESET_TIMEOUT_MS)
     }
@@ -600,17 +669,32 @@ class PixelBridgeService : Service() {
         pendingTabletResetId = null
         val wasAutomatic = pendingTabletResetAutomatic
         pendingTabletResetAutomatic = false
+        val resetNameRevision = pendingTabletResetNameRevision
+        pendingTabletResetNameRevision = null
         val succeeded = command.optBoolean("succeeded")
         if (succeeded) {
-            getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
+            val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+            val riderNameChangedDuringReset = resetNameRevision != null &&
+                prefs.getLong(PREF_RIDER_NAME_REVISION, 0L) != resetNameRevision
+            val editor = prefs.edit()
                 .putBoolean("auto_reset_pending", false)
-                .remove(PREF_CURRENT_RIDER_NAME)
-                .remove(PREF_LEGACY_MANUAL_RIDER_NAME)
                 .remove("auto_reset_pending_at_ms")
-                .apply()
+            if (resetNameRevision != null && prefs.getLong(PREF_RIDER_NAME_REVISION, 0L) == resetNameRevision) {
+                editor.putLong(PREF_RIDER_NAME_REVISION, nextRiderNameRevision(resetNameRevision))
+                    .remove(PREF_CURRENT_RIDER_NAME)
+                    .remove(PREF_LEGACY_MANUAL_RIDER_NAME)
+            }
+            editor.apply()
+            if (riderNameChangedDuringReset) publishPassengerInfo()
             val manager = getSystemService(NotificationManager::class.java)
             for (id in REQUEST_NOTIFICATION_ID until nextRequestNotificationId) manager.cancel(id)
-            publishPixelDriverStatus(if (wasAutomatic) "Ride ended. Tablet reset and ready for the next passenger." else "Tablet reset. Ready for the next passenger.")
+            publishPixelDriverStatus(
+                when {
+                    riderNameChangedDuringReset -> "Tablet reset confirmed. Sending the newer passenger name to the tablet."
+                    wasAutomatic -> "Ride ended. Tablet reset and ready for the next passenger."
+                    else -> "Tablet reset. Ready for the next passenger."
+                },
+            )
             publishPlayback()
         } else {
             val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
@@ -914,8 +998,11 @@ class PixelBridgeService : Service() {
                     handler.postDelayed(::publishPlayback, REQUEST_RESULT_HOLD_MS)
                 }
                 "driverCommandResult" -> handleTabletResetResult(command)
+                "riderNameAck" -> handleRiderNameAck(command)
             }
-            if (action != "riderRequest" && action != "driverCommandResult") handler.postDelayed(::publishCurrentPlayback, 250)
+            if (action != "riderRequest" && action != "driverCommandResult" && action != "riderNameAck") {
+                handler.postDelayed(::publishCurrentPlayback, 250)
+            }
         } catch (error: Exception) {
             Log.e(TAG, "Couldn't handle BitChord bridge command: $action", error)
             publishError("BitChord couldn't process that music request. Try Browse BitChord again.")
@@ -970,6 +1057,14 @@ class PixelBridgeService : Service() {
             connectedBrowser.isCommandAvailable(Media3Player.COMMAND_PLAY_PAUSE) &&
             connectedBrowser.isCommandAvailable(Media3Player.COMMAND_GET_CURRENT_MEDIA_ITEM) &&
             connectedBrowser.isCommandAvailable(Media3Player.COMMAND_GET_METADATA)
+    }
+
+    private fun isBitChordBrowserPlaybackReady(browser: Media3Browser?): Boolean {
+        if (!isAuthorizedBitChordBrowser(browser)) return false
+        val connectedBrowser = checkNotNull(browser)
+        return connectedBrowser.isCommandAvailable(Media3Player.COMMAND_GET_CURRENT_MEDIA_ITEM) &&
+            connectedBrowser.isCommandAvailable(Media3Player.COMMAND_GET_METADATA) &&
+            connectedBrowser.isCommandAvailable(Media3Player.COMMAND_PLAY_PAUSE)
     }
 
     private fun controlPlayback(action: String) {
@@ -1027,7 +1122,7 @@ class PixelBridgeService : Service() {
     }
 
     private fun publishBrowserPlayback(browser: Media3Browser) {
-        if (!isBitChordBrowserReady(browser)) return
+        if (!isBitChordBrowserPlaybackReady(browser)) return
         val item = browser.currentMediaItem
         val metadata = browser.mediaMetadata
         val itemMetadata = item?.mediaMetadata
@@ -1038,7 +1133,8 @@ class PixelBridgeService : Service() {
             val sessionTitle = it.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
             title.isNotBlank() && normalizeCatalogSearchText(sessionTitle) == normalizeCatalogSearchText(title)
         }
-        val artwork = sessionMetadata?.let(::encodePlaybackArtwork)
+        val artwork = browserPlaybackArtwork(item, browser)
+            ?: sessionMetadata?.let(::encodePlaybackArtwork)
             ?: RideMediaListener.currentMusicArtwork(title, artist, session?.sessionToken)
         val json = JSONObject()
             .put("kind", "player")
@@ -1055,10 +1151,180 @@ class PixelBridgeService : Service() {
         publish(json)
     }
 
+    private fun browserPlaybackArtwork(item: Media3Item?, browser: Media3Browser): String? {
+        if (!isBitChordBrowserPlaybackReady(browser) || item == null) {
+            clearMedia3PlaybackArtwork()
+            return null
+        }
+        val metadata = item.mediaMetadata
+        val artworkData = metadata.artworkData
+        val artworkUri = metadata.artworkUri?.toString().orEmpty().take(MAX_ARTWORK_URI_KEY_CHARS)
+        val sourceKey = listOf(
+            item.mediaId.take(MAX_NATIVE_MEDIA_ID_CHARS),
+            artworkUri,
+            artworkData?.size?.toString().orEmpty(),
+            artworkData?.let(System::identityHashCode)?.toString().orEmpty(),
+        ).joinToString("\u001f")
+        if (sourceKey != media3PlaybackArtworkSourceKey) {
+            clearMedia3PlaybackArtwork()
+            media3PlaybackArtworkSourceKey = sourceKey
+        }
+        if (media3PlaybackArtworkCacheKey == sourceKey) return media3PlaybackArtwork
+        if (media3PlaybackArtworkPendingKey == sourceKey) return null
+        if (media3PlaybackArtworkAttemptedKey == sourceKey &&
+            (media3PlaybackArtworkRetryCount > PLAYBACK_ARTWORK_RETRY_DELAYS_MS.size ||
+                android.os.SystemClock.elapsedRealtime() < media3PlaybackArtworkRetryAtMs)
+        ) return null
+        if (artworkData == null && metadata.artworkUri == null) {
+            media3PlaybackArtworkAttemptedKey = sourceKey
+            media3PlaybackArtworkRetryCount = PLAYBACK_ARTWORK_RETRY_DELAYS_MS.size + 1
+            return null
+        }
+
+        media3PlaybackArtworkPendingKey = sourceKey
+        val generation = media3PlaybackArtworkGeneration
+        try {
+            artworkExecutor.execute {
+                val encoded = runCatching { encodeArtwork(item) }
+                    .onFailure { Log.w(TAG, "Couldn't encode BitChord now-playing artwork", it) }
+                    .getOrNull()
+                handler.post {
+                    if (destroyed || generation != media3PlaybackArtworkGeneration ||
+                        libraryBrowser !== browser || !isBitChordBrowserPlaybackReady(browser) ||
+                        media3PlaybackArtworkSourceKey != sourceKey
+                    ) return@post
+                    media3PlaybackArtworkPendingKey = null
+                    media3PlaybackArtworkAttemptedKey = sourceKey
+                    media3PlaybackArtwork = encoded
+                    if (encoded != null) {
+                        media3PlaybackArtworkRetryRunnable?.let(handler::removeCallbacks)
+                        media3PlaybackArtworkRetryRunnable = null
+                        media3PlaybackArtworkCacheKey = sourceKey
+                        media3PlaybackArtworkRetryCount = 0
+                        media3PlaybackArtworkRetryAtMs = 0L
+                    } else {
+                        scheduleMedia3PlaybackArtworkRetry(browser, sourceKey, generation)
+                    }
+                    publishBrowserPlayback(browser)
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            media3PlaybackArtworkPendingKey = null
+            media3PlaybackArtworkAttemptedKey = sourceKey
+            scheduleMedia3PlaybackArtworkRetry(browser, sourceKey, generation)
+        }
+        return null
+    }
+
+    private fun scheduleMedia3PlaybackArtworkRetry(browser: Media3Browser, sourceKey: String, generation: Int) {
+        media3PlaybackArtworkRetryCount++
+        val delayIndex = media3PlaybackArtworkRetryCount - 1
+        if (delayIndex !in PLAYBACK_ARTWORK_RETRY_DELAYS_MS.indices) return
+        lateinit var retry: Runnable
+        retry = Runnable {
+            if (media3PlaybackArtworkRetryRunnable !== retry || destroyed ||
+                generation != media3PlaybackArtworkGeneration ||
+                media3PlaybackArtworkSourceKey != sourceKey ||
+                libraryBrowser !== browser || !isBitChordBrowserPlaybackReady(browser)
+            ) return@Runnable
+            media3PlaybackArtworkRetryRunnable = null
+            publishBrowserPlayback(browser)
+        }
+        media3PlaybackArtworkRetryAtMs = android.os.SystemClock.elapsedRealtime() + PLAYBACK_ARTWORK_RETRY_DELAYS_MS[delayIndex]
+        media3PlaybackArtworkRetryRunnable = retry
+        handler.postDelayed(retry, PLAYBACK_ARTWORK_RETRY_DELAYS_MS[delayIndex])
+    }
+
+    private fun clearMedia3PlaybackArtwork() {
+        media3PlaybackArtworkRetryRunnable?.let(handler::removeCallbacks)
+        media3PlaybackArtworkRetryRunnable = null
+        media3PlaybackArtworkGeneration++
+        media3PlaybackArtworkSourceKey = null
+        media3PlaybackArtworkCacheKey = null
+        media3PlaybackArtwork = null
+        media3PlaybackArtworkPendingKey = null
+        media3PlaybackArtworkAttemptedKey = null
+        media3PlaybackArtworkRetryCount = 0
+        media3PlaybackArtworkRetryAtMs = 0L
+    }
+
+    private fun clearNativeCatalogItems() {
+        nativeCatalogItems.clear()
+        nativeCatalogIds.clear()
+        nativeCatalogWireIds.clear()
+    }
+
+    private fun rememberNativeMediaId(mediaId: String): String? {
+        if (mediaId.isBlank() || mediaId.length > MAX_NATIVE_MEDIA_ID_CHARS) return null
+        nativeCatalogWireIds[mediaId]?.let { existingWireId ->
+            nativeCatalogIds.remove(existingWireId)
+            nativeCatalogIds[existingWireId] = mediaId
+            return existingWireId
+        }
+
+        val primaryId = if (canUseNativeMediaIdDirectly(mediaId)) {
+            mediaId
+        } else {
+            hashedWireMediaId("SHA-256", mediaId)
+        }
+        val primaryOwner = nativeCatalogIds[primaryId]
+        val wireId = if (primaryOwner != null && primaryOwner != mediaId) {
+            hashedWireMediaId("SHA-512", mediaId)
+        } else {
+            primaryId
+        }
+        val existingOwner = nativeCatalogIds[wireId]
+        if (existingOwner != null && existingOwner != mediaId) {
+            Log.w(TAG, "Skipping a BitChord item whose bounded ID collided with another item")
+            return null
+        }
+        nativeCatalogIds.remove(wireId)
+        nativeCatalogIds[wireId] = mediaId
+        nativeCatalogWireIds[mediaId] = wireId
+        trimNativeCatalogIdCache()
+        return wireId
+    }
+
+    private fun hashedWireMediaId(algorithm: String, mediaId: String): String {
+        val digest = MessageDigest.getInstance(algorithm).digest(mediaId.toByteArray(StandardCharsets.UTF_8))
+        return (if (algorithm == "SHA-512") "rc2_" else "rc_") +
+            Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+
+    private fun trimNativeCatalogIdCache() {
+        while (nativeCatalogIds.size > MAX_CACHED_NATIVE_ID_MAPPINGS) {
+            val oldestWireId = nativeCatalogIds.keys.firstOrNull() ?: break
+            val oldMediaId = nativeCatalogIds.remove(oldestWireId) ?: continue
+            nativeCatalogWireIds.remove(oldMediaId)
+            nativeCatalogItems.remove(oldestWireId)
+        }
+    }
+
+    private fun trimNativeCatalogItemCache() {
+        while (nativeCatalogItems.size > MAX_CACHED_NATIVE_ITEMS) {
+            val oldestWireId = nativeCatalogItems.keys.firstOrNull() ?: break
+            nativeCatalogItems.remove(oldestWireId)
+            val oldMediaId = nativeCatalogIds.remove(oldestWireId) ?: continue
+            nativeCatalogWireIds.remove(oldMediaId)
+        }
+    }
+
+    private fun resolveNativeMediaId(wireId: String): String? =
+        nativeCatalogIds[wireId] ?: wireId.takeIf {
+            canUseNativeMediaIdDirectly(it)
+        }
+
+    private fun canUseNativeMediaIdDirectly(mediaId: String): Boolean =
+        mediaId.length <= MAX_WIRE_MEDIA_ID_CHARS &&
+            mediaId != "__root__" &&
+            !mediaId.startsWith("search:") &&
+            !mediaId.startsWith("rc_") &&
+            !mediaId.startsWith("rc2_")
+
     private fun publishPlayback() {
         val controller = currentController?.takeIf { it.packageName in BridgeProtocol.BITCHORD_PACKAGES }
         val browser = libraryBrowser
-        if (controller == null && isBitChordBrowserReady(browser)) {
+        if (controller == null && isBitChordBrowserPlaybackReady(browser)) {
             publishBrowserPlayback(checkNotNull(browser))
             return
         }
@@ -1400,6 +1666,7 @@ class PixelBridgeService : Service() {
             .put("riderName", PassengerName.normalizeFirstName(
                 prefs.getString("current_rider_name", "").orEmpty(),
             ).orEmpty())
+            .put("riderNameRevision", prefs.getLong(PREF_RIDER_NAME_REVISION, 0L))
             .put("driverName", prefs.getString("driver_display_name", "Your driver").orEmpty().take(MAX_PROFILE_NAME_CHARS))
             .put("driverNote", prefs.getString("driver_note", "Happy to help with bags or a local recommendation.").orEmpty().take(MAX_PROFILE_TEXT_CHARS))
             .put("driverFavorite", prefs.getString("driver_favorite", "Add a favorite spot").orEmpty().take(MAX_PROFILE_TEXT_CHARS))
@@ -1542,30 +1809,40 @@ class PixelBridgeService : Service() {
         val payload = runCatching { JSONObject(String(bytes, StandardCharsets.UTF_8)) }.getOrNull()
         val kind = payload?.optString("kind").orEmpty()
         val requestId = payload?.optString("requestId")?.takeIf(String::isNotBlank)
-        if (kind == "driverCommand") queue.removeAll { it.kind == "catalog" }
+        val commandId = payload?.optString("commandId")?.takeIf(String::isNotBlank)
+        val expiresAtMs = payload?.optLong("expiresAtMs")?.takeIf { it > 0L }
         val packetLimit = minOf(MAX_NOTIFICATION_BYTES, (mtuByAddress[device.address] ?: MIN_BLE_MTU) - 3)
             .coerceAtLeast(20)
         val packets = ArrayDeque<QueuedNotification>()
         if (bytes.size <= packetLimit) {
-            packets.addLast(QueuedNotification(bytes.copyOf(), kind, requestId))
+            packets.addLast(QueuedNotification(bytes.copyOf(), kind, requestId, commandId, expiresAtMs))
         } else {
             transferSequence = (transferSequence + 1) and 0xffff
             if (transferSequence == 0) transferSequence = 1
             val transferId = transferSequence
             val transferIdText = transferId.toString(36)
-            val jsonPackets = buildJsonFragmentPackets(bytes, kind, requestId, packetLimit, transferIdText)
-            val fragments = jsonPackets ?: buildBinaryFragmentPackets(bytes, kind, requestId, packetLimit, transferId)
+            val jsonPackets = buildJsonFragmentPackets(bytes, kind, requestId, packetLimit, transferIdText, commandId, expiresAtMs)
+            val fragments = jsonPackets ?: buildBinaryFragmentPackets(bytes, kind, requestId, packetLimit, transferId, commandId, expiresAtMs)
             if (fragments == null) {
                 publishPixelBridgeStatus("A Bluetooth update could not fit the negotiated connection. Reconnect the tablet and try again.")
                 return
             }
             packets.addAll(fragments)
         }
+        if (kind == "driverCommand") {
+            if (commandId == null || expiresAtMs == null || expiresAtMs <= System.currentTimeMillis()) {
+                Log.w(TAG, "Dropping expired or unidentified tablet reset command")
+                return
+            }
+            prioritizeDriverCommand(device, queue, packets)
+            drainNotificationQueue(device)
+            return
+        }
         if (queue.size + packets.size > MAX_QUEUED_NOTIFICATION_PACKETS) {
             queue.removeAll { it.kind == "catalog" && it.requestId != activeCatalogRequestId }
         }
         if (queue.size + packets.size > MAX_QUEUED_NOTIFICATION_PACKETS) {
-            if (kind == "driverCommand" || kind == "requestResult") queue.clear()
+            if (kind == "requestResult") queue.clear()
             else {
                 Log.w(TAG, "Dropping Bluetooth state payload over queue limit: kind=$kind, packets=${packets.size}, queued=${queue.size}")
                 return
@@ -1585,12 +1862,38 @@ class PixelBridgeService : Service() {
         }
     }
 
+    private fun prioritizeDriverCommand(
+        device: BluetoothDevice,
+        queue: ArrayDeque<QueuedNotification>,
+        packets: ArrayDeque<QueuedNotification>,
+    ) {
+        if (packets.isEmpty() || packets.size > MAX_QUEUED_NOTIFICATION_PACKETS) return
+        val address = device.address
+        notificationRetryRunnables.remove(address)?.let(handler::removeCallbacks)
+        val inFlightForDevice = inFlightNotification
+            ?.takeIf { it.device.address == address }
+            ?.notification
+        queue.clear()
+        if (inFlightForDevice != null) queue.addLast(inFlightForDevice)
+        queue.addAll(packets)
+    }
+
+    private fun removeQueuedDriverCommand(commandId: String) {
+        notificationQueues.keys.toList().forEach { address ->
+            val queue = notificationQueues[address] ?: return@forEach
+            queue.removeAll { it.kind == "driverCommand" && it.commandId == commandId }
+            if (queue.isEmpty()) notificationQueues.remove(address)
+        }
+    }
+
     private fun buildJsonFragmentPackets(
         bytes: ByteArray,
         kind: String,
         requestId: String?,
         packetLimit: Int,
         transferId: String,
+        commandId: String?,
+        expiresAtMs: Long?,
     ): ArrayDeque<QueuedNotification>? {
         val maximumPart = MAX_PROTOCOL_FRAGMENT_PARTS - 1
         val headerBytes = JSONObject()
@@ -1624,7 +1927,7 @@ class PixelBridgeService : Service() {
                     fits = false
                     break
                 }
-                packets.addLast(QueuedNotification(packet, kind, requestId))
+                packets.addLast(QueuedNotification(packet, kind, requestId, commandId, expiresAtMs))
             }
             if (fits) return packets
             chunkSize -= 3
@@ -1638,6 +1941,8 @@ class PixelBridgeService : Service() {
         requestId: String?,
         packetLimit: Int,
         transferId: Int,
+        commandId: String?,
+        expiresAtMs: Long?,
     ): ArrayDeque<QueuedNotification>? {
         val chunkSize = packetLimit - BINARY_FRAGMENT_HEADER_BYTES
         if (chunkSize <= 0) return null
@@ -1659,7 +1964,7 @@ class PixelBridgeService : Service() {
             packet[7] = (total ushr 8).toByte()
             packet[8] = total.toByte()
             chunk.copyInto(packet, BINARY_FRAGMENT_HEADER_BYTES)
-            packets.addLast(QueuedNotification(packet, kind, requestId))
+            packets.addLast(QueuedNotification(packet, kind, requestId, commandId, expiresAtMs))
         }
         return packets
     }
@@ -1678,6 +1983,18 @@ class PixelBridgeService : Service() {
         if (notification == null) {
             notificationQueues.remove(address)
             return
+        }
+        val expiredCommandIds = queue.filter {
+            it.kind == "driverCommand" && it.expiresAtMs?.let { expiry -> expiry <= System.currentTimeMillis() } == true
+        }.mapNotNull { it.commandId }.toSet()
+        if (expiredCommandIds.isNotEmpty()) {
+            queue.removeAll { it.commandId in expiredCommandIds }
+            val next = queue.peekFirst()
+            if (next == null) notificationQueues.remove(address)
+            if (next !== notification) {
+                drainNotificationQueue(device)
+                return
+            }
         }
         val timeout = Runnable {
             val active = inFlightNotification
@@ -1742,7 +2059,9 @@ class PixelBridgeService : Service() {
             return
         }
         if (notification.retries >= MAX_NOTIFICATION_RETRIES) {
-            notificationDeliveryBlocked.add(device.address)
+            subscribers.remove(device)
+            clearNotificationDevice(device.address)
+            cancelUnresponsiveTabletConnection(device)
             publishPixelBridgeStatus("Bluetooth could not deliver an update after repeated attempts ($reason). Reconnect the tablet to resume music updates.")
             drainNextNotification()
             return
@@ -1784,6 +2103,18 @@ class PixelBridgeService : Service() {
         notificationRetryRunnables.remove(address)?.let(handler::removeCallbacks)
         notificationDeliveryBlocked.remove(address)
         notificationQueues.remove(address)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun cancelUnresponsiveTabletConnection(device: BluetoothDevice) {
+        if (Build.VERSION.SDK_INT >= 31 &&
+            ContextCompat.checkSelfPermission(this, android.Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) return
+        try {
+            server?.cancelConnection(device)
+        } catch (error: SecurityException) {
+            Log.w(TAG, "Couldn't close the unresponsive tablet BLE link", error)
+        }
     }
 
     private fun ensureBrowser(
@@ -1837,7 +2168,13 @@ class PixelBridgeService : Service() {
                     connectedBrowser.release()
                     return@listen
                 }
+                if (libraryBrowser !== connectedBrowser) {
+                    libraryBrowser?.removeListener(browserPlaybackListener)
+                    clearNativeCatalogItems()
+                    clearMedia3PlaybackArtwork()
+                }
                 libraryBrowser = connectedBrowser
+                connectedBrowser.addListener(browserPlaybackListener)
                 browserConnecting = false
                 nativeSearchUnavailableUntilMs = 0L
                 Log.i(TAG, "BitChord native library connected: component=${info.name}, search=${connectedBrowser.availableSessionCommands.contains(SessionCommand.COMMAND_CODE_LIBRARY_SEARCH)}, searchResults=${connectedBrowser.availableSessionCommands.contains(SessionCommand.COMMAND_CODE_LIBRARY_GET_SEARCH_RESULT)}, select=${connectedBrowser.isCommandAvailable(Media3Player.COMMAND_SET_MEDIA_ITEM)}, prepare=${connectedBrowser.isCommandAvailable(Media3Player.COMMAND_PREPARE)}, play=${connectedBrowser.isCommandAvailable(Media3Player.COMMAND_PLAY_PAUSE)}")
@@ -1890,18 +2227,32 @@ class PixelBridgeService : Service() {
                     val rootId = root.value?.mediaId
                     if (root.resultCode != LibraryResult.RESULT_SUCCESS || rootId.isNullOrBlank()) {
                         publishError("BitChord didn't provide a browseable music library.", requestId)
-                    } else loadChildren(rootId, offset, requestId)
+                    } else {
+                        val wireRootId = rememberNativeMediaId(rootId)
+                        if (wireRootId == null) {
+                            publishError("BitChord returned an invalid music library ID.", requestId)
+                        } else {
+                            loadChildren(rootId, offset, requestId, wireRootId)
+                        }
+                    }
                 }, { error ->
                     Log.e(TAG, "BitChord library root request failed", error)
                     publishError("Couldn't open BitChord's music library.", requestId)
                 })
-            } else loadChildren(parentId, offset, requestId)
+            } else {
+                val resolvedParentId = resolveNativeMediaId(parentId)
+                if (resolvedParentId == null) {
+                    publishError("That music list is no longer available. Browse the library again.", requestId)
+                } else {
+                    loadChildren(resolvedParentId, offset, requestId, parentId)
+                }
+            }
         }, onUnavailable = { publishError("BitChord for Ride Companion isn't available. Open the compatible app on the phone and try again.", requestId) }, coalesceKey = "library-request")
     }
 
-    private fun loadChildren(parentId: String, offset: Int, requestId: String) {
+    private fun loadChildren(parentId: String, offset: Int, requestId: String, wireParentId: String) {
         if (!isCurrentCatalogRequest(requestId)) return
-        activeCatalogParentId = parentId
+        activeCatalogParentId = wireParentId
         val mediaBrowser = libraryBrowser ?: run { publishError("BitChord's library is not connected.", requestId); return }
         val safeOffset = offset.coerceIn(0, MAX_BROWSE_OFFSET)
         val count = safeOffset + PAGE_SIZE + 1
@@ -1909,7 +2260,7 @@ class PixelBridgeService : Service() {
             if (result.resultCode != LibraryResult.RESULT_SUCCESS) {
                 publishError("BitChord couldn't load that music list.", requestId)
             } else {
-                publishItems(parentId, result.value.orEmpty(), safeOffset, requestId)
+                publishItems(wireParentId, result.value.orEmpty(), safeOffset, requestId)
             }
         }, { error ->
             Log.e(TAG, "BitChord music list request failed for $parentId", error)
@@ -1922,7 +2273,7 @@ class PixelBridgeService : Service() {
         if (query.isBlank()) { publishError("Enter an artist, song, album, or playlist.", requestId); return }
         val normalizedQuery = query.trim().take(80)
         activeCatalogParentId = "search:$normalizedQuery"
-        val safeOffset = offset.coerceIn(0, MAX_NATIVE_SEARCH_ITEMS - PAGE_SIZE - 1)
+        val safeOffset = offset.coerceIn(0, MAX_NATIVE_SEARCH_ITEMS - 1)
         // Prefer BitChord's native Android Auto search. If it is unavailable, use a
         // bounded scan of the browsable library and report a clear error if that fails.
         if (System.currentTimeMillis() < nativeSearchUnavailableUntilMs) {
@@ -1987,8 +2338,8 @@ class PixelBridgeService : Service() {
         }
         pendingNativeSearches.remove(query)
         nativeSearchTimeouts.remove(query)?.let(handler::removeCallbacks)
-        val safeOffset = offset.coerceIn(0, MAX_NATIVE_SEARCH_ITEMS - PAGE_SIZE - 1)
-        val requestedCount = safeOffset + PAGE_SIZE + 1
+        val safeOffset = offset.coerceIn(0, MAX_NATIVE_SEARCH_ITEMS - 1)
+        val requestedCount = (safeOffset + PAGE_SIZE + 1).coerceAtMost(MAX_NATIVE_SEARCH_ITEMS)
         val page = ActiveNativeSearchPage(browser, query, safeOffset, requestId)
         activeNativeSearchPage = page
         listen(browser.getSearchResult(query, 0, requestedCount, null), { result ->
@@ -2032,7 +2383,7 @@ class PixelBridgeService : Service() {
             return
         }
         Log.i(TAG, "Starting BitChord catalog search for ${query.take(48)}")
-        val safeOffset = offset.coerceIn(0, MAX_NATIVE_SEARCH_ITEMS - PAGE_SIZE - 1)
+        val safeOffset = offset.coerceIn(0, MAX_NATIVE_SEARCH_ITEMS - 1)
         val words = normalizeCatalogSearchText(query).split(' ').filter(String::isNotBlank)
         if (words.isEmpty()) {
             publishError("Enter an artist, song, album, or playlist.", requestId)
@@ -2044,7 +2395,7 @@ class PixelBridgeService : Service() {
         var scannedFolders = 0
         var scannedPages = 0
         var scannedItems = 0
-        val requiredMatches = safeOffset + PAGE_SIZE + 1
+        val requiredMatches = (safeOffset + PAGE_SIZE + 1).coerceAtMost(MAX_NATIVE_SEARCH_ITEMS)
         fun hasEnoughMatches() = matches.size >= requiredMatches
         fun finishSearch() {
             if (!isCurrentCatalogRequest(requestId)) return
@@ -2163,13 +2514,19 @@ class PixelBridgeService : Service() {
     private fun publishItems(parentId: String, all: List<Media3Item>, offset: Int, requestId: String) {
         if (!isCurrentCatalogRequest(requestId)) return
         val pageItems = all.drop(offset).take(PAGE_SIZE)
-        val rows = JSONArray()
-        pageItems.forEach { item ->
-            nativeCatalogItems.remove(item.mediaId)
-            nativeCatalogItems[item.mediaId] = item
-            while (nativeCatalogItems.size > MAX_CACHED_NATIVE_ITEMS) {
-                nativeCatalogItems.remove(nativeCatalogItems.keys.first())
+        val pageWireIds = pageItems.map { item ->
+            rememberNativeMediaId(item.mediaId) ?: run {
+                Log.w(TAG, "Skipping a BitChord page with an invalid or colliding item ID")
+                publishError("BitChord returned an invalid music item. Search again or browse the library.", requestId)
+                return
             }
+        }
+        val rows = JSONArray()
+        pageItems.forEachIndexed { index, item ->
+            val wireId = pageWireIds[index]
+            nativeCatalogItems.remove(wireId)
+            nativeCatalogItems[wireId] = item
+            trimNativeCatalogItemCache()
             val metadata = item.mediaMetadata
             val title = metadata.title ?: metadata.displayTitle
             val subtitle = metadata.subtitle ?: metadata.artist ?: metadata.albumTitle ?: metadata.description
@@ -2181,7 +2538,7 @@ class PixelBridgeService : Service() {
                 )
             }
             val row = JSONObject()
-                .put("id", item.mediaId.take(128))
+                .put("id", wireId)
                 .put("title", title?.toString().orEmpty().take(44))
                 .put("subtitle", subtitle?.toString().orEmpty().take(52))
                 .put("type", mediaType(item))
@@ -2202,29 +2559,28 @@ class PixelBridgeService : Service() {
             artworkExecutor.execute {
                 val artwork = arrayOfNulls<String>(pageItems.size)
                 for (index in pageItems.indices) {
-                    if (!isCurrentCatalogArtworkRequest(parentId) || Thread.currentThread().isInterrupted) return@execute
+                    if (!isCurrentCatalogArtworkRequest(parentId, requestId) || Thread.currentThread().isInterrupted) return@execute
                     try { artwork[index] = encodeArtwork(pageItems[index]) }
                     catch (error: Exception) { Log.w(TAG, "Couldn't encode BitChord artwork", error) }
                 }
-                if (!isCurrentCatalogArtworkRequest(parentId)) return@execute
+                if (!isCurrentCatalogArtworkRequest(parentId, requestId)) return@execute
                 val artworkItems = JSONArray()
                 artwork.forEachIndexed { index, encoded ->
                     if (!encoded.isNullOrBlank()) {
                         artworkItems.put(JSONObject()
-                            .put("id", pageItems[index].mediaId.take(128))
+                            .put("id", pageWireIds[index])
                             .put("artwork", encoded))
                     }
                 }
                 if (artworkItems.length() == 0) return@execute
                 handler.post {
-                    if (!isCurrentCatalogArtworkRequest(parentId)) return@post
-                    val currentRequestId = activeCatalogRequestId ?: return@post
+                    if (!isCurrentCatalogArtworkRequest(parentId, requestId)) return@post
                     Log.i(TAG, "BitChord catalog artwork encoded: ${artworkItems.length()}/${pageItems.size} items")
                     publish(JSONObject()
                         .put("kind", "catalogArtwork")
                         .put("parentId", parentId)
                         .put("items", artworkItems)
-                        .put("requestId", currentRequestId))
+                        .put("requestId", requestId))
                 }
             }
         } catch (_: RejectedExecutionException) {
@@ -2232,8 +2588,8 @@ class PixelBridgeService : Service() {
         }
     }
 
-    private fun isCurrentCatalogArtworkRequest(parentId: String): Boolean =
-        !destroyed && activeCatalogParentId == parentId
+    private fun isCurrentCatalogArtworkRequest(parentId: String, requestId: String): Boolean =
+        !destroyed && activeCatalogParentId == parentId && isCurrentCatalogRequest(requestId)
 
     private fun mediaType(item: Media3Item): String {
         return when (item.mediaMetadata.mediaType) {
@@ -2435,6 +2791,11 @@ class PixelBridgeService : Service() {
                     publishError("Open that collection and choose a song to play.")
                     return
                 }
+                val expectedMediaId = item.mediaId
+                if (expectedMediaId.isBlank() || expectedMediaId.length > MAX_NATIVE_MEDIA_ID_CHARS) {
+                    publishError("That selection has an invalid music ID. Search again and retry.")
+                    return
+                }
                 try {
                     // BitChord resolves its browse and search result IDs through its Media3
                     // onSetMediaItems path. Use the exact validated item returned by its library.
@@ -2449,7 +2810,6 @@ class PixelBridgeService : Service() {
                     connectedBrowser.setMediaItem(item)
                     connectedBrowser.prepare()
                     connectedBrowser.play()
-                    val expectedTitle = item.mediaMetadata.title?.toString()?.trim().orEmpty()
                     Log.i(TAG, "Sent BitChord Media3 item-selection request")
                     handler.postDelayed({
                         if (destroyed || generation != playbackSelectionGeneration) return@postDelayed
@@ -2461,11 +2821,8 @@ class PixelBridgeService : Service() {
                             return@postDelayed
                         }
                         val currentItem = connectedBrowser.currentMediaItem
-                        val actualTitle = (connectedBrowser.mediaMetadata.title ?: currentItem?.mediaMetadata?.title)
-                            ?.toString()?.trim().orEmpty()
                         val playingSelectedItem = connectedBrowser.isPlaying && currentItem != null &&
-                            expectedTitle.isNotBlank() && actualTitle.isNotBlank() &&
-                            normalizeCatalogSearchText(actualTitle) == normalizeCatalogSearchText(expectedTitle)
+                            currentItem.mediaId.isNotBlank() && currentItem.mediaId == expectedMediaId
                         if (playingSelectedItem) publishBrowserPlayback(connectedBrowser)
                         else publishError("BitChord didn't start this song. Ask your driver to check BitChord for Ride Companion on the phone.")
                     }, PLAY_SELECTION_CONFIRM_MS)
@@ -2474,13 +2831,18 @@ class PixelBridgeService : Service() {
                     publishError("BitChord couldn't play that selection. Search again and retry.")
                 }
             }
+            val resolvedMediaId = resolveNativeMediaId(mediaId)
+            if (resolvedMediaId == null) {
+                publishError("That selection is no longer available. Search again and retry.")
+                return@ensureBrowser
+            }
             val cached = nativeCatalogItems[mediaId]
             if (cached != null) {
                 startSelection(cached)
             } else if (browser.availableSessionCommands.contains(SessionCommand.COMMAND_CODE_LIBRARY_GET_ITEM)) {
-                listen(browser.getItem(mediaId), { result ->
+                listen(browser.getItem(resolvedMediaId), { result ->
                     if (destroyed || generation != playbackSelectionGeneration || !isAuthorizedBitChordBrowser(browser)) return@listen
-                    val item = result.value
+                    val item = result.value?.takeIf { it.mediaId == resolvedMediaId }
                     if (result.resultCode == LibraryResult.RESULT_SUCCESS && item != null) startSelection(item)
                     else {
                         Log.w(TAG, "BitChord native selected item lookup failed: ${result.resultCode}")
@@ -2537,7 +2899,7 @@ class PixelBridgeService : Service() {
         pendingNativeSearches.clear()
         pendingBrowserActions.clear()
         activeNativeSearchPage = null
-        nativeCatalogItems.clear()
+        clearNativeCatalogItems()
         browserConnecting = false
         clearNotificationTransport()
         handler.removeCallbacksAndMessages(null)
@@ -2560,6 +2922,8 @@ class PixelBridgeService : Service() {
         stopAdvertisingSafely()
         closeGattServerSafely()
         currentController?.unregisterCallback(mediaCallback)
+        libraryBrowser?.removeListener(browserPlaybackListener)
+        clearMedia3PlaybackArtwork()
         libraryBrowser?.release()
         libraryBrowser = null
         libraryBrowserFuture?.cancel(true)
@@ -2582,6 +2946,7 @@ class PixelBridgeService : Service() {
         private const val EXTRA_REMOTE_REPLY = "passenger_driver_reply"
         private const val EXTRA_REMOTE_RIDER_NAME = "passenger_first_name"
         private const val PREF_CURRENT_RIDER_NAME = "current_rider_name"
+        private const val PREF_RIDER_NAME_REVISION = "current_rider_name_revision"
         private const val PREF_LEGACY_MANUAL_RIDER_NAME = "current_rider_name_manual"
         private const val SET_RIDER_NAME_ACTION_REQUEST_CODE = 713
         private const val MAX_REMOTE_RIDER_NAME_INPUT_CHARS = 96
@@ -2596,6 +2961,7 @@ class PixelBridgeService : Service() {
         private const val NATIVE_SEARCH_TIMEOUT_MS = 5_000L
         private const val PLAY_SELECTION_CONFIRM_MS = 10_000L
         private const val TABLET_RESET_TIMEOUT_MS = 6_000L
+        private const val TABLET_RESET_COMMAND_TTL_MS = 5_000L
         private const val AUTO_RESET_PENDING_MAX_AGE_MS = 5 * 60_000L
         private const val NATIVE_SEARCH_RETRY_AFTER_MS = 5_000L
         private const val PASSENGER_INFO_DELAY_MS = 220L
@@ -2605,6 +2971,10 @@ class PixelBridgeService : Service() {
         private const val MAX_SEARCH_PAGES = 24
         private const val MAX_PENDING_BROWSER_ACTIONS = 8
         private const val MAX_CACHED_NATIVE_ITEMS = 64
+        private const val MAX_CACHED_NATIVE_ID_MAPPINGS = 128
+        private const val MAX_NATIVE_MEDIA_ID_CHARS = 4_096
+        private const val MAX_WIRE_MEDIA_ID_CHARS = 128
+        private const val MAX_ARTWORK_URI_KEY_CHARS = 512
         private val PLAYBACK_ACTIONS = setOf("play", "pause", "toggle", "next", "previous", "playItem")
         private const val MAX_PENDING_ARTWORK_JOBS = 4
         private const val MAX_REMOTE_ARTWORK_CACHE_ENTRIES = 24
@@ -2644,5 +3014,6 @@ class PixelBridgeService : Service() {
         private const val ARTWORK_QUALITY = 60
         private const val MAX_ARTWORK_BYTES = 2_500
         private const val PLAYBACK_ARTWORK_RETRY_MS = 5_000L
+        private val PLAYBACK_ARTWORK_RETRY_DELAYS_MS = longArrayOf(5_000L, 15_000L, 45_000L)
     }
 }

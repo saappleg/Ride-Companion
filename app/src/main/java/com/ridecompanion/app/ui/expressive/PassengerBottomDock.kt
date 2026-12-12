@@ -34,6 +34,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -111,7 +112,8 @@ data class PassengerDockActions(
 
 /**
  * A responsive Material 3 dock that preserves Ride Companion's Android Auto-inspired layout:
- * navigation, a now-playing widget, and driver-configured display actions stay in one row.
+ * navigation, a now-playing widget, and driver-configured display actions stay together. The
+ * navigation and media controls wrap into two rows on narrow displays or with larger text.
  */
 @Composable
 fun PassengerBottomDock(
@@ -129,128 +131,242 @@ fun PassengerBottomDock(
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val compact = state.compact || maxWidth < 960.dp
-            val navItemWidth = if (compact) 48.dp else 68.dp
-            val controlWidth = if (compact) 48.dp else 58.dp
+            val largeText = LocalDensity.current.fontScale >= 1.35f
+            val useTwoRows = compact || largeText
+            val mediaCompact = maxWidth < 480.dp
+            val navItemWidth = if (compact) 56.dp else 68.dp
+            val controlWidth = when {
+                largeText && maxWidth < 600.dp -> 64.dp
+                largeText -> 100.dp
+                compact -> 48.dp
+                else -> 58.dp
+            }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = if (compact) 68.dp else 78.dp)
-                    .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp),
-            ) {
-                Row(
-                    modifier = Modifier.semantics {
-                        contentDescription = copy.navigationDescription
-                    },
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            if (useTwoRows) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    PassengerDockTab.values().forEach { tab ->
-                        DockTabButton(
-                            tab = tab,
-                            label = copy.tabLabels[tab].orEmpty(),
-                            selected = state.selectedTab == tab,
-                            compact = compact,
-                            width = navItemWidth,
-                            onClick = { actions.onTabSelected(tab) },
-                        )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = copy.navigationDescription },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        PassengerDockTab.values().forEach { tab ->
+                            DockTabButton(
+                                tab = tab,
+                                label = copy.tabLabels[tab].orEmpty(),
+                                selected = state.selectedTab == tab,
+                                modifier = Modifier.weight(1f),
+                                onClick = { actions.onTabSelected(tab) },
+                            )
+                        }
                     }
-                }
 
-                DockMediaWidget(
-                    media = state.media,
-                    copy = copy,
-                    compact = compact,
-                    modifier = Modifier.weight(1f),
-                    onOpenMediaControls = actions.onOpenMediaControls,
-                    onPrevious = actions.onPrevious,
-                    onTogglePlayback = actions.onTogglePlayback,
-                    onNext = actions.onNext,
-                )
-
-                if (compact) {
-                    DockControlButton(
-                        glyph = if (state.isNightMode) "☾" else "☼",
-                        caption = copy.brightnessShortLabel,
-                        description = copy.brightnessNightDescription,
-                        compact = true,
-                        width = controlWidth,
-                        onClick = actions.onBrightnessNight,
-                    )
-                    DockControlButton(
-                        glyph = copy.restModeShortLabel,
-                        caption = copy.restModeShortLabel,
-                        description = copy.restModeDescription,
-                        compact = true,
-                        width = controlWidth,
-                        onClick = actions.onRestMode,
-                    )
-                    Box {
-                        DockControlButton(
-                            glyph = "···",
-                            caption = "",
-                            description = copy.moreControlsDescription,
-                            compact = true,
-                            width = controlWidth,
-                            onClick = { moreControlsExpanded = true },
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        DockMediaWidget(
+                            media = state.media,
+                            copy = copy,
+                            compact = mediaCompact,
+                            modifier = Modifier.weight(1f),
+                            onOpenMediaControls = actions.onOpenMediaControls,
+                            onPrevious = actions.onPrevious,
+                            onTogglePlayback = actions.onTogglePlayback,
+                            onNext = actions.onNext,
                         )
-                        DropdownMenu(
-                            expanded = moreControlsExpanded,
-                            onDismissRequest = { moreControlsExpanded = false },
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(copy.textSizeDescription) },
-                                onClick = {
+                        DockControlButton(
+                            glyph = if (state.isNightMode) "☾" else "☼",
+                            caption = copy.brightnessShortLabel,
+                            description = copy.brightnessNightDescription,
+                            compact = compact,
+                            width = controlWidth,
+                            onClick = actions.onBrightnessNight,
+                        )
+                        if (!compact) {
+                            DockControlButton(
+                                glyph = copy.textSizeShortLabel,
+                                caption = copy.textSizeShortLabel,
+                                description = copy.textSizeDescription,
+                                compact = false,
+                                width = controlWidth,
+                                onClick = actions.onTextSize,
+                            )
+                            DockControlButton(
+                                glyph = state.languageCode.ifBlank { copy.languageShortLabel },
+                                caption = copy.languageShortLabel,
+                                description = copy.languageDescription,
+                                compact = false,
+                                width = controlWidth,
+                                onClick = actions.onLanguage,
+                            )
+                        }
+                        DockControlButton(
+                            glyph = copy.restModeShortLabel,
+                            caption = copy.restModeShortLabel,
+                            description = copy.restModeDescription,
+                            compact = compact,
+                            width = controlWidth,
+                            onClick = actions.onRestMode,
+                        )
+                        if (compact) {
+                            MoreControlsButton(
+                                expanded = moreControlsExpanded,
+                                copy = copy,
+                                width = controlWidth,
+                                onDismiss = { moreControlsExpanded = false },
+                                onOpen = { moreControlsExpanded = true },
+                                onTextSize = {
                                     moreControlsExpanded = false
                                     actions.onTextSize()
                                 },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(copy.languageDescription) },
-                                onClick = {
+                                onLanguage = {
                                     moreControlsExpanded = false
                                     actions.onLanguage()
                                 },
                             )
                         }
                     }
-                } else {
-                    DockControlButton(
-                        glyph = if (state.isNightMode) "☾" else "☼",
-                        caption = copy.brightnessShortLabel,
-                        description = copy.brightnessNightDescription,
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 78.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.semantics {
+                            contentDescription = copy.navigationDescription
+                        },
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PassengerDockTab.values().forEach { tab ->
+                            DockTabButton(
+                                tab = tab,
+                                label = copy.tabLabels[tab].orEmpty(),
+                                selected = state.selectedTab == tab,
+                                modifier = Modifier.width(navItemWidth),
+                                onClick = { actions.onTabSelected(tab) },
+                            )
+                        }
+                    }
+
+                    DockMediaWidget(
+                        media = state.media,
+                        copy = copy,
                         compact = false,
-                        width = controlWidth,
-                        onClick = actions.onBrightnessNight,
+                        modifier = Modifier.weight(1f),
+                        onOpenMediaControls = actions.onOpenMediaControls,
+                        onPrevious = actions.onPrevious,
+                        onTogglePlayback = actions.onTogglePlayback,
+                        onNext = actions.onNext,
                     )
-                    DockControlButton(
-                        glyph = copy.textSizeShortLabel,
-                        caption = copy.textSizeShortLabel,
-                        description = copy.textSizeDescription,
-                        compact = false,
-                        width = controlWidth,
-                        onClick = actions.onTextSize,
-                    )
-                    DockControlButton(
-                        glyph = state.languageCode.ifBlank { copy.languageShortLabel },
-                        caption = copy.languageShortLabel,
-                        description = copy.languageDescription,
-                        compact = false,
-                        width = controlWidth,
-                        onClick = actions.onLanguage,
-                    )
-                    DockControlButton(
-                        glyph = copy.restModeShortLabel,
-                        caption = copy.restModeShortLabel,
-                        description = copy.restModeDescription,
-                        compact = false,
-                        width = controlWidth,
-                        onClick = actions.onRestMode,
-                    )
+
+                    if (compact) {
+                        DockControlButton(
+                            glyph = if (state.isNightMode) "☾" else "☼",
+                            caption = copy.brightnessShortLabel,
+                            description = copy.brightnessNightDescription,
+                            compact = true,
+                            width = controlWidth,
+                            onClick = actions.onBrightnessNight,
+                        )
+                        DockControlButton(
+                            glyph = copy.restModeShortLabel,
+                            caption = copy.restModeShortLabel,
+                            description = copy.restModeDescription,
+                            compact = true,
+                            width = controlWidth,
+                            onClick = actions.onRestMode,
+                        )
+                        MoreControlsButton(
+                            expanded = moreControlsExpanded,
+                            copy = copy,
+                            width = controlWidth,
+                            onDismiss = { moreControlsExpanded = false },
+                            onOpen = { moreControlsExpanded = true },
+                            onTextSize = {
+                                moreControlsExpanded = false
+                                actions.onTextSize()
+                            },
+                            onLanguage = {
+                                moreControlsExpanded = false
+                                actions.onLanguage()
+                            },
+                        )
+                    } else {
+                        DockControlButton(
+                            glyph = if (state.isNightMode) "☾" else "☼",
+                            caption = copy.brightnessShortLabel,
+                            description = copy.brightnessNightDescription,
+                            compact = false,
+                            width = controlWidth,
+                            onClick = actions.onBrightnessNight,
+                        )
+                        DockControlButton(
+                            glyph = copy.textSizeShortLabel,
+                            caption = copy.textSizeShortLabel,
+                            description = copy.textSizeDescription,
+                            compact = false,
+                            width = controlWidth,
+                            onClick = actions.onTextSize,
+                        )
+                        DockControlButton(
+                            glyph = state.languageCode.ifBlank { copy.languageShortLabel },
+                            caption = copy.languageShortLabel,
+                            description = copy.languageDescription,
+                            compact = false,
+                            width = controlWidth,
+                            onClick = actions.onLanguage,
+                        )
+                        DockControlButton(
+                            glyph = copy.restModeShortLabel,
+                            caption = copy.restModeShortLabel,
+                            description = copy.restModeDescription,
+                            compact = false,
+                            width = controlWidth,
+                            onClick = actions.onRestMode,
+                        )
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MoreControlsButton(
+    expanded: Boolean,
+    copy: PassengerDockCopy,
+    width: Dp,
+    onDismiss: () -> Unit,
+    onOpen: () -> Unit,
+    onTextSize: () -> Unit,
+    onLanguage: () -> Unit,
+) {
+    Box {
+        DockControlButton(
+            glyph = "···",
+            caption = "",
+            description = copy.moreControlsDescription,
+            compact = true,
+            width = width,
+            onClick = onOpen,
+        )
+        DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+            DropdownMenuItem(text = { Text(copy.textSizeDescription) }, onClick = onTextSize)
+            DropdownMenuItem(text = { Text(copy.languageDescription) }, onClick = onLanguage)
         }
     }
 }
@@ -260,15 +376,14 @@ private fun DockTabButton(
     tab: PassengerDockTab,
     label: String,
     selected: Boolean,
-    compact: Boolean,
-    width: Dp,
+    modifier: Modifier,
     onClick: () -> Unit,
 ) {
     val textColor = if (selected) DockColors.Accent else DockColors.Muted
     Surface(
         onClick = onClick,
         modifier = Modifier
-            .width(width)
+            .then(modifier)
             .heightIn(min = 56.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription = label
@@ -298,9 +413,8 @@ private fun DockTabButton(
                 text = label,
                 color = textColor,
                 style = MaterialTheme.typography.labelSmall,
-                fontSize = if (compact) 10.sp else 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                maxLines = 2,
+                overflow = TextOverflow.Clip,
             )
         }
     }
@@ -475,8 +589,8 @@ private fun DockControlButton(
                     text = glyph,
                     color = DockColors.Text,
                     style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    maxLines = 2,
+                    overflow = TextOverflow.Clip,
                 )
             }
         } else {

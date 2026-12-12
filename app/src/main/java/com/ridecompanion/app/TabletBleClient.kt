@@ -82,13 +82,20 @@ class TabletBleClient(
         startScan()
     }
 
-    fun connectSaved() {
+    fun connectSaved(forceReconnect: Boolean = false) {
         // Activity resumes after permission screens and ad links. Keep the existing
         // connection instead of scanning and replacing it on every resume.
-        if (closed || gatt != null || scanActive || reconnectRunnable != null) return
+        if (closed || (!forceReconnect && (gatt != null || scanActive || reconnectRunnable != null))) return
         val pin = context.getSharedPreferences(BridgeProtocol.PREFS, Context.MODE_PRIVATE).getString("tablet_pairing_pin", null)
         if (pin != null) {
             cancelReconnect()
+            if (forceReconnect) {
+                stopScan()
+                val previousConnection = gatt
+                gatt = null
+                clearConnectionState()
+                previousConnection?.let { closeGattSafely(it, disconnect = true) }
+            }
             pendingPin = pin
             autoReconnectEnabled = true
             reconnectAttempt = 0
@@ -340,7 +347,11 @@ class TabletBleClient(
         val payload = bytes.toString(Charsets.UTF_8)
         val packet = try { JSONObject(payload) } catch (_: Exception) { emit(payload); return }
         if (packet.optString("kind") == "player" && packet.optBoolean("statusOnly")) return
-        if (packet.optString("kind") != "fragment") { emit(payload); return }
+        if (packet.optString("kind") != "fragment") {
+            if (packet.optString("kind") == "driverCommand") clearIncomingTransfers()
+            emit(payload)
+            return
+        }
 
         val transferId = packet.optString("transferId")
         val part = packet.optInt("part", -1)
@@ -382,7 +393,19 @@ class TabletBleClient(
                 }.toByteArray()
             } else null
         }
-        complete?.let { emit(it.toString(Charsets.UTF_8)) }
+        complete?.let { completedBytes ->
+            val completedPayload = completedBytes.toString(Charsets.UTF_8)
+            val completedPacket = runCatching { JSONObject(completedPayload) }.getOrNull()
+            if (completedPacket?.optString("kind") == "driverCommand") clearIncomingTransfers()
+            emit(completedPayload)
+        }
+    }
+
+    private fun clearIncomingTransfers() {
+        synchronized(incomingTransfers) {
+            incomingTransfers.values.forEach { handler.removeCallbacks(it.timeout) }
+            incomingTransfers.clear()
+        }
     }
 
     private fun discoverServices(connection: BluetoothGatt) {
@@ -520,10 +543,7 @@ class TabletBleClient(
         connectionReady = false
         authWritePending = false
         serviceDiscoveryStarted = false
-        synchronized(incomingTransfers) {
-            incomingTransfers.values.forEach { handler.removeCallbacks(it.timeout) }
-            incomingTransfers.clear()
-        }
+        clearIncomingTransfers()
     }
 
     private fun connectionFailed(connection: BluetoothGatt, message: String, retry: Boolean = true) {

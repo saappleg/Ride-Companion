@@ -1,5 +1,13 @@
 # Changelog
 
+## Version 0.5.63
+
+- Refines the passenger tablet with a CIELO-inspired adaptive Material 3 Expressive layout, keeping Ride Companion's evergreen and warm-neutral palette, Android Auto-style dock actions, and large-text readability.
+- Uses full-width game choices and consistent trivia topic colors, and removes the duplicate phone **Next passenger** action while retaining the pinned reset.
+- Hardens passenger reset delivery across Bluetooth reconnects and timeouts so an old command cannot reset a later rider, and makes failed links recoverable with an explicit retry.
+- Improves BitChord playback and artwork state updates, retries transient now-playing art failures with capped backoff, and reports bridge delivery status only when the available transport confirms it.
+- Keeps an ad campaign destination visible when a QR code cannot fit legibly at the current display and text size.
+
 ## Version 0.5.62
 
 - Requests Android Live Update promotion while a driver-entered passenger name marks the active ride, and ends the request after **Next passenger** is confirmed by the tablet.

@@ -105,6 +105,10 @@ import com.ridecompanion.app.ui.expressive.PhoneDriverConsoleState
 import com.ridecompanion.app.ui.expressive.RideCompanionExpressiveTheme
 import org.json.JSONObject
 import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.text.DateFormat
@@ -321,7 +325,20 @@ class MainActivity : ComponentActivity() {
     private var notificationAccessSettingsPending = false
     private var liveUpdatePromotionSettingsUnavailable = false
     private val profileImageExecutor = Executors.newSingleThreadExecutor()
-    private val catalogArtworkExecutor = Executors.newSingleThreadExecutor()
+    private val catalogArtworkExecutor = ThreadPoolExecutor(
+        1,
+        1,
+        0L,
+        TimeUnit.MILLISECONDS,
+        ArrayBlockingQueue<Runnable>(MAX_PENDING_CATALOG_ARTWORK_TASKS),
+        ThreadFactory { task ->
+            Thread(task, "RideCompanion-Catalog-Artwork").apply {
+                priority = Thread.MIN_PRIORITY
+                isDaemon = true
+            }
+        },
+        ThreadPoolExecutor.AbortPolicy(),
+    )
     @Volatile
     private var catalogArtworkGeneration = 0
     private val pixelResetStatusReceiver = object : BroadcastReceiver() {
@@ -3753,6 +3770,17 @@ class MainActivity : ComponentActivity() {
                     weatherTipView?.text = tr(weatherTipValue)
                     weatherTipView?.visibility = if (weatherTipValue.isBlank()) View.GONE else View.VISIBLE
                     updateExpressiveScreens()
+                    val riderNameRevision = data.optLong("riderNameRevision", -1L)
+                    if (riderNameRevision >= 0L) {
+                        tabletBleClient?.send(
+                            JSONObject()
+                                .put("action", "riderNameAck")
+                                .put("riderNameRevision", riderNameRevision)
+                                .put("riderNamePresent", riderName.isNotBlank())
+                                .toString()
+                                .toByteArray(Charsets.UTF_8),
+                        )
+                    }
                 }
                 "driverPhoto" -> if (isTablet) {
                     val photoData = data.optString("photoData")
@@ -3988,7 +4016,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         connectionHealthStatus?.text = "Bluetooth permissions: allowed\nLooking for your phone…"
-        tabletBleClient?.connectSaved()
+        tabletBleClient?.connectSaved(forceReconnect = true)
     }
 
     private fun setCatalogFilter(filter: String) {
@@ -4521,8 +4549,30 @@ class MainActivity : ComponentActivity() {
 
     private fun handleDriverCommand(data: JSONObject) {
         val commandId = data.optString("commandId")
-        if (data.optString("action") != "resetForNextPassenger" || commandId.isBlank()) return
+        if (data.optString("action") != "resetForNextPassenger" || commandId.isBlank() || commandId.length > 64) return
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val lastHandledCommandId = prefs.getString(PREF_LAST_TABLET_RESET_COMMAND_ID, null)
+        if (commandId == lastHandledCommandId) {
+            tabletBleClient?.send(BridgeProtocol.driverCommandResult(commandId, succeeded = true))
+            return
+        }
+        val nowMs = System.currentTimeMillis()
+        val commandIsFresh = if (data.has("expiresAtMs")) {
+            data.optLong("expiresAtMs", 0L) > nowMs
+        } else {
+            // Older phone builds use the request time as commandId. Accept only a
+            // recent legacy reset; reconnect snapshots can otherwise replay it.
+            val issuedAtMs = commandId.toLongOrNull()
+            issuedAtMs != null && issuedAtMs > 0L &&
+                issuedAtMs <= nowMs + RESET_COMMAND_CLOCK_SKEW_MS &&
+                nowMs - issuedAtMs <= LEGACY_RESET_MAX_AGE_MS
+        }
+        if (!commandIsFresh) {
+            tabletBleClient?.send(BridgeProtocol.driverCommandResult(commandId, succeeded = false))
+            return
+        }
         resetForNextPassenger()
+        prefs.edit().putString(PREF_LAST_TABLET_RESET_COMMAND_ID, commandId).commit()
         tabletBleClient?.send(BridgeProtocol.driverCommandResult(commandId, succeeded = true))
     }
 
@@ -6207,7 +6257,8 @@ class MainActivity : ComponentActivity() {
         private const val MAX_PROFILE_PHOTO_BASE64_CHARS = 128 * 1_024
         private const val MAX_PROFILE_PHOTO_BYTES = 96 * 1_024
         private const val MAX_PROFILE_PHOTO_EDGE_PX = 480
-        private const val MAX_EXPRESSIVE_ARTWORK_ITEMS = 24
+        private const val MAX_EXPRESSIVE_ARTWORK_ITEMS = 50
+        private const val MAX_PENDING_CATALOG_ARTWORK_TASKS = 128
         private const val MAX_AD_MEDIA_ITEMS = 60
         private const val MAX_DRIVER_PROFILE_FIELD_CHARS = 1_000
         private const val DEVELOPER_TAP_COUNT = 7
@@ -6260,6 +6311,9 @@ class MainActivity : ComponentActivity() {
         private const val REQUEST_ACK_TIMEOUT_MS = 7_000L
         private const val PREF_LAST_RIDER_REQUEST_ID = "tablet_last_rider_request_id"
         private const val PREF_LAST_DRIVER_REPLY_TEXT = "tablet_last_driver_reply_text"
+        private const val PREF_LAST_TABLET_RESET_COMMAND_ID = "tablet_last_reset_command_id"
+        private const val LEGACY_RESET_MAX_AGE_MS = 6_000L
+        private const val RESET_COMMAND_CLOCK_SKEW_MS = 1_000L
         private const val MAX_DRIVER_REPLY_LENGTH = 500
     }
 }

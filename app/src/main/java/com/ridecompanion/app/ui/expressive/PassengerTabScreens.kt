@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -234,30 +233,54 @@ fun PassengerHomeScreen(
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 28.dp, vertical = 22.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(
-                    listOf(copy.text("Welcome"), state.riderName.trim())
-                        .filter(String::isNotBlank)
-                        .joinToString(" "),
-                    style = MaterialTheme.typography.displaySmall,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.semantics { heading() },
-                )
-                Text(copy.text("Please enjoy your ride."), style = MaterialTheme.typography.titleLarge)
-                Text(copy.text("If you need anything, please ask."), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (state.driverName.isNotBlank()) {
-                    Text("${copy.text("You're riding with")} ${state.driverName}", style = MaterialTheme.typography.titleMedium)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.extraLarge,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 26.dp, vertical = 22.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Text(
+                        listOf(copy.text("Welcome"), state.riderName.trim())
+                            .filter(String::isNotBlank)
+                            .joinToString(" "),
+                        style = MaterialTheme.typography.displaySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    Text(
+                        copy.text("Please enjoy your ride."),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    Text(
+                        copy.text("If you need anything, please ask."),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    if (state.driverName.isNotBlank()) {
+                        Text(
+                            "${copy.text("You're riding with")} ${state.driverName}",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    state.welcomeNote.takeIf(String::isNotBlank)?.let {
+                        Text(it, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    }
+                    Text(
+                        copy.text(if (state.musicConnected) "BITCHORD READY" else "PHONE NOT CONNECTED"),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (state.musicConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
                 }
-                state.welcomeNote.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
-                Text(
-                    copy.text(if (state.musicConnected) "BITCHORD READY" else "PHONE NOT CONNECTED"),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (state.musicConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
         if (state.quickPicks.isNotEmpty()) {
@@ -277,10 +300,10 @@ fun PassengerHomeScreen(
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                HomeShortcut(copy, "Music", "Pick a song or playlist", onClick = { actions.onOpenTab(PassengerTab.MUSIC) }, modifier = Modifier.fillMaxWidth())
-                HomeShortcut(copy, "Comfort", "Share your preferences or request help", onClick = { actions.onOpenTab(PassengerTab.COMFORT) }, modifier = Modifier.fillMaxWidth())
-                HomeShortcut(copy, "Games & breaks", "Play a quick game or take a quiet break", onClick = { actions.onOpenTab(PassengerTab.FUN) }, modifier = Modifier.fillMaxWidth())
-                HomeShortcut(copy, "Local tips and ride information", "A little local context for your trip.", onClick = { actions.onOpenTab(PassengerTab.INFO) }, modifier = Modifier.fillMaxWidth())
+                HomeShortcut(copy, "Music", "Pick a song or playlist", onClick = { actions.onOpenTab(PassengerTab.MUSIC) })
+                HomeShortcut(copy, "Comfort", "Share your preferences or request help", onClick = { actions.onOpenTab(PassengerTab.COMFORT) })
+                HomeShortcut(copy, "Games & breaks", "Play a quick game or take a quiet break", onClick = { actions.onOpenTab(PassengerTab.FUN) })
+                HomeShortcut(copy, "Local tips and ride information", "A little local context for your trip.", onClick = { actions.onOpenTab(PassengerTab.INFO) })
             }
         }
         state.weather?.let { weather ->
@@ -302,11 +325,11 @@ fun PassengerHomeScreen(
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(onClick = actions.onToggleQuietMode, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = actions.onToggleQuietMode, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
                     Text(copy.text(if (state.quietMode) "Quiet mode on" else "Pause ads this ride"))
                 }
-                Button(onClick = actions.onOpenRestMode, modifier = Modifier.weight(1f).heightIn(min = 52.dp)) {
+                Button(onClick = actions.onOpenRestMode, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
                     Text(copy.text("Rest mode"))
                 }
             }
@@ -321,7 +344,6 @@ private fun HomeShortcut(
     titleKey: String,
     detailKey: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val imageRes = when (titleKey) {
         "Music" -> com.ridecompanion.app.R.drawable.ride_music_banner
@@ -331,20 +353,27 @@ private fun HomeShortcut(
     }
     Card(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 144.dp),
+        modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
-        Column {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 112.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
             Image(
                 painter = painterResource(imageRes),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxWidth().height(84.dp),
+                modifier = Modifier.size(width = 124.dp, height = 112.dp),
             )
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(
+                modifier = Modifier.weight(1f).padding(vertical = 14.dp).padding(end = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
                 Text(copy.text(titleKey), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text(copy.text(detailKey), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(copy.text(detailKey), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

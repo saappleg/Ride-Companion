@@ -24,9 +24,17 @@ To publish a later release, increment both `versionCode` and `versionName` in `a
 
 ## Material 3 Expressive foundation
 
-The tablet Home, Music, Comfort, Fun and Info tabs now use Compose Material 3 Expressive, with Ride Companion's forest green, warm cream, photo-led welcome page, and Android Auto charcoal dock. Music, comfort requests, profile, settings and games still call the existing app logic; the Fun lobby launches the existing offline games and high-score board. The native ad screensaver remains separate and keeps its local ad rotation, QR cards, dimming and presence behavior.
+The tablet Home, Music, Comfort, Fun and Info tabs use Compose Material 3 Expressive with Ride Companion's forest green, warm cream, photo-led welcome page, and Android Auto charcoal dock. The adaptive layout follows Google's publicly described Android Auto direction for glanceable content and varied display sizes; it is not a copy of an unpublished CIELO specification. Music, comfort requests, profile, settings and games continue to call the existing app logic; the Fun lobby launches the existing offline games and high-score board. The native ad screensaver remains separate and keeps its local ad rotation, QR cards, dimming and presence behavior.
 
-The dock and media popup use a restrained frosted surface. Native backdrop blur is available only on Android 17 QPR2 (API 37.2) and above; Android 14 and other older versions use a high-contrast translucent surface. Material 3 components expose loading, empty and error states for music search. Artwork loads off the UI thread from a small allowlist of HTTPS image hosts, with download and image-size limits. The original Bluetooth bridge remains responsible for phone connection and playback commands.
+The dock adapts its layout to available width and text size while retaining navigation, media, brightness and language controls. The dock and media popup use a restrained frosted surface. Native backdrop blur is available only on Android 17 QPR2 (API 37.2) and above; Android 14 and other older versions use a high-contrast translucent surface. Material 3 components expose loading, empty and error states for music search. Artwork loads off the UI thread from a small allowlist of HTTPS image hosts, with download and image-size limits; transient now-playing artwork failures receive a small, capped retry schedule. The Bluetooth bridge remains responsible for phone connection and playback commands, with retry and reset behavior designed to recover from interrupted delivery.
+
+## Version 0.5.63 — Adaptive passenger layout and bridge recovery
+
+- Adapts the tablet Home and Android Auto-style dock to display size and larger text while preserving passenger navigation and media controls.
+- Presents game choices as full-width vertical controls and uses the established evergreen accent in the trivia topic picker.
+- Removes the duplicate phone reset button while keeping the pinned **Next passenger** action.
+- Improves Bluetooth reset-command retry and acknowledgement handling, and keeps music playback and artwork status aligned with the connected BitChord player.
+- Keeps a readable destination on ad QR cards when the display cannot fit a scannable code.
 
 ## Version 0.5.57 — Passenger search and game refinements
 

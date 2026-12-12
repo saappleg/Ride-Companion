@@ -13,6 +13,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.method.LinkMovementMethod
+import android.text.util.Linkify
 import android.util.Log
 import android.view.Gravity
 import android.view.Surface
@@ -672,41 +674,62 @@ class AdScreensaverActivity : Activity() {
             if (campaign.slug == "whiskerfield" && !isLandscape()) WHISKER_PORTRAIT_FIXED_CONTENT_DP else 0
         val availableQrSizeDp = (campaignContentHeightDp - tileContentHeightDp).coerceAtLeast(0)
         val actualQrSize = minOf(qrSizeDp, availableQrSizeDp)
-        if (actualQrSize > 0) {
+        if (actualQrSize >= MIN_USABLE_QR_SIZE_DP) {
             addView(qr, LinearLayout.LayoutParams(dp(actualQrSize), dp(actualQrSize)))
-        }
-        addView(TextView(this@AdScreensaverActivity).apply {
-            text = campaign.qrPrompt
-            textSize = QR_PROMPT_TEXT_SIZE_SP * textScale
-            letterSpacing = .02f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(textColor)
-            gravity = Gravity.CENTER
-            maxLines = QR_PROMPT_MAX_LINES
-            setPadding(0, dp(6), 0, dp(2))
-        }, LinearLayout.LayoutParams(-1, -2))
-        addView(Button(this@AdScreensaverActivity).apply {
-            text = PassengerStrings.translate(this@AdScreensaverActivity, "Keep QR on screen")
-            contentDescription = text
-            textSize = QR_BUTTON_TEXT_SIZE_SP * textScale
-            setAllCaps(false)
-            setTextColor(textColor)
-            maxLines = QR_BUTTON_MAX_LINES
-            background = GradientDrawable().apply {
-                setColor(backgroundColor)
-                cornerRadius = dp(12).toFloat()
-                setStroke(dp(1), borderColor)
-            }
-            setPadding(dp(6), 0, dp(6), 0)
-            setOnClickListener {
-                qrRotationHeld = !qrRotationHeld
-                handler.removeCallbacks(nextImage)
-                text = PassengerStrings.translate(this@AdScreensaverActivity,
-                    if (qrRotationHeld) "Continue ads" else "Keep QR on screen")
+            addView(TextView(this@AdScreensaverActivity).apply {
+                text = campaign.qrPrompt
+                textSize = QR_PROMPT_TEXT_SIZE_SP * textScale
+                letterSpacing = .02f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(textColor)
+                gravity = Gravity.CENTER
+                maxLines = QR_PROMPT_MAX_LINES
+                setPadding(0, dp(6), 0, dp(2))
+            }, LinearLayout.LayoutParams(-1, -2))
+            addView(Button(this@AdScreensaverActivity).apply {
+                text = PassengerStrings.translate(this@AdScreensaverActivity, "Keep QR on screen")
                 contentDescription = text
-                if (!qrRotationHeld && activityResumed) handler.postDelayed(nextImage, QR_CARD_DURATION_MS)
-            }
-        }, LinearLayout.LayoutParams(-1, dp(buttonHeightDp)).apply { topMargin = dp(QR_BUTTON_TOP_MARGIN_DP) })
+                textSize = QR_BUTTON_TEXT_SIZE_SP * textScale
+                setAllCaps(false)
+                setTextColor(textColor)
+                maxLines = QR_BUTTON_MAX_LINES
+                background = GradientDrawable().apply {
+                    setColor(backgroundColor)
+                    cornerRadius = dp(12).toFloat()
+                    setStroke(dp(1), borderColor)
+                }
+                setPadding(dp(6), 0, dp(6), 0)
+                setOnClickListener {
+                    qrRotationHeld = !qrRotationHeld
+                    handler.removeCallbacks(nextImage)
+                    text = PassengerStrings.translate(this@AdScreensaverActivity,
+                        if (qrRotationHeld) "Continue ads" else "Keep QR on screen")
+                    contentDescription = text
+                    if (!qrRotationHeld && activityResumed) handler.postDelayed(nextImage, QR_CARD_DURATION_MS)
+                }
+            }, LinearLayout.LayoutParams(-1, dp(buttonHeightDp)).apply { topMargin = dp(QR_BUTTON_TOP_MARGIN_DP) })
+        } else {
+            addView(TextView(this@AdScreensaverActivity).apply {
+                text = "QR code is too small to scan. Visit this address:"
+                textSize = QR_FALLBACK_LABEL_TEXT_SIZE_SP * textScale
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(textColor)
+                gravity = Gravity.CENTER
+                setPadding(0, dp(4), 0, dp(6))
+            }, LinearLayout.LayoutParams(-1, -2))
+            addView(TextView(this@AdScreensaverActivity).apply {
+                setAutoLinkMask(Linkify.WEB_URLS)
+                text = campaign.url
+                contentDescription = "Campaign website: ${campaign.url}"
+                textSize = QR_FALLBACK_URL_TEXT_SIZE_SP * textScale
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(textColor)
+                setLinkTextColor(textColor)
+                gravity = Gravity.CENTER
+                linksClickable = true
+                movementMethod = LinkMovementMethod.getInstance()
+            }, LinearLayout.LayoutParams(-1, -2))
+        }
     }
 
     private fun campaignText(
@@ -976,6 +999,9 @@ class AdScreensaverActivity : Activity() {
         private const val VIDEO_STALL_TIMEOUT_MS = 20_000L
         private const val QR_PROMPT_TEXT_SIZE_SP = 12.5f
         private const val QR_BUTTON_TEXT_SIZE_SP = 12f
+        private const val QR_FALLBACK_LABEL_TEXT_SIZE_SP = 13f
+        private const val QR_FALLBACK_URL_TEXT_SIZE_SP = 14f
+        private const val MIN_USABLE_QR_SIZE_DP = 120
         private const val QR_TEXT_LINE_HEIGHT_MULTIPLIER = 1.3f
         private const val QR_PROMPT_MAX_LINES = 3
         private const val QR_BUTTON_MAX_LINES = 3
