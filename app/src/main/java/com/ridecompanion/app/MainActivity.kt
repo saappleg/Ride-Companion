@@ -1,6 +1,7 @@
 package com.ridecompanion.app
 
 import android.Manifest
+import android.app.NotificationManager
 import android.app.TimePickerDialog
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -318,6 +319,7 @@ class MainActivity : ComponentActivity() {
     private var pendingBridgeStartAfterPermissions = false
     private var pendingAutoResetEnable = false
     private var notificationAccessSettingsPending = false
+    private var liveUpdatePromotionSettingsUnavailable = false
     private val profileImageExecutor = Executors.newSingleThreadExecutor()
     private val catalogArtworkExecutor = Executors.newSingleThreadExecutor()
     @Volatile
@@ -3308,6 +3310,7 @@ class MainActivity : ComponentActivity() {
             }
             updateNotificationAccessUi(notificationAccessEnabled)
             updateCurrentRiderNameUi()
+            updateLiveUpdatesUi()
             if (notificationAccessSettingsPending) {
                 notificationAccessSettingsPending = false
                 if (notificationAccessEnabled) {
@@ -5075,6 +5078,7 @@ class MainActivity : ComponentActivity() {
         updateNotificationAccessUi()
         updateCurrentRiderNameUi()
         updatePassengerNotificationStatus()
+        updateLiveUpdatesUi()
 
         WindowCompat.enableEdgeToEdge(window)
         applyPhoneSystemBarAppearance()
@@ -5088,6 +5092,7 @@ class MainActivity : ComponentActivity() {
                         actions = PhoneDriverConsoleActions(
                             onPreviewTablet = ::showPhoneTabletPreview,
                             onNotificationAccess = ::explainNotificationAccess,
+                            onLiveUpdateSettings = ::openLiveUpdateSettings,
                             onStartBridge = ::startPixelBridgeFromSetup,
                             onCreatePairingCode = ::createPhonePairingCode,
                             onRequestNotifications = ::requestPassengerNotificationPermission,
@@ -5335,6 +5340,70 @@ class MainActivity : ComponentActivity() {
             },
             accessLabel = if (enabled) "Manage notification access" else "Enable notification access",
         )
+    }
+
+    private fun updateLiveUpdatesUi() {
+        val manager = getSystemService(NotificationManager::class.java)
+        val supported = Build.VERSION.SDK_INT >= 36
+        val bridgeChannelImportance = manager.getNotificationChannel("ride-companion-bridge")?.importance
+        val notificationsEnabled = manager.areNotificationsEnabled() &&
+            bridgeChannelImportance != NotificationManager.IMPORTANCE_NONE
+        val bridgeChannelAllowsPromotion =
+            bridgeChannelImportance == null || bridgeChannelImportance > NotificationManager.IMPORTANCE_MIN
+        val allowed = supported &&
+            manager.canPostPromotedNotifications() &&
+            notificationsEnabled &&
+            bridgeChannelAllowsPromotion
+        phoneConsoleState.value = phoneConsoleState.value.copy(
+            liveUpdateStatus = when {
+                !supported -> "Live Updates require Android 16 or later. The regular ongoing notification still works on this phone."
+                !notificationsEnabled -> "Ride Companion notifications are off. Enable them in Android settings to show the bridge notification and Live Updates."
+                !bridgeChannelAllowsPromotion -> "The bridge notification channel is set to minimum importance. Raise it in Android settings to allow Live Updates."
+                allowed -> "Live Updates are allowed. Enter a passenger name in the ongoing notification to pin the active ride at the top. Next passenger ends the update."
+                liveUpdatePromotionSettingsUnavailable -> "This Android build has no dedicated Live Updates settings page. Check app notification settings; the regular bridge notification remains available."
+                else -> "Live Updates are not allowed on this phone. Enable them in Android settings if available; the regular Ride Companion notification remains available."
+            },
+            liveUpdateLabel = when {
+                !supported || !notificationsEnabled || !bridgeChannelAllowsPromotion -> "Open notification settings"
+                allowed -> "Manage Live Updates"
+                liveUpdatePromotionSettingsUnavailable -> "Open notification settings"
+                else -> "Enable Live Updates"
+            },
+        )
+    }
+
+    private fun openLiveUpdateSettings() {
+        val manager = getSystemService(NotificationManager::class.java)
+        val bridgeChannelImportance = manager.getNotificationChannel("ride-companion-bridge")?.importance
+        val useAppNotificationSettings = Build.VERSION.SDK_INT < 36 ||
+            !manager.areNotificationsEnabled() ||
+            bridgeChannelImportance == NotificationManager.IMPORTANCE_NONE ||
+            bridgeChannelImportance == NotificationManager.IMPORTANCE_MIN
+        if (!useAppNotificationSettings) {
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+                )
+                liveUpdatePromotionSettingsUnavailable = false
+                return
+            } catch (_: Exception) {
+                // Some device builds do not expose the dedicated promotion settings page.
+                liveUpdatePromotionSettingsUnavailable = true
+            }
+        }
+
+        try {
+            startActivity(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+            )
+        } catch (_: Exception) {
+            phoneConsoleState.value = phoneConsoleState.value.copy(
+                liveUpdateStatus = "Android couldn't open notification settings. Open Settings → Apps → Ride Companion → Notifications.",
+                liveUpdateLabel = "Open notification settings",
+            )
+        }
     }
 
     private fun updateCurrentRiderNameUi() {

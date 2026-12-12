@@ -499,6 +499,8 @@ class PixelBridgeService : Service() {
             .setContentText(status)
             .addAction(setRiderNameAction)
             .addAction(android.R.drawable.ic_menu_revert, "Next passenger", resetPendingIntent)
+            .setRequestPromotedOngoing(riderName != null)
+            .setShortCriticalText(if (riderName != null) "RIDE" else null)
             .setOngoing(true)
             .setSilent(true)
             .build()

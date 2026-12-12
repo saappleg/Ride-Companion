@@ -56,11 +56,14 @@ data class PhoneDriverConsoleState(
     val automaticResetEnabled: Boolean,
     val weatherStatus: String,
     val currentRiderName: String = "",
+    val liveUpdateStatus: String = "",
+    val liveUpdateLabel: String = "",
 )
 
 data class PhoneDriverConsoleActions(
     val onPreviewTablet: () -> Unit,
     val onNotificationAccess: () -> Unit,
+    val onLiveUpdateSettings: () -> Unit,
     val onStartBridge: () -> Unit,
     val onCreatePairingCode: () -> Unit,
     val onRequestNotifications: () -> Unit,
@@ -345,6 +348,23 @@ private fun ColumnScope.ConnectPage(
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
         ) {
             Text(copy.text(state.accessLabel.ifBlank { "Enable notification access" }))
+        }
+    }
+
+    ConsoleSection(
+        title = copy.text("Live Updates"),
+        description = copy.text("Keep an active passenger ride visible at the top of Android."),
+    ) {
+        StatusWell(
+            label = "Live Update status",
+            message = statusOrFallback(state.liveUpdateStatus, "Live Update availability has not been checked yet."),
+            copy = copy,
+        )
+        OutlinedButton(
+            onClick = actions.onLiveUpdateSettings,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        ) {
+            Text(copy.text(state.liveUpdateLabel.ifBlank { "Open notification settings" }))
         }
     }
 

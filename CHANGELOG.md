@@ -1,5 +1,10 @@
 # Changelog
 
+## Version 0.5.62
+
+- Requests Android Live Update promotion while a driver-entered passenger name marks the active ride, and ends the request after **Next passenger** is confirmed by the tablet.
+- Adds a Live Updates status and settings link in the phone's Connect tab, with the normal ongoing bridge notification retained when promotion is unavailable or disabled.
+
 ## Version 0.5.61
 
 - Removes Uber/Lyft passenger-name screen reading and its Accessibility settings flow. Passenger names now come only from the driver's text entry in the ongoing phone notification.
