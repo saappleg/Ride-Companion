@@ -13,12 +13,15 @@ import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.ScrollView
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import kotlin.random.Random
 
 class PassengerGamesActivity : Activity() {
     private val displayHandler = Handler(Looper.getMainLooper())
@@ -41,7 +44,12 @@ class PassengerGamesActivity : Activity() {
     private var passengerResetReceiver: BroadcastReceiver? = null
     private lateinit var mode: String
     private lateinit var questions: List<Question>
-    private var expandedEnglishTrivia: List<Question>? = null
+    private var draftField: EditText? = null
+    private var submittedGuess = ""
+    private lateinit var gameScroll: ScrollView
+    private var loadingWorkbook = false
+    private var workbookRequest = 0
+    private val writeIn get() = selectedTopic == TOPIC_WRITE_IN
     private var selectedTopic = ""
     private var topicPickerVisible = false
     private lateinit var progressLabel: TextView
@@ -49,6 +57,7 @@ class PassengerGamesActivity : Activity() {
     private lateinit var questionLabel: TextView
     private lateinit var feedbackLabel: TextView
     private lateinit var answersPanel: LinearLayout
+    private lateinit var sourceButton: Button
     private lateinit var questionCard: LinearLayout
     private lateinit var resultCard: LinearLayout
     private lateinit var nextButton: Button
@@ -75,7 +84,7 @@ class PassengerGamesActivity : Activity() {
         PassengerGameUi.prepare(this)
         passengerResetReceiver = registerPassengerResetReceiver(this)
         PassengerDisplaySettings.applyBrightness(window, this)
-        mode = intent.getStringExtra(EXTRA_MODE).orEmpty().ifBlank { MODE_TRIVIA }
+        mode = if (intent.getStringExtra(EXTRA_MODE) == MODE_BRAIN_BREAK) MODE_BRAIN_BREAK else MODE_TRIVIA
         selectedTopic = intent.getStringExtra(EXTRA_TOPIC).orEmpty()
         if (selectedTopic !in TRIVIA_TOPICS) selectedTopic = ""
         if (!restoreRound(savedInstanceState)) {
@@ -96,7 +105,7 @@ class PassengerGamesActivity : Activity() {
         displayRefreshActive = true
         displayHandler.removeCallbacks(displayRefresh)
         displayHandler.postDelayed(displayRefresh, DISPLAY_REFRESH_INTERVAL_MS)
-        if (!roundRecorded && activeSince == 0L) activeSince = SystemClock.elapsedRealtime()
+        if (!roundRecorded && !topicPickerVisible && !loadingWorkbook && activeSince == 0L) activeSince = SystemClock.elapsedRealtime()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -114,30 +123,66 @@ class PassengerGamesActivity : Activity() {
     private fun startRound() {
         topicPickerVisible = false
         val spanish = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).getString("passenger_language", "en") == "es"
+        if (mode == MODE_BRAIN_BREAK) selectedTopic = ""
+        if (writeIn && !spanish) {
+            loadWriteInRound()
+            return
+        }
+        if (writeIn) selectedTopic = PassengerTriviaBank.TOPIC_MIX
         val factBank = if (spanish) PassengerTriviaBank.factsSpanish else PassengerTriviaBank.factsEnglish
-        val bankAndHistory = when {
-            spanish && mode == MODE_BRAIN_BREAK -> brainBreakQuestionsEs to "recent_brain_break_ids"
-            mode == MODE_BRAIN_BREAK -> brainBreakQuestions to "recent_brain_break_ids"
-            selectedTopic == PassengerTriviaBank.TOPIC_CLASSIC ->
-                classicTriviaBank(spanish) to "recent_trivia_ids"
-            else -> {
-                val selectedFacts = if (selectedTopic == PassengerTriviaBank.TOPIC_MIX) factBank
-                else factBank.filter { it.topic == selectedTopic }
-                selectedFacts.mapIndexed { index, item ->
-                    Question(
-                        prompt = item.prompt,
-                        answers = item.answers,
-                        correctIndex = item.correctIndex,
-                        id = "fact_${item.topic}_$index",
-                        topic = item.topic,
-                        explanation = item.explanation,
-                        source = item.source,
-                    )
-                } to "recent_trivia_ids"
+        val bank = when {
+            mode == MODE_BRAIN_BREAK -> if (spanish) brainBreakQuestionsEs else brainBreakQuestions
+            selectedTopic == PassengerTriviaBank.TOPIC_CLASSIC -> if (spanish) triviaQuestionsEs else triviaQuestions
+            else -> factBank.filter { selectedTopic == PassengerTriviaBank.TOPIC_MIX || it.topic == selectedTopic }.map { item ->
+                Question(item.prompt, item.answers, item.correctIndex, item.id, item.topic,
+                    item.explanation, item.source, item.subject, item.sourceUrl)
             }
         }
-        if (mode == MODE_BRAIN_BREAK) selectedTopic = ""
-        questions = chooseQuestions(bankAndHistory.first, bankAndHistory.second)
+        beginRound(chooseQuestions(bank, if (mode == MODE_BRAIN_BREAK) "recent_brain_break_ids" else "recent_trivia_ids"))
+    }
+
+    private fun loadWriteInRound() {
+        val request = ++workbookRequest
+        loadingWorkbook = true
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+            setBackgroundColor(PassengerDisplaySettings.backgroundColor(this@PassengerGamesActivity, PAGE))
+        }
+        val status = label("Opening the question book…", 20f, INK, bold = true).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        root.addView(status)
+        root.addView(button("Choose another trivia round", quiet = true) {
+            selectedTopic = ""
+            showTriviaPicker()
+        })
+        setContentView(root)
+        val app = applicationContext
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val seed = prefs.getLong("trivia_book_seed", Random.nextLong())
+        val cursor = prefs.getInt("trivia_book_index", 0)
+        val tail = prefs.getStringSet("trivia_book_tail", emptySet()).orEmpty().toSet()
+        Thread({
+            val draw = TriviaAssetRepository.draw(app, seed, cursor, tail, ROUND_LENGTH)
+            runOnUiThread {
+                if (request != workbookRequest) return@runOnUiThread
+                loadingWorkbook = false
+                if (isFinishing || isDestroyed || !writeIn || topicPickerVisible) return@runOnUiThread
+                if (draw.questions.size < ROUND_LENGTH) {
+                    status.text = labelText("The question book couldn’t be opened.")
+                    return@runOnUiThread
+                }
+                prefs.edit().putLong("trivia_book_seed", draw.seed)
+                    .putInt("trivia_book_index", draw.nextIndex).putStringSet("trivia_book_tail", draw.tailIds).apply()
+                beginRound(draw.questions.map { Question(it.prompt, listOf(it.answer), 0, it.id, it.topic) })
+            }
+        }, "trivia-book").start()
+    }
+
+    private fun beginRound(dealt: List<Question>) {
+        questions = dealt
         questionIndex = 0
         score = 0
         answered = false
@@ -146,7 +191,7 @@ class PassengerGamesActivity : Activity() {
         pendingScorePrompt = false
         resultVisible = false
         elapsedBeforePause = 0L
-        activeSince = SystemClock.elapsedRealtime()
+        activeSince = if (displayRefreshActive) SystemClock.elapsedRealtime() else 0L
         savedNameDraft = null
         buildScreen()
         showQuestion()
@@ -154,7 +199,7 @@ class PassengerGamesActivity : Activity() {
 
     private fun restoreRound(state: Bundle?): Boolean {
         if (state == null || state.getString(STATE_MODE) != mode) return false
-        selectedTopic = state.getString(STATE_TOPIC).orEmpty()
+        selectedTopic = state.getString(STATE_TOPIC).orEmpty().takeIf { it in TRIVIA_TOPICS }.orEmpty()
         if (mode == MODE_TRIVIA && state.getBoolean(STATE_PICKER_VISIBLE, false)) {
             selectedTopic = ""
             showTriviaPicker()
@@ -175,11 +220,13 @@ class PassengerGamesActivity : Activity() {
                     row.optString("topic", PassengerTriviaBank.TOPIC_CLASSIC),
                     row.optString("explanation"),
                     row.optString("source"),
+                    row.optString("subject"),
+                    row.optString("sourceUrl"),
                 )
             }
         }.getOrDefault(emptyList())
         if (restoredQuestions.size != ROUND_LENGTH || legacyRevealRound || restoredQuestions.any {
-                it.answers.size < 2 || it.correctIndex !in it.answers.indices
+                (if (writeIn) it.answers.size != 1 else it.answers.size < 2) || it.correctIndex !in it.answers.indices
             }
         ) {
             return false
@@ -206,12 +253,11 @@ class PassengerGamesActivity : Activity() {
             renderRecordedResults()
         } else {
             showQuestion()
-            if (savedSelection in questions[questionIndex].answers.indices) {
-                val savedScore = score
-                score -= if (questions[questionIndex].correctIndex == savedSelection) 1 else 0
-                chooseAnswer(savedSelection)
-                score = savedScore
-                scoreLabel.text = "${labelText("SCORE")} $score"
+            if (writeIn) {
+                draftField?.setText(state.getString(STATE_GUESS).orEmpty())
+                if (state.getBoolean(STATE_SUBMITTED)) submitGuess(state.getString(STATE_GUESS).orEmpty(), restore = true)
+            } else if (savedSelection in questions[questionIndex].answers.indices) {
+                chooseAnswer(savedSelection, restore = true)
             }
             if (pendingScorePrompt) promptForScoreName()
         }
@@ -220,7 +266,7 @@ class PassengerGamesActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         val questionJson = JSONArray()
-        if (::questions.isInitialized) questions.forEach { question ->
+        if (::questions.isInitialized && !loadingWorkbook && !topicPickerVisible) questions.forEach { question ->
             val answers = JSONArray()
             question.answers.forEach { answers.put(it) }
             questionJson.put(JSONObject()
@@ -230,8 +276,12 @@ class PassengerGamesActivity : Activity() {
                 .put("correctIndex", question.correctIndex)
                 .put("topic", question.topic)
                 .put("explanation", question.explanation)
-                .put("source", question.source))
+                .put("source", question.source)
+                .put("subject", question.subject)
+                .put("sourceUrl", question.sourceUrl))
         }
+        outState.putString(STATE_GUESS, if (answered) submittedGuess else draftField?.text?.toString())
+        outState.putBoolean(STATE_SUBMITTED, answered)
         outState.putString(STATE_MODE, mode)
         outState.putString(STATE_TOPIC, selectedTopic)
         outState.putBoolean(STATE_PICKER_VISIBLE, topicPickerVisible)
@@ -255,10 +305,12 @@ class PassengerGamesActivity : Activity() {
 
     private fun showTriviaPicker() {
         topicPickerVisible = true
+        loadingWorkbook = false
+        workbookRequest++
         val spanish = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
             .getString("passenger_language", "en") == "es"
         val facts = if (spanish) PassengerTriviaBank.factsSpanish else PassengerTriviaBank.factsEnglish
-        val classicCount = classicTriviaBank(spanish).size
+        val classicCount = if (spanish) triviaQuestionsEs.size else triviaQuestions.size
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(22), dp(16), dp(22), dp(18))
@@ -280,38 +332,23 @@ class PassengerGamesActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(12), 0, dp(4))
         }
-        val hero = android.widget.FrameLayout(this).apply {
-            background = GradientDrawable().apply {
-                cornerRadius = dp(20).toFloat()
-                setColor(GREEN)
-            }
-            clipToOutline = true
-            setPadding(dp(20), dp(14), dp(20), dp(14))
-        }
-        val heroCopy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL }
-        heroCopy.addView(label("Pick a trivia round", 26f, Color.WHITE, bold = true))
-        heroCopy.addView(label(
-            "Five questions. Learn the story behind each answer.", 14f, Color.WHITE,
-        ).apply { setPadding(0, dp(4), 0, 0) })
-        hero.addView(heroCopy, android.widget.FrameLayout.LayoutParams(-1, -1))
-        content.addView(hero, LinearLayout.LayoutParams(-1, dp(108)))
-        content.addView(label("Sourced trivia", 12f, GREEN, bold = true).apply {
-            setPadding(dp(2), dp(17), 0, dp(8))
+        content.addView(label("Pick a trivia round", 26f, INK, bold = true))
+        content.addView(label("Five questions. Learn the story behind each answer.", 15f, MUTED).apply {
+            setPadding(0, dp(4), 0, dp(12))
         })
         content.addView(topicChoice(
             PassengerTriviaBank.TOPIC_MIX,
             "${facts.size} ${labelText("sourced questions")} · ${labelText("mixed topics")}",
-            GREEN,
-        ) { selectedTopic = PassengerTriviaBank.TOPIC_MIX; startRound() }, LinearLayout.LayoutParams(-1, dp(66)))
+        ) { selectedTopic = PassengerTriviaBank.TOPIC_MIX; startRound() }, LinearLayout.LayoutParams(-1, -2))
 
         val topicOptions = listOf(
-            PassengerTriviaBank.TOPIC_SPACE to "16 questions · planets and space discoveries",
-            PassengerTriviaBank.TOPIC_NATURE to "16 questions · ocean life and animal surprises",
-            PassengerTriviaBank.TOPIC_PLACES to "16 questions · landmarks and engineering",
-            PassengerTriviaBank.TOPIC_CULTURE to "16 questions · books and the Library of Congress",
+            PassengerTriviaBank.TOPIC_SPACE to "Planets, moons and space missions",
+            PassengerTriviaBank.TOPIC_NATURE to "Deep-sea creatures and animal senses",
+            PassengerTriviaBank.TOPIC_PLACES to "Bridges, landmarks and national parks",
+            PassengerTriviaBank.TOPIC_CULTURE to "Rare books, maps and early animation",
         )
         topicOptions.forEach { (topic, description) ->
-            content.addView(topicChoice(topic, description, GREEN) {
+            content.addView(topicChoice(topic, description) {
                 selectedTopic = topic
                 startRound()
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
@@ -323,36 +360,27 @@ class PassengerGamesActivity : Activity() {
         content.addView(topicChoice(
             PassengerTriviaBank.TOPIC_CLASSIC,
             "$classicCount ${labelText("classic questions")} · ${labelText("broad general knowledge")}",
-            GREEN,
-        ) { selectedTopic = PassengerTriviaBank.TOPIC_CLASSIC; startRound() }, LinearLayout.LayoutParams(-1, dp(66)))
-        content.addView(label(
-            "${facts.size} ${labelText("sourced questions are stored on this tablet.")} ${labelText("No Wi-Fi or account needed.")}",
-            13f,
-            MUTED,
-        ).apply { setPadding(dp(2), dp(12), dp(2), dp(4)) })
+        ) { selectedTopic = PassengerTriviaBank.TOPIC_CLASSIC; startRound() }, LinearLayout.LayoutParams(-1, -2))
+        if (!spanish) content.addView(topicChoice(TOPIC_WRITE_IN, "Type your answer or pass. Five questions for practice.") {
+            selectedTopic = TOPIC_WRITE_IN
+            startRound()
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         scroll.addView(content)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
     }
 
-    private fun topicChoice(title: String, detail: String, accent: Int, onClick: () -> Unit) = Button(this).apply {
+    private fun topicChoice(title: String, detail: String, onClick: () -> Unit) = Button(this).apply {
         text = "${labelText(title)}\n${labelText(detail)}"
         setAllCaps(false)
         textSize = scaled(15f)
         setLineSpacing(dp(2).toFloat(), 1f)
-        gravity = Gravity.CENTER
-        typeface = Typeface.DEFAULT_BOLD
-        setTextColor(Color.WHITE)
+        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        val primary = title == PassengerTriviaBank.TOPIC_MIX
+        RideButtonStyle.apply(this@PassengerGamesActivity, this,
+            if (primary) RideButtonStyle.Variant.PRIMARY else RideButtonStyle.Variant.SECONDARY)
         minHeight = dp(60)
-        minWidth = 0
-        setPadding(dp(10), dp(8), dp(10), dp(8))
-        val shape = GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(accent) }
-        val mask = GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(Color.WHITE) }
-        backgroundTintList = null
-        background = android.graphics.drawable.RippleDrawable(
-            android.content.res.ColorStateList.valueOf(0x55FFFFFF), shape, mask,
-        )
-        stateListAnimator = null
+        setPadding(dp(16), dp(8), dp(16), dp(8))
         contentDescription = "${labelText(title)}. ${labelText(detail)}"
         setOnClickListener { onClick() }
     }
@@ -377,14 +405,6 @@ class PassengerGamesActivity : Activity() {
         header.addView(button("Exit", quiet = true) { finish() })
         root.addView(header)
 
-        root.addView(TextView(this).apply {
-            text = labelText(if (mode == MODE_BRAIN_BREAK) "A quick brain break" else "Five questions. No rush.")
-            textSize = scaled(26f)
-            setTextColor(PassengerDisplaySettings.textColor(this@PassengerGamesActivity, INK))
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(0, dp(22), 0, dp(15))
-        })
-
         questionCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(20), dp(20), dp(20))
@@ -403,8 +423,16 @@ class PassengerGamesActivity : Activity() {
         questionCard.addView(answersPanel)
         feedbackLabel = label("Choose an answer to continue.", 15f, MUTED).apply { setPadding(0, dp(13), 0, 0) }
         questionCard.addView(feedbackLabel)
+        sourceButton = button("Question source", quiet = true) {
+            val question = questions[questionIndex]
+            AlertDialog.Builder(this).setTitle(labelText(question.source))
+                .setMessage(question.sourceUrl)
+                .setPositiveButton(android.R.string.ok, null).show().also { dialog ->
+                    dialog.window?.let(PassengerGameUi::applyFullscreen)
+                }
+        }
+        questionCard.addView(sourceButton)
         nextButton = button("Next question") { advance() }.apply { visibility = View.GONE }
-        questionCard.addView(nextButton, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(13) })
         resultCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -415,16 +443,13 @@ class PassengerGamesActivity : Activity() {
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(questionCard, LinearLayout.LayoutParams(-1, -2))
         body.addView(resultCard, LinearLayout.LayoutParams(-1, -2))
-        body.addView(label("A little fun for the ride. This game works offline.", 12f, MUTED).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(15), 0, 0)
-        })
-        val scroll = android.widget.ScrollView(this).apply {
+        gameScroll = ScrollView(this).apply {
             isFillViewport = true
             clipToPadding = false
             addView(body)
         }
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(gameScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(nextButton, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         setContentView(root)
     }
 
@@ -432,6 +457,8 @@ class PassengerGamesActivity : Activity() {
         val question = questions[questionIndex]
         answered = false
         selectedAnswerIndex = -1
+        draftField = null
+        submittedGuess = ""
         val spanish = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).getString("passenger_language", "en") == "es"
         progressLabel.text = if (mode == MODE_BRAIN_BREAK) {
             if (spanish) "PREGUNTA ${questionIndex + 1} DE $ROUND_LENGTH" else "QUESTION ${questionIndex + 1} OF $ROUND_LENGTH"
@@ -442,17 +469,25 @@ class PassengerGamesActivity : Activity() {
         questionLabel.text = question.prompt
         feedbackLabel.text = labelText("Choose an answer to continue.")
         feedbackLabel.setTextColor(color(MUTED))
+        sourceButton.visibility = View.GONE
         nextButton.text = labelText("Next question")
         nextButton.visibility = View.GONE
         answersPanel.removeAllViews()
         answersPanel.visibility = View.VISIBLE
+        gameScroll.post { gameScroll.scrollTo(0, 0) }
+        if (writeIn) {
+            feedbackLabel.text = ""
+            addGuessField()
+            questionLabel.announceForAccessibility("${progressLabel.text}. ${question.prompt}")
+            return
+        }
         question.answers.forEachIndexed { answerIndex, answer ->
             val answerButton = button("${answerIndex + 1}.  $answer", quiet = true) {
                 chooseAnswer(answerIndex)
             }.apply {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
                 setPadding(dp(18), dp(12), dp(16), dp(12))
-                minHeight = dp(96)
+                minHeight = dp(64)
                 textSize = scaled(17f)
                 setSingleLine(false)
                 setLineSpacing(dp(2).toFloat(), 1f)
@@ -460,19 +495,73 @@ class PassengerGamesActivity : Activity() {
                 tag = answerIndex
             }
             answersPanel.addView(answerButton, LinearLayout.LayoutParams(-1, -2).apply {
-                if (answerIndex > 0) topMargin = dp(10)
+                if (answerIndex > 0) topMargin = dp(6)
             })
         }
         questionLabel.announceForAccessibility("${progressLabel.text}. ${question.prompt}")
     }
 
-    private fun chooseAnswer(index: Int) {
+    private fun addGuessField() {
+        val field = EditText(this).apply {
+            setSingleLine(true)
+            filters = arrayOf(android.text.InputFilter.LengthFilter(240))
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            hint = labelText("Your answer")
+            textSize = scaled(18f)
+            minHeight = dp(56)
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            PassengerDisplaySettings.styleTextInput(this@PassengerGamesActivity, this)
+            setOnEditorActionListener { _, action, _ ->
+                if (action == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) {
+                    checkGuess()
+                    true
+                } else false
+            }
+        }
+        draftField = field
+        answersPanel.addView(field)
+        answersPanel.addView(button("Check answer") { checkGuess() })
+        answersPanel.addView(button("Pass", quiet = true) { submitGuess("") })
+    }
+
+    private fun checkGuess() {
+        val field = draftField ?: return
+        val guess = field.text.toString().trim()
+        if (guess.none(Char::isLetterOrDigit)) {
+            field.error = labelText("Enter an answer or tap Pass.")
+        } else submitGuess(guess)
+    }
+
+    private fun submitGuess(guess: String, restore: Boolean = false) {
+        if (answered) return
+        answered = true
+        submittedGuess = guess
+        val answer = questions[questionIndex].answers.single()
+        val correct = guess.isNotBlank() && TriviaAssetRepository.matches(guess, answer)
+        if (correct && !restore) score++
+        draftField?.let {
+            (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                .hideSoftInputFromWindow(it.windowToken, 0)
+        }
+        draftField = null
+        answersPanel.removeAllViews()
+        val verdict = when {
+            correct -> labelText("That’s right!")
+            guess.isEmpty() -> labelText("Passed.")
+            else -> "${labelText("Your answer")}: $guess"
+        }
+        finishAnswer("$verdict\n${labelText("Answer in the book")}: $answer", correct)
+    }
+
+    private fun chooseAnswer(index: Int, restore: Boolean = false) {
         if (answered) return
         answered = true
         selectedAnswerIndex = index
         val question = questions[questionIndex]
         val isCorrect = index == question.correctIndex
-        if (isCorrect) score++
+        if (isCorrect && !restore) score++
         for (choiceIndex in 0 until answersPanel.childCount) {
             val answer = answersPanel.getChildAt(choiceIndex) as? Button ?: continue
             val answerIndex = answer.tag as? Int ?: continue
@@ -482,23 +571,32 @@ class PassengerGamesActivity : Activity() {
                 answerIndex == index -> SOFT_RED
                 else -> Color.WHITE
             }
+            if (answerIndex == question.correctIndex || answerIndex == index) {
+                val marker = labelText(if (answerIndex == question.correctIndex) "Correct answer" else "Your choice")
+                answer.text = "$marker · ${question.answers[answerIndex]}"
+                answer.contentDescription = answer.text
+            }
             answer.background = RideButtonStyle.surface(this, answerFill, LINE, 18)
             answer.setTextColor(color(if (answerIndex == question.correctIndex) GREEN else INK))
         }
+        val correctAnswer = question.answers[question.correctIndex]
+        val verdict = if (isCorrect) "${labelText("That’s right!")} $correctAnswer"
+            else "${labelText("Your choice")}: ${question.answers[index]}. ${labelText("The answer is")} $correctAnswer."
+        val feedback = if (question.explanation.isBlank()) verdict else
+            "$verdict\n\n${question.explanation}\n${labelText("Source:")} ${labelText(question.source)}"
+        sourceButton.visibility = if (question.sourceUrl.isNotBlank()) View.VISIBLE else View.GONE
+        finishAnswer(feedback, isCorrect)
+    }
+
+    private fun finishAnswer(feedback: String, isCorrect: Boolean) {
         scoreLabel.text = "${labelText("SCORE")} $score"
-        feedbackLabel.text = if (question.explanation.isBlank()) {
-            if (isCorrect) labelText("That’s right!")
-            else "${labelText("The answer is")} ${question.answers[question.correctIndex]}."
-        } else {
-            val answer = if (isCorrect) labelText("That’s right!")
-            else "${labelText("The answer is")} ${question.answers[question.correctIndex]}."
-            "$answer\n\n${question.explanation}\n\n${labelText("Source:")} ${labelText(question.source)}"
-        }
+        feedbackLabel.text = feedback
         feedbackLabel.setTextColor(color(if (isCorrect) GREEN else MUTED))
-        feedbackLabel.announceForAccessibility(feedbackLabel.text)
-        scoreLabel.announceForAccessibility("${labelText("SCORE")} $score")
         nextButton.text = labelText(if (questionIndex == questions.lastIndex) "See score" else "Next question")
         nextButton.visibility = View.VISIBLE
+        nextButton.requestFocus()
+        feedbackLabel.announceForAccessibility("$feedback. ${scoreLabel.text}")
+        gameScroll.post { gameScroll.smoothScrollTo(0, questionCard.bottom) }
     }
 
     private fun advance() {
@@ -516,6 +614,11 @@ class PassengerGamesActivity : Activity() {
         pauseRoundClock()
         val durationSeconds = (elapsedBeforePause / 1_000L).toInt().coerceAtLeast(0)
         resultDurationSeconds = durationSeconds
+        if (writeIn) {
+            resultVisible = true
+            renderRecordedResults()
+            return
+        }
         val game = if (mode == MODE_BRAIN_BREAK) PassengerLeaderboard.BRAIN_BREAK else PassengerLeaderboard.TRIVIA
         if (PassengerLeaderboard.wouldQualify(this, game, score, ROUND_LENGTH, durationSeconds)) {
             pendingScorePrompt = true
@@ -549,34 +652,36 @@ class PassengerGamesActivity : Activity() {
     }
 
     private fun renderRecordedResults() {
+        nextButton.visibility = View.GONE
         questionCard.visibility = View.GONE
+        gameScroll.post { gameScroll.scrollTo(0, 0) }
         resultCard.removeAllViews()
         resultCard.visibility = View.VISIBLE
-        resultCard.addView(label("YOUR RIDE SCORE", 12f, GREEN, bold = true))
+        resultCard.addView(label(if (writeIn) "PRACTICE SCORE" else "YOUR RIDE SCORE", 12f, GREEN, bold = true))
         resultCard.addView(label("$score / $ROUND_LENGTH", 40f, INK, bold = true).apply {
             setPadding(0, dp(10), 0, dp(7))
         })
         resultCard.addView(label(resultMessage(), 15f, MUTED))
-        resultCard.addView(label(
+        if (!writeIn) resultCard.addView(label(
             if (resultNewBest) "New high score!"
             else "${labelText("Top ride score: ")}$resultBestPoints/$resultBestTotal · ${formatTime(resultBestElapsed)}",
             14f,
             GREEN,
             bold = true,
         ).apply { setPadding(0, dp(11), 0, 0) })
-        resultCard.addView(button("High scores", quiet = true) {
+        if (!writeIn) resultCard.addView(button("High scores", quiet = true) {
             startActivity(android.content.Intent(this, PassengerLeaderboardActivity::class.java))
-        }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(15) })
-        resultCard.addView(button("Play again") { startRound() }, LinearLayout.LayoutParams(-1, dp(52)).apply {
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(15) })
+        resultCard.addView(button("Play again") { startRound() }, LinearLayout.LayoutParams(-1, -2).apply {
             topMargin = dp(8)
         })
         if (mode == MODE_TRIVIA) {
             resultCard.addView(button("Choose another trivia round", quiet = true) {
                 selectedTopic = ""
                 showTriviaPicker()
-            }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) })
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         }
-        resultCard.addView(button("Back to ride", quiet = true) { finish() }, LinearLayout.LayoutParams(-1, dp(48)).apply {
+        resultCard.addView(button("Back to ride", quiet = true) { finish() }, LinearLayout.LayoutParams(-1, -2).apply {
             topMargin = dp(8)
         })
     }
@@ -590,14 +695,28 @@ class PassengerGamesActivity : Activity() {
     private fun chooseQuestions(bank: List<Question>, historyKey: String): List<Question> {
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
         val recent = prefs.getStringSet(historyKey, emptySet()).orEmpty().toMutableSet()
-        val unseen = bank.filter { it.id !in recent }.shuffled()
-        val chosen = if (unseen.size >= ROUND_LENGTH) unseen.take(ROUND_LENGTH) else {
-            // Finish this bank's unseen items, then begin its next cycle without
-            // clearing the history of other trivia topics.
-            recent.removeAll(bank.map { it.id }.toSet())
-            unseen + bank.filter { candidate -> unseen.none { it.id == candidate.id } }.shuffled().take(ROUND_LENGTH - unseen.size)
+        val pool = bank.shuffled()
+        val chosen = mutableListOf<Question>()
+        fun drawFrom(candidates: List<Question>) {
+            while (chosen.size < ROUND_LENGTH) {
+                val eligible = candidates.filter { question ->
+                    chosen.none { it.id == question.id || (question.subject.isNotEmpty() && it.subject == question.subject) }
+                }
+                val next = eligible.minByOrNull { question -> chosen.count { it.topic == question.topic } } ?: break
+                chosen += next
+            }
         }
+        val unseen = pool.filter { it.id !in recent }
+        drawFrom(unseen)
         recent.addAll(chosen.map { it.id })
+        if (chosen.size < ROUND_LENGTH) {
+            val consumed = chosen.size
+            // At the end of a cycle, preserve unseen related clues for the next
+            // round. Use a different subject to fill the remaining seats.
+            if (chosen.size == unseen.size) recent.removeAll(pool.map { it.id }.toSet())
+            drawFrom(pool)
+            recent.addAll(chosen.drop(consumed).map { it.id })
+        }
         prefs.edit().putStringSet(historyKey, recent).apply()
         return chosen.map { question ->
             val correctAnswer = question.answers[question.correctIndex]
@@ -632,57 +751,6 @@ class PassengerGamesActivity : Activity() {
     private fun color(value: Int) = PassengerDisplaySettings.textColor(this, value)
     private fun labelText(value: String) = PassengerStrings.translate(this, value)
 
-    private fun classicTriviaBank(spanish: Boolean): List<Question> {
-        if (spanish) return triviaQuestionsEs
-        expandedEnglishTrivia?.let { return it }
-        val assetQuestions = TriviaAssetRepository.load(this)
-        val allAnswers = assetQuestions.map { it.answer }.distinctBy(::normalizeTriviaAnswer)
-        val answersByTopic = assetQuestions.groupBy { it.topic }
-            .mapValues { (_, questions) -> questions.map { it.answer }.distinctBy(::normalizeTriviaAnswer) }
-        return (triviaQuestions + assetQuestions.mapNotNull { item ->
-            val distractors = triviaDistractors(
-                answer = item.answer,
-                id = item.id,
-                topicAnswers = answersByTopic[item.topic].orEmpty(),
-                allAnswers = allAnswers,
-            ) ?: return@mapNotNull null
-            Question(
-                prompt = item.prompt,
-                answers = listOf(item.answer) + distractors,
-                correctIndex = 0,
-                id = item.id,
-                topic = item.topic.ifBlank { PassengerTriviaBank.TOPIC_CLASSIC },
-            )
-        }).also { expandedEnglishTrivia = it }
-    }
-
-    private fun triviaDistractors(
-        answer: String,
-        id: String,
-        topicAnswers: List<String>,
-        allAnswers: List<String>,
-    ): List<String>? {
-        val correctKey = normalizeTriviaAnswer(answer)
-        if (correctKey.isBlank()) return null
-        val selected = linkedMapOf<String, String>()
-        val random = java.util.Random(id.hashCode().toLong())
-        fun addFrom(pool: List<String>) {
-            if (selected.size >= 3 || pool.isEmpty()) return
-            val attempts = minOf(pool.size * 2, MAX_DISTRACTOR_ATTEMPTS)
-            repeat(attempts) {
-                if (selected.size >= 3) return
-                val candidate = pool[random.nextInt(pool.size)].trim()
-                val key = normalizeTriviaAnswer(candidate)
-                if (candidate.isNotBlank() && key != correctKey) selected.putIfAbsent(key, candidate)
-            }
-        }
-        addFrom(topicAnswers)
-        addFrom(allAnswers)
-        return selected.values.toList().takeIf { it.size == 3 }
-    }
-
-    private fun normalizeTriviaAnswer(value: String): String =
-        value.lowercase(Locale.ROOT).filter(Char::isLetterOrDigit)
     private fun scaled(size: Float) = size * PassengerDisplaySettings.textScale(this)
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
@@ -707,7 +775,9 @@ class PassengerGamesActivity : Activity() {
         const val EXTRA_TOPIC = "game_topic"
         const val MODE_TRIVIA = "trivia"
         const val MODE_BRAIN_BREAK = "brain_break"
+        private const val TOPIC_WRITE_IN = "Write-in challenge"
         private val TRIVIA_TOPICS = setOf(
+            TOPIC_WRITE_IN,
             PassengerTriviaBank.TOPIC_MIX,
             PassengerTriviaBank.TOPIC_SPACE,
             PassengerTriviaBank.TOPIC_NATURE,
@@ -716,7 +786,8 @@ class PassengerGamesActivity : Activity() {
             PassengerTriviaBank.TOPIC_CLASSIC,
         )
         private const val ROUND_LENGTH = 5
-        private const val MAX_DISTRACTOR_ATTEMPTS = 64
+        private const val STATE_GUESS = "trivia_written_guess"
+        private const val STATE_SUBMITTED = "trivia_guess_submitted"
         private const val DISPLAY_REFRESH_INTERVAL_MS = 60_000L
         private const val STATE_MODE = "passenger_game_mode"
         private const val STATE_TOPIC = "passenger_game_topic"
@@ -752,6 +823,8 @@ class PassengerGamesActivity : Activity() {
             val topic: String = PassengerTriviaBank.TOPIC_CLASSIC,
             val explanation: String = "",
             val source: String = "",
+            val subject: String = "",
+            val sourceUrl: String = "",
         )
 
         private val triviaQuestions = (listOf(

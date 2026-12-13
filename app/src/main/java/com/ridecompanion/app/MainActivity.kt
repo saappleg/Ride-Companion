@@ -1118,12 +1118,13 @@ class MainActivity : ComponentActivity() {
         brightnessNightDescription = tr("Brightness and night display settings"),
         brightnessShortLabel = tr("Brightness"),
         textSizeDescription = tr("Change passenger text size"),
-        textSizeShortLabel = tr("Text size"),
+        textSizeShortLabel = tr("Size"),
         languageDescription = tr("Change passenger language"),
         languageShortLabel = tr("Language"),
         restModeDescription = tr("Rest mode"),
         restModeShortLabel = tr("Rest"),
         moreControlsDescription = tr("More display controls"),
+        appLauncherDescription = tr("Open passenger sections"),
         emptyTrackTitle = tr("Choose your music"),
         emptyTrackArtist = tr("Open Music to browse BitChord"),
     )
@@ -3200,7 +3201,9 @@ class MainActivity : ComponentActivity() {
         val legacyBusinessAds = legacyBusinessAdUriMap()
         val oldUris = loadAdUris()
         val oldUriSet = oldUris.toSet()
-        val preservedUris = oldUris.filterNot { it in legacyBusinessAds.keys }
+        val preservedUris = oldUris.filterNot { uri ->
+            uri in legacyBusinessAds || BusinessAdCampaigns.isRetiredUri(Uri.parse(uri), packageName)
+        }
         val mergedUris = (preservedUris + businessVideos).distinct().take(MAX_AD_MEDIA_ITEMS)
         val addedCount = businessVideos.count { it in mergedUris && it !in oldUriSet }
         getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
@@ -3216,25 +3219,22 @@ class MainActivity : ComponentActivity() {
         ).show()
     }
 
-    private fun bundledBusinessVideoUris() = listOf(
-            "android.resource://$packageName/raw/business_ad_petcare",
-            "android.resource://$packageName/raw/business_ad_steadlane",
-            "android.resource://$packageName/raw/business_ad_duevinci",
-            "android.resource://$packageName/raw/business_ad_whiskerfield",
-    )
+    private fun bundledBusinessVideoUris(): List<String> = BusinessAdCampaigns.all.map { campaign ->
+        "android.resource://$packageName/raw/${campaign.videoResourceName}"
+    }
 
     private fun legacyBusinessAdUriMap(): Map<String, String> {
-        val videos = bundledBusinessVideoUris()
+        val videosBySlug = BusinessAdCampaigns.all.associate { campaign ->
+            campaign.slug to "android.resource://$packageName/raw/${campaign.videoResourceName}"
+        }
         return mapOf(
-            "android.resource://com.ridecompanion.app/2130968576" to videos[0],
-            "android.resource://com.ridecompanion.app/2130968577" to videos[1],
-            "android.resource://com.ridecompanion.app/2130968578" to videos[2],
-            "android.resource://com.ridecompanion.app/2130968579" to videos[3],
-            "android.resource://$packageName/${R.drawable.business_ad_petcare}" to videos[0],
-            "android.resource://$packageName/${R.drawable.business_ad_hytch}" to videos[1],
-            "android.resource://$packageName/${R.drawable.business_ad_duevinci}" to videos[2],
-            "android.resource://$packageName/${R.drawable.business_ad_whiskerfield}" to videos[3],
-            "android.resource://$packageName/raw/business_ad_hytch" to videos[1],
+            "android.resource://com.ridecompanion.app/2130968576" to videosBySlug.getValue("petcare"),
+            "android.resource://com.ridecompanion.app/2130968577" to videosBySlug.getValue("steadlane"),
+            "android.resource://com.ridecompanion.app/2130968578" to videosBySlug.getValue("duevinci"),
+            "android.resource://$packageName/${R.drawable.business_ad_petcare}" to videosBySlug.getValue("petcare"),
+            "android.resource://$packageName/${R.drawable.business_ad_hytch}" to videosBySlug.getValue("steadlane"),
+            "android.resource://$packageName/${R.drawable.business_ad_duevinci}" to videosBySlug.getValue("duevinci"),
+            "android.resource://$packageName/raw/business_ad_hytch" to videosBySlug.getValue("steadlane"),
         )
     }
 
@@ -3242,7 +3242,10 @@ class MainActivity : ComponentActivity() {
         val oldUris = loadAdUris()
         if (oldUris.isEmpty()) return
         val replacements = legacyBusinessAdUriMap()
-        val migrated = oldUris.map { uri -> replacements[uri] ?: uri }.distinct()
+        val migrated = oldUris
+            .filterNot { uri -> BusinessAdCampaigns.isRetiredUri(Uri.parse(uri), packageName) }
+            .map { uri -> replacements[uri] ?: uri }
+            .distinct()
         if (migrated == oldUris) return
         getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
             .putString("ad_media_uris", org.json.JSONArray(migrated).toString())

@@ -1,5 +1,14 @@
 # Changelog
 
+## Version 0.5.64
+
+- Makes scored trivia use authored choices and adds a write-in challenge for the offline English workbook, so broad answer data is not turned into misleading multiple-choice options.
+- Adds more sourced reasoning questions and improves question balance, answer explanations, and repeat handling across mixed and topic rounds.
+- Adds first-letter help, skip, and first-try scoring to Word Scramble; improves Memory Match variety and spoken feedback; simplifies the game lobby.
+- Restyles the bottom dock to follow the supplied Android Auto reference: a black control strip, app-grid launcher, direct section tabs, album art, and compact playback controls.
+- Reworks Pet Care, Steadlane, and DueVinci as distinct brand-led ad rolls, with accurate calls to action and scannable QR cards.
+- Removes WhiskerField from the bundled ad rotation and clears its old saved entries while preserving rider-selected media and the Hytch-to-Steadlane migration.
+
 ## Version 0.5.63
 
 - Refines the passenger tablet with a CIELO-inspired adaptive Material 3 Expressive layout, keeping Ride Companion's evergreen and warm-neutral palette, Android Auto-style dock actions, and large-text readability.

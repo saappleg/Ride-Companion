@@ -9,12 +9,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -84,7 +82,7 @@ fun PassengerGamesLobby(
     val safeTextScale = textScale.coerceIn(0.85f, 1.8f)
     val callbacks = listOf(onTrivia, onBrainBreak, onWordScramble, onMemoryMatch, onFindDifferences)
     val gameCards = copy.games.take(callbacks.size).mapIndexed { index, game ->
-        GameCard(game, callbacks[index], copy.playLabel)
+        GameCard(game, callbacks[index], copy.playLabel, featured = index == 0)
     }
 
     CompositionLocalProvider(
@@ -155,6 +153,7 @@ private data class GameCard(
     val copy: PassengerGameCopy,
     val onClick: () -> Unit,
     val playLabel: String,
+    val featured: Boolean,
 )
 
 @Composable
@@ -170,7 +169,7 @@ private fun GameChoiceButton(
                 contentDescription = "${card.copy.title}. ${card.copy.description}. ${card.playLabel}"
             },
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        colors = CardDefaults.cardColors(containerColor = if (card.featured) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Row(
@@ -178,27 +177,16 @@ private fun GameChoiceButton(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text(
-                text = card.copy.symbol,
-                style = MaterialTheme.typography.headlineLarge,
-                modifier = Modifier.size(52.dp),
-            )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = card.copy.title,
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.semantics { heading() },
                 )
                 Text(
                     text = card.copy.description,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyLarge,
-                )
-                Text(
-                    text = card.playLabel,
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.labelLarge,
                 )
             }
             Text("→", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)

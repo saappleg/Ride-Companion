@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,6 +30,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -93,6 +97,7 @@ data class PassengerDockCopy(
     val restModeDescription: String,
     val restModeShortLabel: String,
     val moreControlsDescription: String,
+    val appLauncherDescription: String,
     val emptyTrackTitle: String,
     val emptyTrackArtist: String,
 )
@@ -123,6 +128,7 @@ fun PassengerBottomDock(
     modifier: Modifier = Modifier,
 ) {
     var moreControlsExpanded by remember { mutableStateOf(false) }
+    var appsExpanded by remember { mutableStateOf(false) }
 
     FrostedGlassSurface(
         modifier = modifier.fillMaxWidth(),
@@ -156,6 +162,16 @@ fun PassengerBottomDock(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
+                        AppsLauncherMenu(
+                            copy = copy,
+                            expanded = appsExpanded,
+                            onOpen = { appsExpanded = true },
+                            onDismiss = { appsExpanded = false },
+                            onSelect = { tab ->
+                                appsExpanded = false
+                                actions.onTabSelected(tab)
+                            },
+                        )
                         PassengerDockTab.values().forEach { tab ->
                             DockTabButton(
                                 tab = tab,
@@ -251,6 +267,16 @@ fun PassengerBottomDock(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        AppsLauncherMenu(
+                            copy = copy,
+                            expanded = appsExpanded,
+                            onOpen = { appsExpanded = true },
+                            onDismiss = { appsExpanded = false },
+                            onSelect = { tab ->
+                                appsExpanded = false
+                                actions.onTabSelected(tab)
+                            },
+                        )
                         PassengerDockTab.values().forEach { tab ->
                             DockTabButton(
                                 tab = tab,
@@ -340,6 +366,55 @@ fun PassengerBottomDock(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppsLauncherMenu(
+    copy: PassengerDockCopy,
+    expanded: Boolean,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+    onSelect: (PassengerDockTab) -> Unit,
+) {
+    Box {
+        Surface(
+            onClick = onOpen,
+            modifier = Modifier
+                .size(50.dp)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = copy.appLauncherDescription
+                    role = Role.Button
+                },
+            shape = RoundedCornerShape(16.dp),
+            color = DockColors.Widget,
+            contentColor = DockColors.Text,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Canvas(Modifier.size(20.dp)) {
+                    val gap = 3.dp.toPx()
+                    val cell = (size.minDimension - gap * 2f) / 3f
+                    for (row in 0..2) for (column in 0..2) {
+                        drawRoundRect(
+                            color = DockColors.Text,
+                            topLeft = Offset(column * (cell + gap), row * (cell + gap)),
+                            size = Size(cell, cell),
+                            cornerRadius = CornerRadius(cell * .18f),
+                        )
+                    }
+                }
+            }
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+            PassengerDockTab.values().forEach { tab ->
+                DropdownMenuItem(
+                    text = { Text(copy.tabLabels[tab].orEmpty()) },
+                    onClick = { onSelect(tab) },
+                )
             }
         }
     }
@@ -620,14 +695,14 @@ private fun DockControlButton(
 }
 
 private object DockColors {
-    val Bar = Color(0xFF111619)
-    val Widget = Color(0xFF252D31)
+    val Bar = Color(0xFF090B0C)
+    val Widget = Color(0xFF202426)
     val ArtworkPlaceholder = Color(0xFF39464B)
     val Border = Color(0xFF3D494E)
     val Text = Color(0xFFF4F7F8)
     val Muted = Color(0xFFB7C1C4)
     val Accent = Color(0xFFB5E2BE)
     val Selected = Color(0xFF294133)
-    val PlayButton = Color(0xFF3D654D)
-    val DisabledPlayButton = Color(0xFF39464B)
+    val PlayButton = Color(0xFF3B4244)
+    val DisabledPlayButton = Color(0xFF303638)
 }

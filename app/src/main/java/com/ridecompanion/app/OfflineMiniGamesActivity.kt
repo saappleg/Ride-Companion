@@ -66,6 +66,7 @@ class OfflineMiniGamesActivity : Activity() {
     private var wordIndex = 0
     private var wordScore = 0
     private var wordWasCorrect = false
+    private var wordAssisted = false
     private var restoredWordFeedback: String? = null
     private var resultVisible = false
     private var resultScore = 0
@@ -218,6 +219,7 @@ class OfflineMiniGamesActivity : Activity() {
             wordIndex = state.getInt(STATE_WORD_INDEX, 0).coerceIn(0, WORD_ROUND_SIZE - 1)
             wordScore = state.getInt(STATE_WORD_SCORE, 0).coerceIn(0, WORD_ROUND_SIZE)
             wordWasCorrect = state.getBoolean(STATE_WORD_CORRECT, false)
+            wordAssisted = state.getBoolean(STATE_WORD_ASSISTED, false)
             restoredWordFeedback = state.getString(STATE_WORD_FEEDBACK)
             scrambled = state.getString(STATE_WORD_SCRAMBLED).orEmpty().toList()
             if (scrambled.isEmpty()) scrambled = shuffledLetters(currentWord())
@@ -227,7 +229,7 @@ class OfflineMiniGamesActivity : Activity() {
             usedWordIds += state.getStringArrayList(STATE_USED_WORD_IDS).orEmpty()
             buildShell(
                 if (spanish) "Palabras revueltas" else "Word scramble",
-                if (spanish) "Forma cinco palabras con las letras. Funciona sin conexión." else "Build five words from the letter tiles. Works offline.",
+                tr("Build five words. Earn a point for each first-try answer without help."),
             )
             buildWordRoundPage(preserveState = true)
         }
@@ -270,6 +272,7 @@ class OfflineMiniGamesActivity : Activity() {
             outState.putInt(STATE_WORD_INDEX, wordIndex)
             outState.putInt(STATE_WORD_SCORE, wordScore)
             outState.putBoolean(STATE_WORD_CORRECT, wordWasCorrect)
+            outState.putBoolean(STATE_WORD_ASSISTED, wordAssisted)
             outState.putString(STATE_WORD_FEEDBACK, if (::wordFeedback.isInitialized) wordFeedback.text.toString() else restoredWordFeedback)
             outState.putString(STATE_WORD_SCRAMBLED, scrambled.joinToString(""))
             outState.putIntArray(STATE_WORD_SELECTIONS, wordSelections.toIntArray())
@@ -292,10 +295,10 @@ class OfflineMiniGamesActivity : Activity() {
         header.addView(button(if (spanish) "Salir" else "Exit", quiet = true) { finish() })
         page.addView(header)
         val welcome = android.widget.FrameLayout(this).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFF1748B8.toInt(), 0xFF2875D6.toInt(), 0xFF2544A8.toInt()),
-            ).apply { cornerRadius = dp(20).toFloat() }
+            background = GradientDrawable().apply {
+                setColor(0xFF2D5945.toInt())
+                cornerRadius = dp(20).toFloat()
+            }
             clipToOutline = true
         }
         val welcomeCopy = LinearLayout(this).apply {
@@ -305,8 +308,8 @@ class OfflineMiniGamesActivity : Activity() {
         }
         welcomeCopy.addView(label(title, 23f, Color.WHITE, true))
         welcomeCopy.addView(label(subtitle, 13f, Color.WHITE).apply { setPadding(0, dp(3), 0, 0) })
-        welcome.addView(welcomeCopy, android.widget.FrameLayout.LayoutParams(-1, -1))
-        page.addView(welcome, LinearLayout.LayoutParams(-1, dp(94)).apply { topMargin = dp(7) })
+        welcome.addView(welcomeCopy, android.widget.FrameLayout.LayoutParams(-1, -2))
+        page.addView(welcome, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7) })
         statusLabel = label("", 15f, GREEN, true).apply {
             setPadding(0, dp(8), 0, dp(8))
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -334,7 +337,7 @@ class OfflineMiniGamesActivity : Activity() {
         savedNameDraft = null
         memoryCards.clear()
         memoryButtons.clear()
-        val symbols = listOf("🌈", "🐳", "🎈", "🌻", "🐢", "🍉", "⭐", "🎵")
+        val symbols = listOf("🌈", "🐳", "🎈", "🌻", "🐢", "🍉", "⭐", "🎵", "🚲", "🍀", "🍕", "🦋", "🌙", "🐝", "🎸", "⛵").shuffled().take(8)
         (symbols + symbols).shuffled().forEach { memoryCards += MemoryCard(it) }
         renderMemoryRound()
     }
@@ -382,6 +385,7 @@ class OfflineMiniGamesActivity : Activity() {
         updateMemoryCard(index)
         if (selectedMemoryIndex < 0) {
             selectedMemoryIndex = index
+            memoryButtons[index].announceForAccessibility(tr("Card %1\$d: %2\$s.", index + 1, symbolName(card.symbol)))
             return
         }
         memoryMoves++
@@ -395,12 +399,14 @@ class OfflineMiniGamesActivity : Activity() {
             updateMemoryCard(first)
             updateMemoryCard(second)
             updateMemoryStatus()
+            statusLabel.announceForAccessibility(tr("Match found: %1\$s.", symbolName(card.symbol)))
             if (memoryPairs == 8) completeMemoryRound()
         } else {
             memoryLocked = true
             pendingMemoryMismatch = listOf(first, second)
             memoryCards.indices.forEach(::updateMemoryCard)
             updateMemoryStatus()
+            statusLabel.announceForAccessibility(tr("Not a match: %1\$s and %2\$s.", symbolName(memoryCards[first].symbol), symbolName(card.symbol)))
             handler.postDelayed(hideMemoryMismatch, MEMORY_REVEAL_MILLIS)
         }
     }
@@ -411,8 +417,8 @@ class OfflineMiniGamesActivity : Activity() {
         val revealed = card.faceUp || card.matched
         tile.text = if (revealed) card.symbol else "✦"
         tile.contentDescription = when {
-            card.matched -> if (spanish) "Pareja encontrada: ${symbolName(card.symbol)}" else "Matched pair: ${symbolName(card.symbol)}"
-            revealed -> if (spanish) "Carta ${symbolName(card.symbol)}" else "Card ${symbolName(card.symbol)}"
+            card.matched -> tr("Card %1\$d, matched: %2\$s", index + 1, symbolName(card.symbol))
+            revealed -> tr("Card %1\$d: %2\$s", index + 1, symbolName(card.symbol))
             else -> if (spanish) "Carta oculta ${index + 1}" else "Hidden card ${index + 1}"
         }
         val fill = when {
@@ -439,6 +445,14 @@ class OfflineMiniGamesActivity : Activity() {
         "🍉" -> if (spanish) "sandía" else "watermelon"
         "⭐" -> if (spanish) "estrella" else "star"
         "🎵" -> if (spanish) "nota musical" else "music note"
+        "🚲" -> tr("bicycle")
+        "🍀" -> tr("clover")
+        "🍕" -> tr("pizza")
+        "🦋" -> tr("butterfly")
+        "🌙" -> tr("moon")
+        "🐝" -> tr("bee")
+        "🎸" -> tr("guitar")
+        "⛵" -> tr("sailboat")
         else -> symbol
     }
 
@@ -473,7 +487,7 @@ class OfflineMiniGamesActivity : Activity() {
         preferences.edit().putStringSet(historyKey, recent).apply()
         buildShell(
             if (spanish) "Palabras revueltas" else "Word scramble",
-            if (spanish) "Forma cinco palabras con las letras. Funciona sin conexión." else "Build five words from the letter tiles. Works offline.",
+            tr("Build five words. Earn a point for each first-try answer without help."),
         )
         startWordRoundPage()
     }
@@ -527,7 +541,7 @@ class OfflineMiniGamesActivity : Activity() {
         val selected = wordSelections.map { scrambled[it] }.joinToString("  ")
         val spaces = (0 until currentWord().length).joinToString("  ") { "_" }
         answerView.text = selected.ifBlank { spaces }
-        wordCheckButton.isEnabled = wordSelections.size == currentWord().length && !roundComplete
+        wordCheckButton.isEnabled = (wordWasCorrect || wordSelections.size == currentWord().length) && !roundComplete
     }
 
     private fun checkWord() {
@@ -535,9 +549,11 @@ class OfflineMiniGamesActivity : Activity() {
         val selected = wordSelections.map { scrambled[it] }.joinToString("")
         if (selected.equals(currentWord(), ignoreCase = true)) {
             wordWasCorrect = true
-            wordScore++
+            if (!wordAssisted) wordScore++
             updateWordStatus()
-            wordFeedback.text = if (spanish) "¡Correcto!" else "Correct!"
+            wordFeedback.text = if (wordAssisted) {
+                tr("Correct! No point for this assisted word.")
+            } else tr("Correct! +1 point")
             wordFeedback.setTextColor(PassengerDisplaySettings.textColor(this, GREEN))
             wordTiles.forEach { it.isEnabled = false }
             wordFeedback.announceForAccessibility("${wordFeedback.text}. ${statusLabel.text}")
@@ -549,7 +565,8 @@ class OfflineMiniGamesActivity : Activity() {
             wordCheckButton.setOnClickListener { advanceWord() }
         } else {
             wordWasCorrect = false
-            wordFeedback.text = if (spanish) "Aún no. Prueba otra combinación." else "Not quite. Try another order."
+            wordAssisted = true
+            wordFeedback.text = tr("Not quite. Try again; this word no longer earns a point.")
             wordFeedback.setTextColor(PassengerDisplaySettings.textColor(this, MUTED))
             wordFeedback.announceForAccessibility(wordFeedback.text)
         }
@@ -570,6 +587,7 @@ class OfflineMiniGamesActivity : Activity() {
     private fun startWordRoundPage() {
         // Rebuild a fresh round page while keeping this ride's score and chosen word order.
         wordWasCorrect = false
+        wordAssisted = false
         restoredWordFeedback = null
         buildWordRoundPage()
     }
@@ -608,7 +626,7 @@ class OfflineMiniGamesActivity : Activity() {
         content.addView(lettersPanel)
         val buttons = mutableListOf<Button>()
         scrambled.forEachIndexed { index, letter ->
-            if (index % 6 == 0) lettersPanel.addView(LinearLayout(this).apply {
+            if (index % 4 == 0) lettersPanel.addView(LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
             }, LinearLayout.LayoutParams(-1, dp(58)).apply { topMargin = dp(4) })
@@ -618,7 +636,7 @@ class OfflineMiniGamesActivity : Activity() {
                 contentDescription = if (spanish) "Letra $letter" else "Letter $letter"
             }
             buttons += tile
-            row.addView(tile, LinearLayout.LayoutParams(dp(50), dp(50)).apply {
+            row.addView(tile, LinearLayout.LayoutParams(0, dp(50), 1f).apply {
                 if (row.childCount > 0) marginStart = dp(5)
             })
         }
@@ -626,12 +644,35 @@ class OfflineMiniGamesActivity : Activity() {
         wordSelections.filter { it in wordTiles.indices }.forEach { wordTiles[it].isEnabled = false }
         val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         controls.addView(button(if (spanish) "Deshacer" else "Undo", quiet = true) { undoWordLetter() },
-            LinearLayout.LayoutParams(0, dp(50), 1f))
+            LinearLayout.LayoutParams(0, -2, 1f))
         controls.addView(button(if (spanish) "Borrar" else "Clear", quiet = true) { clearWordLetters() },
-            LinearLayout.LayoutParams(0, dp(50), 1f).apply { marginStart = dp(8) })
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
         content.addView(controls, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        val help = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        help.addView(button(tr("First letter"), quiet = true) {
+            if (!wordWasCorrect && !roundComplete) {
+                wordAssisted = true
+                wordFeedback.text = tr("It starts with %1\$s. No point for this word.", currentWord().first())
+                wordFeedback.announceForAccessibility(wordFeedback.text)
+            }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        help.addView(button(tr("Skip"), quiet = true) {
+            if (!wordWasCorrect && !roundComplete) {
+                wordAssisted = true
+                wordWasCorrect = true
+                wordTiles.forEach { it.isEnabled = false }
+                wordFeedback.text = tr("The word was %1\$s.", currentWord())
+                wordFeedback.announceForAccessibility(wordFeedback.text)
+                wordCheckButton.isEnabled = true
+                wordCheckButton.text = if (wordIndex == WORD_ROUND_SIZE - 1) {
+                    if (spanish) "Ver puntuación" else "See score"
+                } else if (spanish) "Siguiente palabra" else "Next word"
+                wordCheckButton.setOnClickListener { advanceWord() }
+            }
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+        content.addView(help, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         wordCheckButton = button(if (spanish) "Comprobar palabra" else "Check word") { checkWord() }
-        content.addView(wordCheckButton, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(9) })
+        content.addView(wordCheckButton, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(9) })
         restoredWordFeedback?.let { feedback ->
             wordFeedback.text = feedback
             wordFeedback.setTextColor(PassengerDisplaySettings.textColor(this, if (wordWasCorrect) GREEN else MUTED))
@@ -775,6 +816,8 @@ class OfflineMiniGamesActivity : Activity() {
     }
 
     private fun formatTime(seconds: Int) = String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)
+    private fun tr(value: String, vararg args: Any): String =
+        String.format(Locale.ROOT, PassengerStrings.translate(this, value), *args)
     private fun scaled(size: Float) = size * PassengerDisplaySettings.textScale(this)
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
@@ -807,7 +850,7 @@ class OfflineMiniGamesActivity : Activity() {
         private const val STATE_PENDING_DURATION = "mini_pending_duration"
         private const val STATE_PENDING_TITLE = "mini_pending_title"
         private const val STATE_NAME_DRAFT = "mini_name_draft"
-        private const val MEMORY_REVEAL_MILLIS = 850L
+        private const val MEMORY_REVEAL_MILLIS = 1800L
         private const val STATE_MEMORY_SYMBOLS = "mini_memory_symbols"
         private const val STATE_MEMORY_FACE_UP = "mini_memory_face_up"
         private const val STATE_MEMORY_MATCHED = "mini_memory_matched"
@@ -819,6 +862,7 @@ class OfflineMiniGamesActivity : Activity() {
         private const val STATE_WORD_INDEX = "mini_word_index"
         private const val STATE_WORD_SCORE = "mini_word_score"
         private const val STATE_WORD_CORRECT = "mini_word_correct"
+        private const val STATE_WORD_ASSISTED = "mini_word_assisted"
         private const val STATE_WORD_FEEDBACK = "mini_word_feedback"
         private const val STATE_WORD_SCRAMBLED = "mini_word_scrambled"
         private const val STATE_WORD_SELECTIONS = "mini_word_selections"

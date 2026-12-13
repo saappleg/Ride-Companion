@@ -4,7 +4,9 @@ import android.content.Context
 import android.util.Log
 import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.text.Normalizer
 import java.util.Locale
+import kotlin.random.Random
 
 internal data class TriviaAssetQuestion(
     val id: String,
@@ -24,7 +26,54 @@ internal object TriviaAssetRepository {
     @Volatile
     private var cachedQuestions: List<TriviaAssetQuestion>? = null
 
-    fun load(context: Context): List<TriviaAssetQuestion> {
+    // A seeded deck and its position let the tablet finish every prompt before
+    // repeating, without persisting thousands of IDs or guesses.
+    data class Draw(val questions: List<TriviaAssetQuestion>, val seed: Long, val nextIndex: Int, val tailIds: Set<String>)
+
+    fun draw(context: Context, seed: Long, nextIndex: Int, tailIds: Set<String>, count: Int): Draw {
+        val all = load(context)
+        if (all.size < count) return Draw(emptyList(), seed, nextIndex, tailIds)
+        var deckSeed = seed
+        var tail = tailIds
+        fun deck(): List<TriviaAssetQuestion> {
+            val (later, first) = all.shuffled(Random(deckSeed)).partition { it.id in tail }
+            return first + later
+        }
+        var cards = deck()
+        var index = nextIndex.coerceIn(0, cards.size)
+        val round = mutableListOf<TriviaAssetQuestion>()
+        while (round.size < count) {
+            if (index == cards.size) {
+                // Deal the old cycle's final cards at the end of the new deck.
+                tail = round.map { it.id }.toSet()
+                deckSeed = Random(deckSeed).nextLong()
+                cards = deck()
+                index = 0
+            }
+            round += cards[index++]
+        }
+        return Draw(round, deckSeed, index, tail)
+    }
+
+    fun matches(guess: String, answer: String): Boolean {
+        fun normalized(text: String): String {
+            val words = Normalizer.normalize(text.trim().lowercase(Locale.ROOT), Normalizer.Form.NFD)
+                .replace(DIACRITICS, "").replace(LEADING_ARTICLE, "")
+            return buildString {
+                words.forEachIndexed { index, character ->
+                    if (character.isLetterOrDigit() || (character in "+-./:" &&
+                            words.getOrNull(index + 1)?.isDigit() == true)) append(character)
+                }
+            }
+        }
+        val key = normalized(guess)
+        return key.isNotEmpty() && key == normalized(answer)
+    }
+
+    private val DIACRITICS = Regex("\\p{M}+")
+    private val LEADING_ARTICLE = Regex("^(a|an|the)\\s+")
+
+    private fun load(context: Context): List<TriviaAssetQuestion> {
         cachedQuestions?.let { return it }
         synchronized(this) {
             cachedQuestions?.let { return it }
@@ -66,7 +115,7 @@ internal object TriviaAssetRepository {
                 Log.e(TAG, "Couldn't read the offline trivia asset", error)
                 emptyList()
             }
-            cachedQuestions = parsed
+            if (parsed.isNotEmpty()) cachedQuestions = parsed
             return parsed
         }
     }

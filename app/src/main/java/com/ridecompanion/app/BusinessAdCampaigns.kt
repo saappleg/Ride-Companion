@@ -1,6 +1,7 @@
 package com.ridecompanion.app
 
 import android.graphics.Color
+import android.net.Uri
 
 internal data class BusinessAdCampaign(
     val slug: String,
@@ -10,7 +11,7 @@ internal data class BusinessAdCampaign(
     val description: String,
     val url: String,
     val accentColor: Int,
-    val brandMarkResourceId: Int?,
+    val brandMarkResourceId: Int,
     val qrResourceId: Int,
     val qrPrompt: String,
     val offerLine: String,
@@ -22,53 +23,54 @@ internal object BusinessAdCampaigns {
             slug = "petcare",
             videoResourceName = "business_ad_petcare",
             brand = "Pet Care by Steven",
-            headline = "Care that feels like home.",
-            description = "Dog walks, in-home sitting, and photo updates.",
+            headline = "Dog walks & in-home sitting",
+            description = "Tell Steven about your pet and their daily routine.",
             url = "https://petcarebysteven.me/",
-            accentColor = Color.rgb(111, 77, 167),
+            accentColor = Color.rgb(79, 70, 229),
             brandMarkResourceId = R.drawable.petcare_campaign_badge,
             qrResourceId = R.drawable.business_ad_petcare_qr,
-            qrPrompt = "SCAN TO PLAN A MEET & GREET",
-            offerLine = "Free first-visit Meet & Greet",
+            qrPrompt = "Scan to request a care plan",
+            offerLine = "Free 30-minute Meet & Greet for new clients",
         ),
         BusinessAdCampaign(
             slug = "steadlane",
             videoResourceName = "business_ad_steadlane",
             brand = "Steadlane",
-            headline = "Plan your next ride with Steadlane.",
-            description = "Create a Steadlane passenger account to request a ride. Visit the site to learn more.",
+            headline = "Plan a ride. See the estimate.",
+            description = "Choose your route and pickup time to see a fare estimate.",
             url = "https://steadlane.now",
             accentColor = Color.rgb(18, 61, 56),
-            brandMarkResourceId = null,
+            brandMarkResourceId = R.drawable.steadlane_campaign_mark,
             qrResourceId = R.drawable.business_ad_steadlane_qr,
-            qrPrompt = "SCAN TO REQUEST A RIDE",
-            offerLine = "A passenger account is required to request a ride.",
+            qrPrompt = "Scan to plan a ride",
+            offerLine = "Sign in when you’re ready to request.",
         ),
         BusinessAdCampaign(
             slug = "duevinci",
             videoResourceName = "business_ad_duevinci",
             brand = "DueVinci",
-            headline = "Make room for what’s due.",
-            description = "Plan classes, tasks, and study time in one calm place.",
+            headline = "See what’s due next.",
+            description = "Put assignments, classes, and study time in one planner.",
             url = "https://duevinci.tech/",
-            accentColor = Color.rgb(103, 71, 192),
+            accentColor = Color.rgb(67, 56, 202),
             brandMarkResourceId = R.drawable.duevinci_campaign_mark,
             qrResourceId = R.drawable.business_ad_duevinci_qr,
-            qrPrompt = "SCAN TO EXPLORE DUEVINCI",
-            offerLine = "Classes · Tasks · Study plans",
+            qrPrompt = "Scan to explore the planner",
+            offerLine = "Coursework and study plans",
         ),
-        BusinessAdCampaign(
-            slug = "whiskerfield",
-            videoResourceName = "business_ad_whiskerfield",
-            brand = "WhiskerField",
-            headline = "For the life you share with a cat",
-            description = "A cat community for care notes, stories, and product finds.",
-            url = "https://whiskerfield.social/",
-            accentColor = Color.rgb(181, 78, 53),
-            brandMarkResourceId = R.drawable.whiskerfield_campaign_photo,
-            qrResourceId = R.drawable.business_ad_whiskerfield_qr,
-            qrPrompt = "SCAN TO VISIT WHISKERFIELD",
-            offerLine = "Community · Stories · Care notes",
-        ),
+    )
+
+    fun isRetiredUri(uri: Uri, packageName: String): Boolean =
+        uri.scheme == "android.resource" && uri.authority == packageName &&
+            uri.pathSegments in retiredResourcePaths
+
+    private val retiredResourcePaths = setOf(
+        listOf("raw", "business_ad_whiskerfield"),
+        listOf("drawable", "business_ad_whiskerfield"),
+        // Older installs stored numeric IDs. Match the historical values even when
+        // the current APK assigns those IDs to different resources.
+        listOf("2130968579"),
+        listOf(0x7f050006.toString()),
+        listOf(0x7f090003.toString()),
     )
 }
