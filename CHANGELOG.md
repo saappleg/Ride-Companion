@@ -1,5 +1,13 @@
 # Changelog
 
+## Version 0.5.65
+
+- Moves passenger section navigation to a compact icon-only left rail with Bluetooth status and time above the sections. A bottom grid button opens the driver-enabled website mini-apps; the dock keeps media and display controls.
+- Keeps YouTube inside an allowlisted WebView and adds The Weather Channel as an optional site. Weather requests approximate location only after disclosure and only when opened. Both views block navigation outside their approved HTTPS hosts; closing or resetting clears browsing data and returns to Home.
+- Adds optional guest Wi-Fi sharing from Home and Comfort. Driver-entered credentials are encrypted with Android Keystore, and Ride Companion creates the join QR on-device without reading Android's saved Wi-Fi networks.
+- Lets a rider choose **Play song now** or **Add to queue** for a playable search result. Queue requests use BitChord's authorized Ride Companion command and return a confirmation or timeout message.
+- Adds standard Media3 Next and Previous fallbacks when the stricter adjacent-media-item commands are unavailable.
+
 ## Version 0.5.64
 
 - Makes scored trivia use authored choices and adds a write-in challenge for the offline English workbook, so broad answer data is not turned into misleading multiple-choice options.

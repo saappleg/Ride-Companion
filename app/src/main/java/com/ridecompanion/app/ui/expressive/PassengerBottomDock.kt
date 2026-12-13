@@ -6,17 +6,21 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -25,10 +29,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -50,14 +56,22 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ridecompanion.app.R
+import java.text.DateFormat
+import java.util.Date
 
-/** The passenger-accessible destinations in the persistent bottom dock. */
+/** Passenger sections shown in the persistent Android Auto style rail. */
 enum class PassengerDockTab(@DrawableRes val iconResource: Int) {
     HOME(R.drawable.ic_tab_home),
     MUSIC(R.drawable.ic_tab_music),
     COMFORT(R.drawable.ic_tab_comfort),
     FUN(R.drawable.ic_tab_fun),
     INFO(R.drawable.ic_tab_info),
+}
+
+/** Driver-enabled websites shown in the rail's app launcher. */
+enum class PassengerWebApp(@DrawableRes val iconResource: Int) {
+    YOUTUBE(R.drawable.ic_tab_youtube),
+    WEATHER(R.drawable.ic_app_weather),
 }
 
 /** The visible playback details supplied by the existing media-session bridge. */
@@ -69,19 +83,35 @@ data class PassengerDockMediaState(
     val controlsEnabled: Boolean = false,
 )
 
-/** Current dock state. Text values are supplied by the host so English and Spanish stay aligned. */
+/** Current playback and display-control state. */
 data class PassengerDockState(
-    val selectedTab: PassengerDockTab,
     val media: PassengerDockMediaState,
     val isNightMode: Boolean,
     val languageCode: String,
     val compact: Boolean = false,
 )
 
-/** All visible dock copy is provided by the host's existing translation layer. */
-data class PassengerDockCopy(
+/** Current state for the always-visible passenger section rail. */
+data class PassengerSideRailState(
+    val selectedTab: PassengerDockTab,
+    val phoneConnected: Boolean,
+)
+
+/** Visible rail text is provided by the host's existing translation layer. */
+data class PassengerSideRailCopy(
     val tabLabels: Map<PassengerDockTab, String>,
     val navigationDescription: String,
+    val bluetoothLabel: String,
+    val connectedLabel: String,
+    val disconnectedLabel: String,
+    val currentTimeLabel: String,
+    val appLauncherDescription: String,
+    val emptyAppLauncherMessage: String,
+    val appLabels: Map<PassengerWebApp, String>,
+)
+
+/** All visible dock copy is provided by the host's existing translation layer. */
+data class PassengerDockCopy(
     val nowPlayingDescription: String,
     val openMediaControlsDescription: String,
     val previousTrackDescription: String,
@@ -97,14 +127,12 @@ data class PassengerDockCopy(
     val restModeDescription: String,
     val restModeShortLabel: String,
     val moreControlsDescription: String,
-    val appLauncherDescription: String,
     val emptyTrackTitle: String,
     val emptyTrackArtist: String,
 )
 
 /** Actions are relayed to the existing Activity and do not own playback or display settings. */
 data class PassengerDockActions(
-    val onTabSelected: (PassengerDockTab) -> Unit,
     val onOpenMediaControls: () -> Unit,
     val onPrevious: () -> Unit,
     val onTogglePlayback: () -> Unit,
@@ -116,9 +144,168 @@ data class PassengerDockActions(
 )
 
 /**
- * A responsive Material 3 dock that preserves Ride Companion's Android Auto-inspired layout:
- * navigation, a now-playing widget, and driver-configured display actions stay together. The
- * navigation and media controls wrap into two rows on narrow displays or with larger text.
+ * The left navigation rail keeps connection state, time, and every passenger section in reach.
+ * It stays inside Ride Companion so the tablet remains on its own passenger launcher.
+ */
+@Composable
+fun PassengerSideRail(
+    state: PassengerSideRailState,
+    copy: PassengerSideRailCopy,
+    enabledWebApps: Set<PassengerWebApp>,
+    onTabSelected: (PassengerDockTab) -> Unit,
+    onWebAppSelected: (PassengerWebApp) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var currentTime by remember {
+        mutableStateOf(DateFormat.getTimeInstance(DateFormat.SHORT).format(Date()))
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val now = System.currentTimeMillis()
+            currentTime = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(now))
+            delay(60_000L - now % 60_000L)
+        }
+    }
+
+    val connectionLabel = if (state.phoneConnected) copy.connectedLabel else copy.disconnectedLabel
+    var launcherExpanded by remember { mutableStateOf(false) }
+    Surface(
+        modifier = modifier.width(72.dp).fillMaxHeight(),
+        shape = RoundedCornerShape(18.dp),
+        color = DockColors.Bar,
+        contentColor = DockColors.Text,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(horizontal = 4.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "${copy.bluetoothLabel}. $connectionLabel. ${copy.currentTimeLabel} $currentTime"
+                    }
+                    .padding(top = 2.dp, bottom = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = "BT",
+                        color = DockColors.Text,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = if (state.phoneConnected) "✓" else "×",
+                        color = if (state.phoneConnected) DockColors.Connected else DockColors.Disconnected,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                    )
+                }
+                Text(
+                    text = currentTime,
+                    color = DockColors.Text,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    softWrap = false,
+                    fontSize = 14.sp,
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                PassengerDockTab.values().forEach { tab ->
+                    DockTabButton(
+                        tab = tab,
+                        label = copy.tabLabels[tab].orEmpty(),
+                        selected = state.selectedTab == tab,
+                        modifier = Modifier.size(48.dp),
+                        onClick = { onTabSelected(tab) },
+                    )
+                }
+            }
+
+            Box {
+                Surface(
+                    onClick = { launcherExpanded = true },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = copy.appLauncherDescription
+                            role = Role.Button
+                        },
+                    shape = CircleShape,
+                    color = if (launcherExpanded) DockColors.Selected else Color.Transparent,
+                    contentColor = DockColors.Text,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Canvas(Modifier.size(20.dp)) {
+                            val gap = 3.dp.toPx()
+                            val cell = (size.minDimension - gap * 2f) / 3f
+                            for (row in 0..2) for (column in 0..2) {
+                                drawRoundRect(
+                                    color = if (launcherExpanded) DockColors.Accent else DockColors.Text,
+                                    topLeft = Offset(column * (cell + gap), row * (cell + gap)),
+                                    size = Size(cell, cell),
+                                    cornerRadius = CornerRadius(cell * .18f),
+                                )
+                            }
+                        }
+                    }
+                }
+                DropdownMenu(
+                    expanded = launcherExpanded,
+                    onDismissRequest = { launcherExpanded = false },
+                ) {
+                    val apps = PassengerWebApp.values().filter { it in enabledWebApps }
+                    if (apps.isEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text(copy.emptyAppLauncherMessage) },
+                            enabled = false,
+                            onClick = {},
+                        )
+                    } else {
+                        apps.forEach { app ->
+                            DropdownMenuItem(
+                                text = { Text(copy.appLabels[app].orEmpty()) },
+                                leadingIcon = {
+                                    Icon(
+                                        painter = painterResource(app.iconResource),
+                                        contentDescription = null,
+                                        tint = DockColors.Text,
+                                    )
+                                },
+                                onClick = {
+                                    launcherExpanded = false
+                                    onWebAppSelected(app)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Persistent media and display controls, kept separate from the section rail so the current
+ * track and transport controls remain easy to reach while a passenger browses.
  */
 @Composable
 fun PassengerBottomDock(
@@ -128,7 +315,6 @@ fun PassengerBottomDock(
     modifier: Modifier = Modifier,
 ) {
     var moreControlsExpanded by remember { mutableStateOf(false) }
-    var appsExpanded by remember { mutableStateOf(false) }
 
     FrostedGlassSurface(
         modifier = modifier.fillMaxWidth(),
@@ -136,53 +322,17 @@ fun PassengerBottomDock(
         tint = DockColors.Bar,
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val compact = state.compact || maxWidth < 960.dp
             val largeText = LocalDensity.current.fontScale >= 1.35f
-            val useTwoRows = compact || largeText
-            val mediaCompact = maxWidth < 480.dp
-            val navItemWidth = if (compact) 56.dp else 68.dp
-            val controlWidth = when {
-                largeText && maxWidth < 600.dp -> 64.dp
-                largeText -> 100.dp
-                compact -> 48.dp
-                else -> 58.dp
-            }
+            val compact = state.compact || maxWidth < 620.dp || largeText
+            val controlWidth = if (compact) 54.dp else 58.dp
 
-            if (useTwoRows) {
+            if (compact) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .semantics { contentDescription = copy.navigationDescription },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        AppsLauncherMenu(
-                            copy = copy,
-                            expanded = appsExpanded,
-                            onOpen = { appsExpanded = true },
-                            onDismiss = { appsExpanded = false },
-                            onSelect = { tab ->
-                                appsExpanded = false
-                                actions.onTabSelected(tab)
-                            },
-                        )
-                        PassengerDockTab.values().forEach { tab ->
-                            DockTabButton(
-                                tab = tab,
-                                label = copy.tabLabels[tab].orEmpty(),
-                                selected = state.selectedTab == tab,
-                                modifier = Modifier.weight(1f),
-                                onClick = { actions.onTabSelected(tab) },
-                            )
-                        }
-                    }
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -191,115 +341,13 @@ fun PassengerBottomDock(
                         DockMediaWidget(
                             media = state.media,
                             copy = copy,
-                            compact = mediaCompact,
+                            compact = true,
                             modifier = Modifier.weight(1f),
                             onOpenMediaControls = actions.onOpenMediaControls,
                             onPrevious = actions.onPrevious,
                             onTogglePlayback = actions.onTogglePlayback,
                             onNext = actions.onNext,
                         )
-                        DockControlButton(
-                            glyph = if (state.isNightMode) "☾" else "☼",
-                            caption = copy.brightnessShortLabel,
-                            description = copy.brightnessNightDescription,
-                            compact = compact,
-                            width = controlWidth,
-                            onClick = actions.onBrightnessNight,
-                        )
-                        if (!compact) {
-                            DockControlButton(
-                                glyph = copy.textSizeShortLabel,
-                                caption = copy.textSizeShortLabel,
-                                description = copy.textSizeDescription,
-                                compact = false,
-                                width = controlWidth,
-                                onClick = actions.onTextSize,
-                            )
-                            DockControlButton(
-                                glyph = state.languageCode.ifBlank { copy.languageShortLabel },
-                                caption = copy.languageShortLabel,
-                                description = copy.languageDescription,
-                                compact = false,
-                                width = controlWidth,
-                                onClick = actions.onLanguage,
-                            )
-                        }
-                        DockControlButton(
-                            glyph = copy.restModeShortLabel,
-                            caption = copy.restModeShortLabel,
-                            description = copy.restModeDescription,
-                            compact = compact,
-                            width = controlWidth,
-                            onClick = actions.onRestMode,
-                        )
-                        if (compact) {
-                            MoreControlsButton(
-                                expanded = moreControlsExpanded,
-                                copy = copy,
-                                width = controlWidth,
-                                onDismiss = { moreControlsExpanded = false },
-                                onOpen = { moreControlsExpanded = true },
-                                onTextSize = {
-                                    moreControlsExpanded = false
-                                    actions.onTextSize()
-                                },
-                                onLanguage = {
-                                    moreControlsExpanded = false
-                                    actions.onLanguage()
-                                },
-                            )
-                        }
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 78.dp)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.semantics {
-                            contentDescription = copy.navigationDescription
-                        },
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        AppsLauncherMenu(
-                            copy = copy,
-                            expanded = appsExpanded,
-                            onOpen = { appsExpanded = true },
-                            onDismiss = { appsExpanded = false },
-                            onSelect = { tab ->
-                                appsExpanded = false
-                                actions.onTabSelected(tab)
-                            },
-                        )
-                        PassengerDockTab.values().forEach { tab ->
-                            DockTabButton(
-                                tab = tab,
-                                label = copy.tabLabels[tab].orEmpty(),
-                                selected = state.selectedTab == tab,
-                                modifier = Modifier.width(navItemWidth),
-                                onClick = { actions.onTabSelected(tab) },
-                            )
-                        }
-                    }
-
-                    DockMediaWidget(
-                        media = state.media,
-                        copy = copy,
-                        compact = false,
-                        modifier = Modifier.weight(1f),
-                        onOpenMediaControls = actions.onOpenMediaControls,
-                        onPrevious = actions.onPrevious,
-                        onTogglePlayback = actions.onTogglePlayback,
-                        onNext = actions.onNext,
-                    )
-
-                    if (compact) {
                         DockControlButton(
                             glyph = if (state.isNightMode) "☾" else "☼",
                             caption = copy.brightnessShortLabel,
@@ -331,90 +379,61 @@ fun PassengerBottomDock(
                                 actions.onLanguage()
                             },
                         )
-                    } else {
-                        DockControlButton(
-                            glyph = if (state.isNightMode) "☾" else "☼",
-                            caption = copy.brightnessShortLabel,
-                            description = copy.brightnessNightDescription,
-                            compact = false,
-                            width = controlWidth,
-                            onClick = actions.onBrightnessNight,
-                        )
-                        DockControlButton(
-                            glyph = copy.textSizeShortLabel,
-                            caption = copy.textSizeShortLabel,
-                            description = copy.textSizeDescription,
-                            compact = false,
-                            width = controlWidth,
-                            onClick = actions.onTextSize,
-                        )
-                        DockControlButton(
-                            glyph = state.languageCode.ifBlank { copy.languageShortLabel },
-                            caption = copy.languageShortLabel,
-                            description = copy.languageDescription,
-                            compact = false,
-                            width = controlWidth,
-                            onClick = actions.onLanguage,
-                        )
-                        DockControlButton(
-                            glyph = copy.restModeShortLabel,
-                            caption = copy.restModeShortLabel,
-                            description = copy.restModeDescription,
-                            compact = false,
-                            width = controlWidth,
-                            onClick = actions.onRestMode,
-                        )
                     }
                 }
-            }
-        }
-    }
-}
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 78.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DockMediaWidget(
+                        media = state.media,
+                        copy = copy,
+                        compact = false,
+                        modifier = Modifier.weight(1f),
+                        onOpenMediaControls = actions.onOpenMediaControls,
+                        onPrevious = actions.onPrevious,
+                        onTogglePlayback = actions.onTogglePlayback,
+                        onNext = actions.onNext,
+                    )
 
-@Composable
-private fun AppsLauncherMenu(
-    copy: PassengerDockCopy,
-    expanded: Boolean,
-    onOpen: () -> Unit,
-    onDismiss: () -> Unit,
-    onSelect: (PassengerDockTab) -> Unit,
-) {
-    Box {
-        Surface(
-            onClick = onOpen,
-            modifier = Modifier
-                .size(50.dp)
-                .semantics(mergeDescendants = true) {
-                    contentDescription = copy.appLauncherDescription
-                    role = Role.Button
-                },
-            shape = RoundedCornerShape(16.dp),
-            color = DockColors.Widget,
-            contentColor = DockColors.Text,
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Canvas(Modifier.size(20.dp)) {
-                    val gap = 3.dp.toPx()
-                    val cell = (size.minDimension - gap * 2f) / 3f
-                    for (row in 0..2) for (column in 0..2) {
-                        drawRoundRect(
-                            color = DockColors.Text,
-                            topLeft = Offset(column * (cell + gap), row * (cell + gap)),
-                            size = Size(cell, cell),
-                            cornerRadius = CornerRadius(cell * .18f),
-                        )
-                    }
+                    DockControlButton(
+                        glyph = if (state.isNightMode) "☾" else "☼",
+                        caption = copy.brightnessShortLabel,
+                        description = copy.brightnessNightDescription,
+                        compact = false,
+                        width = controlWidth,
+                        onClick = actions.onBrightnessNight,
+                    )
+                    DockControlButton(
+                        glyph = copy.textSizeShortLabel,
+                        caption = copy.textSizeShortLabel,
+                        description = copy.textSizeDescription,
+                        compact = false,
+                        width = controlWidth,
+                        onClick = actions.onTextSize,
+                    )
+                    DockControlButton(
+                        glyph = state.languageCode.ifBlank { copy.languageShortLabel },
+                        caption = copy.languageShortLabel,
+                        description = copy.languageDescription,
+                        compact = false,
+                        width = controlWidth,
+                        onClick = actions.onLanguage,
+                    )
+                    DockControlButton(
+                        glyph = copy.restModeShortLabel,
+                        caption = copy.restModeShortLabel,
+                        description = copy.restModeDescription,
+                        compact = false,
+                        width = controlWidth,
+                        onClick = actions.onRestMode,
+                    )
                 }
-            }
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-            PassengerDockTab.values().forEach { tab ->
-                DropdownMenuItem(
-                    text = { Text(copy.tabLabels[tab].orEmpty()) },
-                    onClick = { onSelect(tab) },
-                )
             }
         }
     }
@@ -422,8 +441,8 @@ private fun AppsLauncherMenu(
 
 @Composable
 private fun MoreControlsButton(
-    expanded: Boolean,
     copy: PassengerDockCopy,
+    expanded: Boolean,
     width: Dp,
     onDismiss: () -> Unit,
     onOpen: () -> Unit,
@@ -459,37 +478,29 @@ private fun DockTabButton(
         onClick = onClick,
         modifier = Modifier
             .then(modifier)
-            .heightIn(min = 56.dp)
+            .size(48.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription = label
                 this.selected = selected
                 role = Role.Tab
             },
         enabled = true,
-        shape = MaterialTheme.shapes.medium,
+        shape = CircleShape,
         color = if (selected) DockColors.Selected else Color.Transparent,
         contentColor = textColor,
         tonalElevation = if (selected) 1.dp else 0.dp,
         shadowElevation = 0.dp,
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp),
+            modifier = Modifier.fillMaxHeight(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
             Icon(
                 painter = painterResource(tab.iconResource),
                 contentDescription = null,
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier.size(23.dp),
                 tint = textColor,
-            )
-            Spacer(Modifier.size(2.dp))
-            Text(
-                text = label,
-                color = textColor,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 2,
-                overflow = TextOverflow.Clip,
             )
         }
     }
@@ -703,6 +714,8 @@ private object DockColors {
     val Muted = Color(0xFFB7C1C4)
     val Accent = Color(0xFFB5E2BE)
     val Selected = Color(0xFF294133)
+    val Connected = Color(0xFFB5E2BE)
+    val Disconnected = Color(0xFFFFB4A9)
     val PlayButton = Color(0xFF3B4244)
     val DisabledPlayButton = Color(0xFF303638)
 }

@@ -27,6 +27,7 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.provider.Settings
 import android.text.InputType
+import android.text.method.PasswordTransformationMethod
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -75,6 +76,10 @@ import com.ridecompanion.app.ui.expressive.PassengerDockCopy
 import com.ridecompanion.app.ui.expressive.PassengerDockMediaState
 import com.ridecompanion.app.ui.expressive.PassengerDockState
 import com.ridecompanion.app.ui.expressive.PassengerDockTab
+import com.ridecompanion.app.ui.expressive.PassengerSideRail
+import com.ridecompanion.app.ui.expressive.PassengerSideRailCopy
+import com.ridecompanion.app.ui.expressive.PassengerSideRailState
+import com.ridecompanion.app.ui.expressive.PassengerWebApp
 import com.ridecompanion.app.ui.expressive.PassengerGameCopy
 import com.ridecompanion.app.ui.expressive.PassengerGamesCopy
 import com.ridecompanion.app.ui.expressive.PassengerGamesLobby
@@ -115,6 +120,22 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.Calendar
 
+internal enum class PassengerResetCommandDisposition {
+    COMPLETED,
+    PENDING,
+    NEW,
+}
+
+internal fun passengerResetCommandDisposition(
+    commandId: String,
+    completedCommandId: String?,
+    pendingCommandId: String?,
+): PassengerResetCommandDisposition = when {
+    commandId == completedCommandId -> PassengerResetCommandDisposition.COMPLETED
+    commandId == pendingCommandId -> PassengerResetCommandDisposition.PENDING
+    else -> PassengerResetCommandDisposition.NEW
+}
+
 class MainActivity : ComponentActivity() {
     private var tabletBleClient: TabletBleClient? = null
     private var passengerTextScaleLevel = 0
@@ -129,12 +150,18 @@ class MainActivity : ComponentActivity() {
     private var pendingMusicSelectionTitle: String? = null
     private var pendingMusicSelectionWasCurrentTrack = false
     private var musicSelectionMessage: String? = null
+    private val pendingQueueRequests = linkedMapOf<String, Runnable>()
     private val musicSelectionTimeout = Runnable {
         if (pendingMusicSelectionTitle != null) {
             finishMusicSelection("That song hasn't started yet. Try another result or ask your driver.")
         }
     }
     private val catalogTimeoutHandler = Handler(Looper.getMainLooper())
+    private var queueFeedbackMessage: String? = null
+    private val queueFeedbackTimeout = Runnable {
+        queueFeedbackMessage = null
+        updateExpressiveScreens()
+    }
     private val catalogTimeout = Runnable {
         if (catalogLoading) {
             val searchTimedOut = catalogParent.startsWith("search:")
@@ -535,22 +562,64 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(backgroundColor(PAGE))
         }
+        val contentFrame = FrameLayout(this).apply {
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setBackgroundColor(backgroundColor(PAGE))
+        }
         tabContentHost = FrameLayout(this).apply {
             setBackgroundColor(backgroundColor(PAGE))
             clipToPadding = false
         }
-        shell.addView(tabContentHost, LinearLayout.LayoutParams(-1, 0, 1f))
 
         val compact = !phoneTabletPreviewMode && resources.configuration.screenWidthDp < 840
         compactPassengerTabs = compact
-        val dock = ComposeView(this).apply {
+        val dockHeight = dp(tabBarHeightDp())
+        val sideRail = ComposeView(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            contentDescription = tr("Navigation and media controls")
+            contentDescription = tr("Bluetooth status, time, and passenger sections")
             setContent {
                 val revision = expressiveRevision.intValue
                 if (revision >= 0) {
-                    val selectedTab = dockTabFor(activePassengerTab)
+                    val baseDensity = LocalDensity.current
+                    val textScale = PassengerDisplaySettings.textScale(this@MainActivity)
+                    CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, baseDensity.fontScale * textScale)) {
+                        RideCompanionExpressiveTheme(isDark = PassengerDisplaySettings.isNightMode(this@MainActivity)) {
+                            PassengerSideRail(
+                                state = PassengerSideRailState(
+                                    selectedTab = dockTabFor(activePassengerTab),
+                                    phoneConnected = playerConnected,
+                                ),
+                                copy = expressiveSideRailCopy(),
+                                enabledWebApps = enabledPassengerWebApps(),
+                                onTabSelected = { selected ->
+                                    val tab = passengerTabName(selected)
+                                    showPassengerTab(tab)
+                                    if (tab == "Info" && isTablet) registerDeveloperPanelTap()
+                                },
+                                onWebAppSelected = { selected ->
+                                    if (!phoneTabletPreviewMode) openPassengerWebApp(selected)
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        contentFrame.addView(sideRail, FrameLayout.LayoutParams(dp(72), -1, Gravity.START or Gravity.TOP))
+        contentFrame.addView(tabContentHost, FrameLayout.LayoutParams(-1, -1).apply {
+            marginStart = dp(80)
+            marginEnd = dp(8)
+        })
+
+        val dock = ComposeView(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            contentDescription = tr("Playback and display controls")
+            setContent {
+                val revision = expressiveRevision.intValue
+                if (revision >= 0) {
                     val media = PassengerDockMediaState(
                         title = tr(currentTrackTitle),
                         artist = tr(currentTrackArtist),
@@ -564,7 +633,6 @@ class MainActivity : ComponentActivity() {
                         RideCompanionExpressiveTheme(isDark = PassengerDisplaySettings.isNightMode(this@MainActivity)) {
                             PassengerBottomDock(
                                 state = PassengerDockState(
-                                    selectedTab = selectedTab,
                                     media = media,
                                     isNightMode = PassengerDisplaySettings.isNightMode(this@MainActivity),
                                     languageCode = currentLanguageCode(),
@@ -572,11 +640,6 @@ class MainActivity : ComponentActivity() {
                                 ),
                                 copy = expressiveDockCopy(),
                                 actions = PassengerDockActions(
-                                    onTabSelected = { selected ->
-                                        val tab = passengerTabName(selected)
-                                        showPassengerTab(tab)
-                                        if (tab == "Info" && isTablet) registerDeveloperPanelTap()
-                                    },
                                     onOpenMediaControls = { if (!phoneTabletPreviewMode) showMediaPopup() },
                                     onPrevious = { if (!phoneTabletPreviewMode) sendControl("previous") },
                                     onTogglePlayback = { if (!phoneTabletPreviewMode) sendControl("toggle") },
@@ -598,7 +661,8 @@ class MainActivity : ComponentActivity() {
             }
         }
         tabNavigationBar = dock
-        shell.addView(dock, LinearLayout.LayoutParams(-1, dp(tabBarHeightDp())))
+        shell.addView(contentFrame, LinearLayout.LayoutParams(-1, 0, 1f))
+        shell.addView(dock, LinearLayout.LayoutParams(-1, dockHeight))
 
         tabPageBuilders["Home"] = { listOf(buildExpressivePage("Home")) }
         tabPageBuilders["Music"] = { listOf(buildExpressivePage("Music")) }
@@ -920,6 +984,7 @@ class MainActivity : ComponentActivity() {
                                         startActivity(Intent(this@MainActivity, RestModeActivity::class.java))
                                     }
                                 },
+                                onOpenWifi = { if (!phoneTabletPreviewMode) showWifiShareDialog() },
                             ),
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -991,6 +1056,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 onClearChoices = { if (!phoneTabletPreviewMode) clearPassengerSelections() },
+                                onOpenWifi = { if (!phoneTabletPreviewMode) showWifiShareDialog() },
                             ),
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -1072,6 +1138,52 @@ class MainActivity : ComponentActivity() {
         updateExpressiveScreens()
     }
 
+    private fun enabledPassengerWebApps(): Set<PassengerWebApp> {
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        return buildSet {
+            if (prefs.getBoolean(PREF_PASSENGER_APP_YOUTUBE_ENABLED, true)) add(PassengerWebApp.YOUTUBE)
+            if (prefs.getBoolean(PREF_PASSENGER_APP_WEATHER_ENABLED, false)) add(PassengerWebApp.WEATHER)
+        }
+    }
+
+    private fun openPassengerWebApp(app: PassengerWebApp) {
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val (siteId, preferenceKey, enabledByDefault) = when (app) {
+            PassengerWebApp.YOUTUBE -> Triple(
+                PassengerYoutubeActivity.SITE_ID_YOUTUBE,
+                PREF_PASSENGER_APP_YOUTUBE_ENABLED,
+                true,
+            )
+            PassengerWebApp.WEATHER -> Triple(
+                PassengerYoutubeActivity.SITE_ID_WEATHER,
+                PREF_PASSENGER_APP_WEATHER_ENABLED,
+                false,
+            )
+        }
+        if (!prefs.getBoolean(preferenceKey, enabledByDefault)) return
+
+        activePassengerTab = "Home"
+        runCatching {
+            startActivity(Intent(this, PassengerYoutubeActivity::class.java).putExtra(
+                PassengerYoutubeActivity.EXTRA_SITE_ID,
+                siteId,
+            ))
+        }
+            .onFailure {
+                showPassengerTab("Home")
+                Toast.makeText(this, tr("This website couldn't be opened right now."), Toast.LENGTH_SHORT).show()
+            }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(PassengerYoutubeActivity.EXTRA_RETURN_HOME, false)) {
+            intent.removeExtra(PassengerYoutubeActivity.EXTRA_RETURN_HOME)
+            showPassengerTab("Home")
+        }
+    }
+
     private fun updateExpressiveScreens() {
         expressiveRevision.intValue++
     }
@@ -1101,14 +1213,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun expressiveDockCopy() = PassengerDockCopy(
-        tabLabels = mapOf(
-            PassengerDockTab.HOME to tr("Home"),
-            PassengerDockTab.MUSIC to tr("Music"),
-            PassengerDockTab.COMFORT to tr("Comfort"),
-            PassengerDockTab.FUN to tr("Fun"),
-            PassengerDockTab.INFO to tr("Info"),
-        ),
-        navigationDescription = tr("Main navigation"),
         nowPlayingDescription = tr("Now playing"),
         openMediaControlsDescription = tr("Open playback controls"),
         previousTrackDescription = tr("Previous track"),
@@ -1124,9 +1228,29 @@ class MainActivity : ComponentActivity() {
         restModeDescription = tr("Rest mode"),
         restModeShortLabel = tr("Rest"),
         moreControlsDescription = tr("More display controls"),
-        appLauncherDescription = tr("Open passenger sections"),
         emptyTrackTitle = tr("Choose your music"),
         emptyTrackArtist = tr("Open Music to browse BitChord"),
+    )
+
+    private fun expressiveSideRailCopy() = PassengerSideRailCopy(
+        tabLabels = mapOf(
+            PassengerDockTab.HOME to tr("Home"),
+            PassengerDockTab.MUSIC to tr("Music"),
+            PassengerDockTab.COMFORT to tr("Comfort"),
+            PassengerDockTab.FUN to tr("Fun"),
+            PassengerDockTab.INFO to tr("Info"),
+        ),
+        navigationDescription = tr("Passenger sections"),
+        bluetoothLabel = tr("Bluetooth"),
+        connectedLabel = tr("Connected"),
+        disconnectedLabel = tr("Not connected"),
+        currentTimeLabel = tr("Current time"),
+        appLauncherDescription = tr("Open passenger apps"),
+        emptyAppLauncherMessage = tr("No websites are enabled. Ask your driver to enable one."),
+        appLabels = mapOf(
+            PassengerWebApp.YOUTUBE to tr("YouTube"),
+            PassengerWebApp.WEATHER to tr("Weather"),
+        ),
     )
 
     private fun expressiveHomeState(): PassengerHomeUiState {
@@ -1229,6 +1353,7 @@ class MainActivity : ComponentActivity() {
         val messageKey = when {
             expressiveMusicMessage != null -> expressiveMusicMessage
             musicSelectionMessage != null -> musicSelectionMessage
+            queueFeedbackMessage != null -> queueFeedbackMessage
             catalogLoading -> if (catalogOffset > 0) "Loading more music…" else if (catalogParent.startsWith("search:")) "Searching music…" else "Loading the music library…"
             filtered.isEmpty() && catalogItems.isEmpty() && catalogParent.startsWith("search:") -> "No matches. Try another spelling or browse the library."
             filtered.isEmpty() && catalogItems.isNotEmpty() -> "No results in this category. Choose All or show more results."
@@ -1479,17 +1604,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (playSelection) {
-            if (pendingMusicSelectionTitle != null) {
-                Toast.makeText(this, tr("Your song request is still starting."), Toast.LENGTH_SHORT).show()
-                return
-            }
-            pendingMusicSelectionTitle = title
-            pendingMusicSelectionWasCurrentTrack = currentTrackTitle.startsWith(title, ignoreCase = true)
-            musicSelectionMessage = "${tr("Starting")} $title…"
-            catalogTimeoutHandler.removeCallbacks(musicSelectionTimeout)
-            catalogTimeoutHandler.postDelayed(musicSelectionTimeout, 30_000)
-            tabletBleClient?.send(BridgeProtocol.command("playItem", id))
-            updateExpressiveScreens()
+            showMusicSelectionDialog(id, title)
         } else if (browsable) {
             clearMusicSelectionFeedback()
             catalogStack.add(catalogParent)
@@ -3741,6 +3856,17 @@ class MainActivity : ComponentActivity() {
                         updateExpressiveScreens()
                     }
                 }
+                "queueResult" -> {
+                    val requestId = data.optString("requestId")
+                    val timeout = pendingQueueRequests.remove(requestId) ?: return@runOnUiThread
+                    catalogTimeoutHandler.removeCallbacks(timeout)
+                    val resultMessage = if (data.optBoolean("added")) {
+                        "Song added to the queue."
+                    } else {
+                        "That song couldn't be added to the queue. Ask your driver if it keeps happening."
+                    }
+                    showQueueFeedback(resultMessage, notify = true)
+                }
                 "passengerInfo" -> {
                     val name = data.optString("driverName").ifBlank { "Your driver" }
                     val riderName = PassengerName.normalizeFirstName(data.optString("riderName")).orEmpty()
@@ -4162,6 +4288,80 @@ class MainActivity : ComponentActivity() {
         musicSelectionMessage = null
     }
 
+    private fun showMusicSelectionDialog(mediaId: String, title: String) {
+        if (pendingMusicSelectionTitle != null) {
+            Toast.makeText(this, tr("Your song request is still starting."), Toast.LENGTH_SHORT).show()
+            return
+        }
+        passengerDialogBuilder()
+            .setTitle(title)
+            .setItems(arrayOf(tr("Play song now"), tr("Add to queue"))) { _, choice ->
+                when (choice) {
+                    0 -> playMusicItem(mediaId, title)
+                    1 -> queueMusicItem(mediaId)
+                }
+            }
+            .setNegativeButton(tr("Cancel"), null)
+            .show()
+    }
+
+    private fun playMusicItem(mediaId: String, title: String) {
+        if (!playerConnected) {
+            Toast.makeText(this, tr("Music is unavailable right now."), Toast.LENGTH_SHORT).show()
+            return
+        }
+        pendingMusicSelectionTitle = title
+        pendingMusicSelectionWasCurrentTrack = currentTrackTitle.startsWith(title, ignoreCase = true)
+        musicSelectionMessage = "${tr("Starting")} $title…"
+        catalogTimeoutHandler.removeCallbacks(musicSelectionTimeout)
+        catalogTimeoutHandler.postDelayed(musicSelectionTimeout, 30_000)
+        tabletBleClient?.send(BridgeProtocol.command("playItem", mediaId))
+        updateExpressiveScreens()
+    }
+
+    private fun queueMusicItem(mediaId: String) {
+        if (!playerConnected) {
+            Toast.makeText(this, tr("Music is unavailable right now."), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val client = tabletBleClient
+        if (client == null) {
+            Toast.makeText(this, tr("Music is unavailable right now."), Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (pendingQueueRequests.size >= MAX_PENDING_QUEUE_REQUESTS) {
+            Toast.makeText(this, tr("Please wait for a queue confirmation before adding another song."), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val requestId = UUID.randomUUID().toString()
+        val timeout = Runnable {
+            if (pendingQueueRequests.remove(requestId) != null) {
+                showQueueFeedback("No confirmation from BitChord. Ask your driver if the song was added.", notify = true)
+            }
+        }
+        pendingQueueRequests[requestId] = timeout
+        catalogTimeoutHandler.postDelayed(timeout, QUEUE_REQUEST_TIMEOUT_MS)
+        showQueueFeedback("Adding to queue…")
+        client.send(BridgeProtocol.command("queueItem", mediaId, requestId = requestId))
+    }
+
+    private fun showQueueFeedback(message: String, notify: Boolean = false) {
+        expressiveMusicMessage = null
+        queueFeedbackMessage = message
+        catalogTimeoutHandler.removeCallbacks(queueFeedbackTimeout)
+        catalogTimeoutHandler.postDelayed(queueFeedbackTimeout, QUEUE_FEEDBACK_DURATION_MS)
+        catalogMessage?.text = tr(message)
+        updateExpressiveScreens()
+        if (notify) Toast.makeText(this, tr(message), Toast.LENGTH_LONG).show()
+    }
+
+    private fun clearQueueRequests() {
+        pendingQueueRequests.values.forEach(catalogTimeoutHandler::removeCallbacks)
+        pendingQueueRequests.clear()
+        catalogTimeoutHandler.removeCallbacks(queueFeedbackTimeout)
+        queueFeedbackMessage = null
+    }
+
     private fun catalogItemKey(item: JSONObject): String = item.optString("id").ifBlank {
         listOf(item.optString("title"), item.optString("subtitle"), item.optString("type")).joinToString("\u001f")
     }
@@ -4213,10 +4413,10 @@ class MainActivity : ComponentActivity() {
         results.removeAllViews()
         val shownItems = filteredCatalogItems()
         val searching = catalogParent.startsWith("search:")
-        catalogMessage?.text = musicSelectionMessage ?: when {
+        catalogMessage?.text = musicSelectionMessage ?: queueFeedbackMessage?.let(::tr) ?: when {
             catalogItems.isEmpty() -> tr(if (searching) "No matches. Try another spelling or browse the library." else "This section is empty. Try another category.")
             shownItems.isEmpty() -> tr("No results in this category. Choose All or show more results.")
-            searching -> "${shownItems.size} ${tr("results · tap a song to play or a collection to explore.")}"
+            searching -> "${shownItems.size} ${tr("results · tap a song to play now or add to queue; tap a collection to explore.")}"
             else -> tr("Choose an artist, album, playlist, or song.")
         }
         val searchSections = if (searching && catalogFilter == "All") {
@@ -4267,18 +4467,7 @@ class MainActivity : ComponentActivity() {
                             return@setOnClickListener
                         }
                         if (playSelection) {
-                            if (pendingMusicSelectionTitle != null) {
-                                Toast.makeText(this@MainActivity, tr("Your song request is still starting."), Toast.LENGTH_SHORT).show()
-                                return@setOnClickListener
-                            }
-                            pendingMusicSelectionTitle = title
-                            pendingMusicSelectionWasCurrentTrack = currentTrackTitle.startsWith(title, ignoreCase = true)
-                            musicSelectionMessage = "${tr("Starting")} $title…"
-                            catalogMessage?.text = musicSelectionMessage
-                            catalogTimeoutHandler.removeCallbacks(musicSelectionTimeout)
-                            catalogTimeoutHandler.postDelayed(musicSelectionTimeout, 30_000)
-                            tabletBleClient?.send(BridgeProtocol.command("playItem", id))
-                            renderPlaybackUi()
+                            showMusicSelectionDialog(id, title)
                         } else if (browsable) {
                             clearMusicSelectionFeedback()
                             catalogStack.add(catalogParent)
@@ -4554,9 +4743,24 @@ class MainActivity : ComponentActivity() {
         val commandId = data.optString("commandId")
         if (data.optString("action") != "resetForNextPassenger" || commandId.isBlank() || commandId.length > 64) return
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
-        val lastHandledCommandId = prefs.getString(PREF_LAST_TABLET_RESET_COMMAND_ID, null)
-        if (commandId == lastHandledCommandId) {
+        val acknowledgeSuccess = {
             tabletBleClient?.send(BridgeProtocol.driverCommandResult(commandId, succeeded = true))
+            Unit
+        }
+        val resetDisposition = passengerResetCommandDisposition(
+            commandId = commandId,
+            completedCommandId = prefs.getString(PREF_LAST_TABLET_RESET_COMMAND_ID, null),
+            pendingCommandId = prefs.getString(PREF_PENDING_TABLET_RESET_COMMAND_ID, null),
+        )
+        if (resetDisposition == PassengerResetCommandDisposition.COMPLETED) {
+            acknowledgeSuccess()
+            return
+        }
+        if (resetDisposition == PassengerResetCommandDisposition.PENDING) {
+            // The prior delivery started this reset but did not finish cleanup.
+            // Reapply the idempotent reset and join/retry the session purge.
+            resetForNextPassenger()
+            finishResetAfterWebsiteCleanup(prefs, commandId, acknowledgeSuccess)
             return
         }
         val nowMs = System.currentTimeMillis()
@@ -4574,9 +4778,29 @@ class MainActivity : ComponentActivity() {
             tabletBleClient?.send(BridgeProtocol.driverCommandResult(commandId, succeeded = false))
             return
         }
+        prefs.edit().putString(PREF_PENDING_TABLET_RESET_COMMAND_ID, commandId).commit()
         resetForNextPassenger()
-        prefs.edit().putString(PREF_LAST_TABLET_RESET_COMMAND_ID, commandId).commit()
-        tabletBleClient?.send(BridgeProtocol.driverCommandResult(commandId, succeeded = true))
+        finishResetAfterWebsiteCleanup(prefs, commandId, acknowledgeSuccess)
+    }
+
+    private fun finishResetAfterWebsiteCleanup(
+        prefs: android.content.SharedPreferences,
+        commandId: String,
+        acknowledgeSuccess: () -> Unit,
+    ) {
+        val finishReset = {
+            if (prefs.getString(PREF_PENDING_TABLET_RESET_COMMAND_ID, null) == commandId) {
+                prefs.edit()
+                    .putString(PREF_LAST_TABLET_RESET_COMMAND_ID, commandId)
+                    .remove(PREF_PENDING_TABLET_RESET_COMMAND_ID)
+                    .commit()
+            }
+            acknowledgeSuccess()
+            Unit
+        }
+        if (!PassengerYoutubeActivity.closeForPassengerReset(finishReset)) {
+            PassengerYoutubeActivity.clearStoredWebsiteSessionData(finishReset)
+        }
     }
 
     private fun resetForNextPassenger() {
@@ -4584,6 +4808,7 @@ class MainActivity : ComponentActivity() {
             .remove("current_rider_name")
             .apply()
         clearMusicSelectionFeedback()
+        clearQueueRequests()
         developerPanelDialog?.dismiss()
         expressiveMusicSearchError = null
         catalogHasMore = false
@@ -4873,6 +5098,132 @@ class MainActivity : ComponentActivity() {
         })
         content.addView(connectionCard, panelParams(top = 12))
 
+        val wifiLoad = WifiQrCode.load(this)
+        val savedWifi = (wifiLoad as? WifiCredentialLoad.Configured)?.credentials
+        val wifiCard = panel()
+        wifiCard.addView(sectionHeading("Guest Wi-Fi", "Enter the network riders may use. The password is encrypted on this tablet and is never read from Android Wi-Fi settings."))
+        if (wifiLoad == WifiCredentialLoad.Unavailable) {
+            wifiCard.addView(text(
+                tr("Saved Wi-Fi details couldn't be read. Re-enter the network details and save them again."),
+                13f,
+                0xFF9A3D20.toInt(),
+            ).apply { setPadding(0, dp(8), 0, dp(2)) })
+        }
+        wifiCard.addView(text("Network name (SSID)", 13f, MUTED, bold = true).apply {
+            setPadding(0, dp(11), 0, dp(4))
+        })
+        val wifiSsid = EditText(this).apply {
+            hint = tr("Wi-Fi network name")
+            contentDescription = tr("Wi-Fi network name")
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            filters = arrayOf(android.text.InputFilter.LengthFilter(64))
+            setSingleLine(true)
+            setText(savedWifi?.ssid.orEmpty())
+            setPadding(dp(14), 0, dp(14), 0)
+            PassengerDisplaySettings.styleTextInput(this@MainActivity, this, radiusDp = 14)
+        }
+        wifiCard.addView(wifiSsid, LinearLayout.LayoutParams(-1, dp(54)))
+        wifiCard.addView(text("Password (leave blank for an open network)", 13f, MUTED, bold = true).apply {
+            setPadding(0, dp(10), 0, dp(4))
+        })
+        val wifiPassword = EditText(this).apply {
+            hint = tr("Wi-Fi password")
+            contentDescription = tr("Wi-Fi password")
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            filters = arrayOf(android.text.InputFilter.LengthFilter(64))
+            setSingleLine(true)
+            transformationMethod = PasswordTransformationMethod.getInstance()
+            setText(savedWifi?.password.orEmpty())
+            setPadding(dp(14), 0, dp(14), 0)
+            PassengerDisplaySettings.styleTextInput(this@MainActivity, this, radiusDp = 14)
+        }
+        wifiCard.addView(wifiPassword, LinearLayout.LayoutParams(-1, dp(54)))
+        wifiCard.addView(primaryButton("Save rider Wi-Fi") {
+            val result = runCatching {
+                WifiQrCode.save(this, wifiSsid.text.toString(), wifiPassword.text.toString())
+            }.getOrNull()
+            when (result?.error) {
+                WifiQrError.EMPTY_SSID -> wifiSsid.error = tr("Enter a network name.")
+                WifiQrError.SSID_TOO_LONG -> wifiSsid.error = tr("Network name must be 32 UTF-8 bytes or fewer.")
+                WifiQrError.SSID_CONTROL_CHARACTER -> wifiSsid.error = tr("Network name cannot contain control characters.")
+                WifiQrError.PASSWORD_LENGTH -> wifiPassword.error = tr("Use 8–63 password bytes or a 64-character hexadecimal key.")
+                WifiQrError.PASSWORD_CONTROL_CHARACTER -> wifiPassword.error = tr("Password cannot contain control characters.")
+                WifiQrError.STORAGE_FAILURE -> Toast.makeText(this, tr("Wi-Fi couldn't be saved on this tablet."), Toast.LENGTH_LONG).show()
+                null -> {
+                    if (result == null) {
+                        Toast.makeText(this, tr("Wi-Fi couldn't be saved on this tablet."), Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(this, tr("Rider Wi-Fi saved."), Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(10) })
+        wifiCard.addView(secondaryButton("Remove rider Wi-Fi") {
+            passengerDialogBuilder()
+                .setTitle(tr("Remove guest Wi-Fi?"))
+                .setMessage(tr("Riders will no longer see a Wi-Fi name, password, or connection QR code."))
+                .setNegativeButton(tr("Cancel"), null)
+                .setPositiveButton(tr("Remove")) { _, _ ->
+                    val cleared = WifiQrCode.clear(this)
+                    wifiSsid.setText("")
+                    wifiPassword.setText("")
+                    Toast.makeText(
+                        this,
+                        if (cleared) tr("Guest Wi-Fi removed.") else tr("Wi-Fi details couldn't be fully removed. Check the setup again."),
+                        if (cleared) Toast.LENGTH_SHORT else Toast.LENGTH_LONG,
+                    ).show()
+                }
+                .show()
+        }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(7) })
+        content.addView(wifiCard, panelParams(top = 12))
+
+        val websiteAppsCard = panel()
+        websiteAppsCard.addView(sectionHeading(
+            tr("Passenger website apps"),
+            tr("Choose which fixed websites appear in the app launcher. Each one stays inside its approved site."),
+        ))
+        val youtubeAppSwitch = Switch(this).apply {
+            text = tr("YouTube")
+            contentDescription = tr("Show YouTube in the passenger app launcher")
+            textSize = scaled(15f)
+            tag = 15f
+            setTextColor(color(INK))
+            isChecked = prefs.getBoolean(PREF_PASSENGER_APP_YOUTUBE_ENABLED, true)
+            setOnCheckedChangeListener { _, enabled ->
+                prefs.edit().putBoolean(PREF_PASSENGER_APP_YOUTUBE_ENABLED, enabled).apply()
+                updateExpressiveScreens()
+            }
+        }
+        websiteAppsCard.addView(youtubeAppSwitch, LinearLayout.LayoutParams(-1, dp(54)).apply {
+            topMargin = dp(8)
+        })
+        websiteAppsCard.addView(text(
+            tr("Opens YouTube in Ride Companion and blocks other websites."),
+            12f,
+            MUTED,
+        ).apply { setPadding(0, 0, 0, dp(6)) })
+        val weatherAppSwitch = Switch(this).apply {
+            text = tr("The Weather Channel")
+            contentDescription = tr("Show The Weather Channel in the passenger app launcher")
+            textSize = scaled(15f)
+            tag = 15f
+            setTextColor(color(INK))
+            isChecked = prefs.getBoolean(PREF_PASSENGER_APP_WEATHER_ENABLED, false)
+            setOnCheckedChangeListener { _, enabled ->
+                prefs.edit().putBoolean(PREF_PASSENGER_APP_WEATHER_ENABLED, enabled).apply()
+                updateExpressiveScreens()
+            }
+        }
+        websiteAppsCard.addView(weatherAppSwitch, LinearLayout.LayoutParams(-1, dp(54)).apply {
+            topMargin = dp(4)
+        })
+        websiteAppsCard.addView(text(
+            tr("Weather only requests location when a passenger opens it. Local weather may be unavailable on older Android versions with precise location permission."),
+            12f,
+            MUTED,
+        ).apply { setPadding(0, 0, 0, 0) })
+        content.addView(websiteAppsCard, panelParams(top = 12))
+
         content.addView(buildScreensaverPanel(), panelParams(top = 12))
         val profilePhotoCard = panel()
         profilePhotoCard.addView(sectionHeading("Driver profile photo", "A real photo makes the passenger welcome feel personal."))
@@ -4959,6 +5310,88 @@ class MainActivity : ComponentActivity() {
         dialog.show()
         refreshTabletConnectionHealth()
         updateConnection(playerConnected)
+    }
+
+    private fun showWifiShareDialog() {
+        val credentials = when (val wifiLoad = WifiQrCode.load(this)) {
+            WifiCredentialLoad.NotConfigured -> {
+                passengerDialogBuilder()
+                    .setTitle(tr("Guest Wi-Fi"))
+                    .setMessage(tr("Your driver hasn't set up guest Wi-Fi yet. Ask them if you need access."))
+                    .setPositiveButton(tr("OK"), null)
+                    .show()
+                return
+            }
+            WifiCredentialLoad.Unavailable -> {
+                passengerDialogBuilder()
+                    .setTitle(tr("Guest Wi-Fi"))
+                    .setMessage(tr("Guest Wi-Fi details couldn't be read. Ask your driver to check the setup."))
+                    .setPositiveButton(tr("OK"), null)
+                    .show()
+                return
+            }
+            is WifiCredentialLoad.Configured -> wifiLoad.credentials
+        }
+
+        val payload = WifiQrCode.validate(credentials.ssid, credentials.password).payload ?: return
+        val qrBitmap = runCatching { WifiQrCode.createBitmap(payload) }.getOrNull()
+        if (qrBitmap == null) {
+            passengerDialogBuilder()
+                .setTitle(tr("Guest Wi-Fi"))
+                .setMessage(tr("The Wi-Fi QR code couldn't be created. You can use the network details below."))
+                .setPositiveButton(tr("OK"), null)
+                .show()
+            return
+        }
+
+        val details = column().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(18), dp(4), dp(18), dp(10))
+            addView(text("Scan to join this network", 16f, INK, bold = true).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(5), 0, dp(10))
+            })
+            addView(ImageView(this@MainActivity).apply {
+                contentDescription = tr("Wi-Fi QR code to join this network")
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setImageBitmap(qrBitmap)
+                background = roundedBackground(Color.WHITE, 14, LINE)
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+            }, LinearLayout.LayoutParams(dp(260), dp(260)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            })
+            addView(text("Network name", 13f, MUTED, bold = true).apply {
+                setPadding(0, dp(12), 0, dp(2))
+            })
+            addView(text(credentials.ssid, 19f, INK, bold = true).apply {
+                setTextIsSelectable(true)
+                setPadding(0, 0, 0, dp(7))
+            })
+            if (credentials.password.isNotEmpty()) {
+                addView(text("Password", 13f, MUTED, bold = true).apply {
+                    setPadding(0, dp(4), 0, dp(2))
+                })
+                addView(text(credentials.password, 18f, INK).apply {
+                    setTextIsSelectable(true)
+                    setPadding(0, 0, 0, dp(6))
+                })
+            } else {
+                addView(text("This is an open network. No password is required.", 14f, MUTED).apply {
+                    setPadding(0, dp(6), 0, 0)
+                })
+            }
+        }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(details)
+        }
+        val dialog = passengerDialogBuilder()
+            .setTitle(tr("Guest Wi-Fi"))
+            .setView(scroll)
+            .setPositiveButton(tr("Done"), null)
+            .create()
+        dialog.setOnDismissListener { if (!qrBitmap.isRecycled) qrBitmap.recycle() }
+        dialog.show()
     }
 
     private fun requestPresenceDetection(control: Switch) {
@@ -6269,6 +6702,9 @@ class MainActivity : ComponentActivity() {
         private const val DEVELOPER_PIN_HASH_KEY = "tablet_driver_pin_hash"
         private const val RECENT_SEARCHES_KEY = "music_recent_searches"
         private const val MAX_MUSIC_SEARCH_LENGTH = 80
+        private const val MAX_PENDING_QUEUE_REQUESTS = 8
+        private const val QUEUE_REQUEST_TIMEOUT_MS = 15_000L
+        private const val QUEUE_FEEDBACK_DURATION_MS = 6_000L
         // Fill the passenger search with several small Bluetooth pages. Keeping
         // each page small leaves room for album-art bytes in the bridge packet.
         private const val INITIAL_SEARCH_RESULT_COUNT = 12
@@ -6278,6 +6714,8 @@ class MainActivity : ComponentActivity() {
         private const val PREF_NIGHT_END = "night_end_minute"
         private const val PREF_NIGHT_BRIGHTNESS = "night_brightness"
         private const val PRESENCE_DETECTION_ENABLED = "presence_detection_enabled"
+        private const val PREF_PASSENGER_APP_YOUTUBE_ENABLED = "passenger_app_youtube_enabled"
+        private const val PREF_PASSENGER_APP_WEATHER_ENABLED = "passenger_app_weather_enabled"
         private const val NIGHT_DISPLAY_CHECK_MS = 60_000L
         private const val NIGHT_PHOTO_ALPHA = 0.72f
         private const val REQUEST_CAMERA_PRESENCE = 93
@@ -6315,6 +6753,7 @@ class MainActivity : ComponentActivity() {
         private const val PREF_LAST_RIDER_REQUEST_ID = "tablet_last_rider_request_id"
         private const val PREF_LAST_DRIVER_REPLY_TEXT = "tablet_last_driver_reply_text"
         private const val PREF_LAST_TABLET_RESET_COMMAND_ID = "tablet_last_reset_command_id"
+        private const val PREF_PENDING_TABLET_RESET_COMMAND_ID = "tablet_pending_reset_command_id"
         private const val LEGACY_RESET_MAX_AGE_MS = 6_000L
         private const val RESET_COMMAND_CLOCK_SKEW_MS = 1_000L
         private const val MAX_DRIVER_REPLY_LENGTH = 500

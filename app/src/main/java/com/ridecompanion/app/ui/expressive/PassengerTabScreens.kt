@@ -95,6 +95,7 @@ data class PassengerHomeActions(
     val onSearchQuickPick: (PassengerQuickPick) -> Unit,
     val onToggleQuietMode: () -> Unit,
     val onOpenRestMode: () -> Unit,
+    val onOpenWifi: () -> Unit,
 )
 
 data class PassengerNowPlayingUi(
@@ -184,6 +185,7 @@ data class PassengerComfortActions(
     val onPreferenceSelected: (groupId: String, choiceId: String) -> Unit,
     val onSendPreferences: () -> Unit,
     val onClearChoices: () -> Unit,
+    val onOpenWifi: () -> Unit,
 )
 
 data class PassengerProfileFact(val label: String, val value: String)
@@ -304,6 +306,17 @@ fun PassengerHomeScreen(
                 HomeShortcut(copy, "Comfort", "Share your preferences or request help", onClick = { actions.onOpenTab(PassengerTab.COMFORT) })
                 HomeShortcut(copy, "Games & breaks", "Play a quick game or take a quiet break", onClick = { actions.onOpenTab(PassengerTab.FUN) })
                 HomeShortcut(copy, "Local tips and ride information", "A little local context for your trip.", onClick = { actions.onOpenTab(PassengerTab.INFO) })
+            }
+        }
+        item {
+            FilledTonalButton(
+                onClick = actions.onOpenWifi,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 66.dp),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(copy.text("Need Wi-Fi? Tap here"), style = MaterialTheme.typography.titleMedium)
+                    Text(copy.text("See the network name, password, and QR code."), style = MaterialTheme.typography.bodyMedium)
+                }
             }
         }
         state.weather?.let { weather ->
@@ -660,6 +673,17 @@ fun PassengerComfortScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item { ScreenHeading(copy.text("Make yourself comfortable"), copy.text("Choose what works for you")) }
+        item {
+            FilledTonalButton(
+                onClick = actions.onOpenWifi,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 66.dp),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(copy.text("Need Wi-Fi? Tap here"), style = MaterialTheme.typography.titleMedium)
+                    Text(copy.text("See the network name, password, and QR code."), style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(copy.text("Need a hand?"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)

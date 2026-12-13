@@ -51,6 +51,7 @@ import androidx.media3.session.MediaController as Media3Controller
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
 import android.util.Base64
 import com.google.common.util.concurrent.ListenableFuture
@@ -984,6 +985,10 @@ class PixelBridgeService : Service() {
                     cancelCatalogRequest()
                     playItem(command.optString("id", ""))
                 }
+                "queueItem" -> addSearchResultToQueue(
+                    wireId = command.optString("id", ""),
+                    requestId = command.optString("requestId", "").take(48),
+                )
                 "riderRequest" -> {
                     val requestId = command.optString("requestId").take(48)
                     val (delivered, message) = notifyPassengerRequest(
@@ -1067,6 +1072,40 @@ class PixelBridgeService : Service() {
             connectedBrowser.isCommandAvailable(Media3Player.COMMAND_PLAY_PAUSE)
     }
 
+    private fun addSearchResultToQueue(wireId: String, requestId: String) {
+        if (requestId.isBlank()) return
+        val browser = libraryBrowser
+        val action = "com.music.bitchord.action.RIDE_COMPANION_ADD_TO_QUEUE"
+        val command = SessionCommand(action, Bundle.EMPTY)
+        val mediaId = resolveNativeMediaId(wireId)
+        if (!isAuthorizedBitChordBrowser(browser) || mediaId.isNullOrBlank() ||
+            !checkNotNull(browser).availableSessionCommands.contains(command)
+        ) {
+            publishQueueResult(requestId, added = false)
+            return
+        }
+
+        val arguments = Bundle().apply { putString("mediaId", mediaId) }
+        try {
+            listen(checkNotNull(browser).sendCustomCommand(command, arguments), { result ->
+                publishQueueResult(requestId, added = result.resultCode == SessionResult.RESULT_SUCCESS)
+            }, { error ->
+                Log.w(TAG, "BitChord rejected a Ride Companion queue request", error)
+                publishQueueResult(requestId, added = false)
+            })
+        } catch (error: Exception) {
+            Log.w(TAG, "Couldn't send a Ride Companion queue request", error)
+            publishQueueResult(requestId, added = false)
+        }
+    }
+
+    private fun publishQueueResult(requestId: String, added: Boolean) {
+        publish(JSONObject()
+            .put("kind", "queueResult")
+            .put("requestId", requestId.take(48))
+            .put("added", added))
+    }
+
     private fun controlPlayback(action: String) {
         // This is the same connected Media3 browser used for search and song
         // selection. Prefer it over the legacy session snapshot, which can
@@ -1100,19 +1139,23 @@ class PixelBridgeService : Service() {
     private fun sendBrowserPlaybackCommand(browser: Media3Browser?, action: String): Boolean {
         if (!isAuthorizedBitChordBrowser(browser)) return false
         val connectedBrowser = checkNotNull(browser)
-        val command = when (action) {
-            "play", "pause", "toggle" -> Media3Player.COMMAND_PLAY_PAUSE
-            "next" -> Media3Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM
-            "previous" -> Media3Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM
+        val canSkipNextItem = connectedBrowser.isCommandAvailable(Media3Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+        val canSkipNext = connectedBrowser.isCommandAvailable(Media3Player.COMMAND_SEEK_TO_NEXT)
+        val canSkipPreviousItem = connectedBrowser.isCommandAvailable(Media3Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+        val canSkipPrevious = connectedBrowser.isCommandAvailable(Media3Player.COMMAND_SEEK_TO_PREVIOUS)
+        val commandAvailable = when (action) {
+            "play", "pause", "toggle" -> connectedBrowser.isCommandAvailable(Media3Player.COMMAND_PLAY_PAUSE)
+            "next" -> canSkipNextItem || canSkipNext
+            "previous" -> canSkipPreviousItem || canSkipPrevious
             else -> return false
         }
-        if (!connectedBrowser.isCommandAvailable(command)) return false
+        if (!commandAvailable) return false
         when (action) {
             "play" -> connectedBrowser.play()
             "pause" -> connectedBrowser.pause()
             "toggle" -> if (connectedBrowser.isPlaying) connectedBrowser.pause() else connectedBrowser.play()
-            "next" -> connectedBrowser.seekToNextMediaItem()
-            "previous" -> connectedBrowser.seekToPreviousMediaItem()
+            "next" -> if (canSkipNextItem) connectedBrowser.seekToNextMediaItem() else connectedBrowser.seekToNext()
+            "previous" -> if (canSkipPreviousItem) connectedBrowser.seekToPreviousMediaItem() else connectedBrowser.seekToPrevious()
         }
         return true
     }

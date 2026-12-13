@@ -26,8 +26,8 @@ android {
         applicationId = "com.ridecompanion.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 70
-        versionName = "0.5.64"
+        versionCode = 71
+        versionName = "0.5.65"
     }
 
 
@@ -75,6 +75,7 @@ dependencies {
     implementation("androidx.work:work-runtime:2.12.0")
     // Media3 provides the Android Auto library and playback interface used by BitChord.
     implementation("androidx.media3:media3-session:1.10.1")
+    implementation("com.google.zxing:core:3.5.4")
 
     val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
@@ -82,4 +83,5 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
     debugImplementation("androidx.compose.ui:ui-tooling")
+    testImplementation("junit:junit:4.13.2")
 }
