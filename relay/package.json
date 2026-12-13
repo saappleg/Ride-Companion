@@ -1,0 +1,15 @@
+{
+  "name": "ride-companion-music-relay",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --config wrangler.jsonc",
+    "typecheck": "tsc --noEmit",
+    "deploy": "wrangler deploy --config wrangler.jsonc"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261210.1",
+    "typescript": "5.9.3",
+    "wrangler": "4.173.1"
+  }
+}

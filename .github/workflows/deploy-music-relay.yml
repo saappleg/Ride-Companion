@@ -1,0 +1,82 @@
+name: Deploy music relay
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "relay/**"
+      - ".github/workflows/deploy-music-relay.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: ride-companion-music-relay-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Typecheck and deploy relay
+    if: vars.RIDE_COMPANION_MUSIC_RELAY_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Validate dispatch branch and Cloudflare credentials
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::The music relay can only be deployed from main."
+            exit 1
+          fi
+          if [[ -z "$CLOUDFLARE_API_TOKEN" || -z "$CLOUDFLARE_ACCOUNT_ID" ]]; then
+            echo "::error::Set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID in repository Actions secrets."
+            exit 1
+          fi
+
+      - name: Install relay dependencies
+        working-directory: relay
+        run: npm ci
+
+      - name: Typecheck relay
+        working-directory: relay
+        run: npm run typecheck
+
+      - name: Deploy Worker and publish relay URL
+        working-directory: relay
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          deploy_log="$RUNNER_TEMP/ride-companion-music-relay-deploy.log"
+          if ! npm run deploy 2>&1 | tee "$deploy_log"; then
+            echo "::error::Cloudflare Worker deployment failed."
+            exit 1
+          fi
+
+          relay_url="$(grep -Eo 'https://[A-Za-z0-9.-]+\.workers\.dev' "$deploy_log" | tail -n 1 || true)"
+          if [[ ! "$relay_url" =~ ^https://[A-Za-z0-9.-]+\.workers\.dev$ ]]; then
+            echo "::error::Could not read the deployed workers.dev URL from Wrangler output."
+            exit 1
+          fi
+          if ! curl --fail --silent --show-error "$relay_url/health" | jq --exit-status '.status == "ok"' >/dev/null; then
+            echo "::error::The deployed music relay failed its health check."
+            exit 1
+          fi
+          echo "relay_url=$relay_url" >> "$GITHUB_OUTPUT"
+          echo "Deployed relay URL: $relay_url"
+
+          if gh variable set RIDE_COMPANION_MUSIC_RELAY_URL --body "$relay_url" --repo "$GITHUB_REPOSITORY"; then
+            echo "Repository Actions variable RIDE_COMPANION_MUSIC_RELAY_URL updated."
+          else
+            echo "::warning::Set repository Actions variable RIDE_COMPANION_MUSIC_RELAY_URL to $relay_url manually."
+          fi

@@ -33,6 +33,7 @@ jobs:
 
       - name: Build and verify both signed APKs
         env:
+          RIDE_COMPANION_MUSIC_RELAY_URL: ${{ vars.RIDE_COMPANION_MUSIC_RELAY_URL }}
           ANDROID_SIGNING_KEYSTORE_PATH: ${{ runner.temp }}/ride-companion-5389.keystore
           ANDROID_SIGNING_KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
           ANDROID_SIGNING_ALT_KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_ALT_KEYSTORE_BASE64 }}
@@ -54,6 +55,15 @@ jobs:
               exit 1
             fi
           done
+
+          if [[ ! "$RIDE_COMPANION_MUSIC_RELAY_URL" =~ ^https://[A-Za-z0-9.-]+\.workers\.dev$ ]]; then
+            echo "::error::Set the RIDE_COMPANION_MUSIC_RELAY_URL Actions variable to the deployed HTTPS workers.dev origin."
+            exit 1
+          fi
+          if ! curl --fail --silent --show-error "$RIDE_COMPANION_MUSIC_RELAY_URL/health" | jq --exit-status '.status == "ok"' >/dev/null; then
+            echo "::error::The configured music relay health check failed. Deploy the relay before publishing the app release."
+            exit 1
+          fi
 
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           if [ -z "$sdk_root" ]; then

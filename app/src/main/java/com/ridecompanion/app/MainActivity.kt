@@ -275,6 +275,17 @@ class MainActivity : ComponentActivity() {
     private var currentTrackArtist = "Open Music to browse BitChord"
     private var currentTrackArtwork = ""
     private var currentTrackArtworkBitmap: android.graphics.Bitmap? = null
+    private var remoteNowPlayingArtwork = ""
+    private val remoteCatalogArtwork = linkedMapOf<String, String>()
+    private var passengerMusicRemoteClient: PassengerMusicRemoteClient? = null
+    private var passengerMusicRemoteStatus = PassengerMusicRemoteStatus.DISABLED
+    private var passengerMusicRemoteQr: android.graphics.Bitmap? = null
+    private var passengerMusicRemoteQrImage: androidx.compose.ui.graphics.ImageBitmap? = null
+    private var remoteMusicResultOffset = 0
+    private var lastPassengerMusicRemoteState: String? = null
+    private val processedRemoteMusicCommandResults = linkedMapOf<String, Pair<Boolean, String>>()
+    private val passengerMusicRemoteHandler = Handler(Looper.getMainLooper())
+    private val passengerMusicRemoteStateUpdate = Runnable { publishPassengerMusicRemoteState() }
     @Volatile private var trackArtworkGeneration = 0
     private var currentTrackPlaying = false
     private var currentTrackPlaybackError = false
@@ -565,6 +576,7 @@ class MainActivity : ComponentActivity() {
         applySavedBrightness()
         tabletBleClient = TabletBleClient(this) { payload -> renderPlayerState(payload) }
         if (hasBluetoothPermissions(advertise = false)) tabletBleClient?.connectSaved()
+        startPassengerMusicRemoteSession()
     }
 
     private fun buildPassengerScreen(): View {
@@ -658,6 +670,11 @@ class MainActivity : ComponentActivity() {
                                     isNightMode = PassengerDisplaySettings.isNightMode(this@MainActivity),
                                     languageCode = currentLanguageCode(),
                                     compact = compact,
+                                    remoteQr = passengerMusicRemoteQrImage.takeIf {
+                                        passengerMusicRemoteStatus == PassengerMusicRemoteStatus.CONNECTED
+                                    },
+                                    remoteStatus = passengerMusicRemoteStatusText(),
+                                    remoteHint = passengerMusicRemoteHintText(),
                                 ),
                                 copy = expressiveDockCopy(),
                                 actions = PassengerDockActions(
@@ -682,11 +699,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        contentFrame.addView(mediaPanel, FrameLayout.LayoutParams(dp(sidePanelWidthDp), -1, Gravity.START or Gravity.TOP).apply {
-            marginStart = dp(80)
-        })
         contentFrame.addView(tabContentHost, FrameLayout.LayoutParams(-1, -1).apply {
-            marginStart = dp(80 + sidePanelWidthDp + 8)
+            marginStart = dp(80)
+            marginEnd = dp(sidePanelWidthDp + 16)
+        })
+        contentFrame.addView(mediaPanel, FrameLayout.LayoutParams(
+            dp(sidePanelWidthDp),
+            -1,
+            Gravity.END or Gravity.TOP,
+        ).apply {
             marginEnd = dp(8)
         })
         shell.addView(contentFrame, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -1229,6 +1250,347 @@ class MainActivity : ComponentActivity() {
 
     private fun updateExpressiveScreens() {
         expressiveRevision.intValue++
+        schedulePassengerMusicRemoteState()
+    }
+
+    private fun startPassengerMusicRemoteSession() {
+        if (!isTablet || phoneTabletPreviewMode) return
+        val relayUrl = BuildConfig.MUSIC_REMOTE_RELAY_URL
+        val client = passengerMusicRemoteClient ?: PassengerMusicRemoteClient(
+            relayBaseUrl = relayUrl,
+            onStatusChanged = { status ->
+                passengerMusicRemoteStatus = status
+                updateExpressiveScreens()
+            },
+            onPayload = { payload ->
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) handlePassengerMusicRemotePayload(payload)
+                }
+            },
+        ).also { passengerMusicRemoteClient = it }
+
+        remoteMusicResultOffset = 0
+        lastPassengerMusicRemoteState = null
+        val link = runCatching { client.startNewSession() }
+            .onFailure { Log.w(TAG, "Could not start the passenger music remote session.", it) }
+            .getOrNull()
+        passengerMusicRemoteQr?.let { if (!it.isRecycled) it.recycle() }
+        passengerMusicRemoteQr = null
+        passengerMusicRemoteQrImage = null
+        if (link != null) {
+            runCatching { WifiQrCode.createBitmap(link, size = 400) }
+                .onSuccess { bitmap ->
+                    passengerMusicRemoteQr = bitmap
+                    passengerMusicRemoteQrImage = bitmap.asImageBitmap()
+                }
+                .onFailure { Log.w(TAG, "Could not create the passenger music remote QR code", it) }
+        }
+        passengerMusicRemoteStatus = when {
+            relayUrl.isBlank() -> PassengerMusicRemoteStatus.DISABLED
+            link == null -> PassengerMusicRemoteStatus.DISCONNECTED
+            else -> PassengerMusicRemoteStatus.CONNECTING
+        }
+        updateExpressiveScreens()
+    }
+
+    private fun renewPassengerMusicRemoteSession() {
+        passengerMusicRemoteClient?.revokeSession()
+        passengerMusicRemoteQr?.let { if (!it.isRecycled) it.recycle() }
+        passengerMusicRemoteQr = null
+        passengerMusicRemoteQrImage = null
+        remoteMusicResultOffset = 0
+        processedRemoteMusicCommandResults.clear()
+        startPassengerMusicRemoteSession()
+    }
+
+    private fun passengerMusicRemoteStatusText(): String = when (passengerMusicRemoteStatus) {
+        PassengerMusicRemoteStatus.DISABLED -> tr("Phone music control isn't configured in this build.")
+        PassengerMusicRemoteStatus.CONNECTING -> tr("Connecting to the mobile-data music remote…")
+        PassengerMusicRemoteStatus.CONNECTED -> tr("Cellular music remote is ready.")
+        PassengerMusicRemoteStatus.DISCONNECTED -> tr("Reconnecting to the music remote…")
+        PassengerMusicRemoteStatus.SESSION_ENDED -> tr("This music remote has ended. Reset the passenger session to create a new QR.")
+    }
+
+    private fun passengerMusicRemoteHintText(): String = when {
+        passengerMusicRemoteStatus == PassengerMusicRemoteStatus.SESSION_ENDED ->
+            tr("Reset the passenger session to start a fresh phone remote.")
+        BuildConfig.MUSIC_REMOTE_RELAY_URL.isBlank() -> tr("Install a release configured with the music relay to enable phone control.")
+        passengerMusicRemoteStatus != PassengerMusicRemoteStatus.CONNECTED -> tr("The QR appears after the secure connection is ready.")
+        passengerMusicRemoteQrImage == null -> tr("The music-control QR code couldn't be created. Reset the passenger session to try again.")
+        else -> tr("Your phone uses its own mobile data. No Wi-Fi connection is needed.")
+    }
+
+    private fun schedulePassengerMusicRemoteState() {
+        if (!isTablet || phoneTabletPreviewMode || passengerMusicRemoteClient == null) return
+        passengerMusicRemoteHandler.removeCallbacks(passengerMusicRemoteStateUpdate)
+        passengerMusicRemoteHandler.postDelayed(passengerMusicRemoteStateUpdate, REMOTE_STATE_DEBOUNCE_MS)
+    }
+
+    private fun publishPassengerMusicRemoteState(force: Boolean = false) {
+        val client = passengerMusicRemoteClient ?: return
+        if (!isTablet || phoneTabletPreviewMode || !client.isConnected()) return
+
+        val allItems = filteredCatalogItems()
+        remoteMusicResultOffset = remoteMusicResultOffset.coerceIn(0, allItems.size)
+        val pageItems = allItems.drop(remoteMusicResultOffset).take(REMOTE_MUSIC_PAGE_SIZE)
+        val encodedItems = org.json.JSONArray()
+        var remainingArtworkChars = MAX_REMOTE_ARTWORK_TOTAL_CHARS
+        val nowPlayingArtwork = remoteNowPlayingArtwork.takeIf { it.length <= remainingArtworkChars }.orEmpty()
+        remainingArtworkChars -= nowPlayingArtwork.length
+        pageItems.forEach { item ->
+            val key = catalogItemKey(item)
+            val mediaId = item.optString("id").ifBlank { key }
+            if (key.isBlank() || mediaId.length > MAX_REMOTE_MEDIA_ID_CHARS) return@forEach
+            val type = item.optString("type").ifBlank {
+                if (item.optBoolean("browsable")) "Collection" else "Song"
+            }.take(MAX_REMOTE_TYPE_CHARS)
+            val artwork = remoteCatalogArtwork[key].orEmpty().takeIf {
+                it.isNotBlank() && it.length <= remainingArtworkChars
+            }.orEmpty()
+            remainingArtworkChars -= artwork.length
+            encodedItems.put(
+                JSONObject()
+                    .put("id", key)
+                    .put("title", item.optString("title").ifBlank { "Untitled" }.take(MAX_REMOTE_TEXT_CHARS))
+                    .put("subtitle", item.optString("subtitle").take(MAX_REMOTE_SUBTITLE_CHARS))
+                    .put("type", type)
+                    .put("artwork", artwork)
+                    .put("browsable", item.optBoolean("browsable"))
+                    .put("playable", item.optBoolean("playable")),
+            )
+        }
+        val category = when (catalogFilter) {
+            "Songs" -> "songs"
+            "Artists" -> "artists"
+            "Albums" -> "albums"
+            "Playlists" -> "playlists"
+            else -> "all"
+        }
+        val connection = when {
+            !playerConnected -> "disconnected"
+            !musicAvailable -> "waiting"
+            else -> "connected"
+        }
+        val message = when {
+            expressiveMusicSearchError != null -> tr(expressiveMusicSearchError.orEmpty())
+            musicSelectionMessage != null -> tr(musicSelectionMessage.orEmpty())
+            queueFeedbackMessage != null -> tr(queueFeedbackMessage.orEmpty())
+            expressiveMusicMessage != null -> tr(expressiveMusicMessage.orEmpty())
+            catalogLoading -> tr(if (catalogParent.startsWith("search:")) "Searching music…" else "Loading the music library…")
+            pageItems.isEmpty() && catalogItems.isEmpty() && catalogParent.startsWith("search:") ->
+                tr("No matches. Try another spelling or browse the library.")
+            pageItems.isEmpty() -> tr("No results in this category. Choose All or show more results.")
+            else -> ""
+        }.take(MAX_REMOTE_MESSAGE_CHARS)
+        val state = JSONObject()
+            .put("v", REMOTE_PROTOCOL_VERSION)
+            .put("type", "state")
+            .put(
+                "payload",
+                JSONObject()
+                    .put("language", currentLanguageCode())
+                    .put("connection", connection)
+                    .put(
+                        "nowPlaying",
+                        JSONObject()
+                            .put("title", currentTrackTitle.take(MAX_REMOTE_TEXT_CHARS))
+                            .put("artist", currentTrackArtist.take(MAX_REMOTE_SUBTITLE_CHARS))
+                            .put("isPlaying", currentTrackPlaying)
+                            .put("artwork", nowPlayingArtwork)
+                    )
+                    .put("query", musicSearchDraft.take(MAX_MUSIC_SEARCH_LENGTH))
+                    .put("category", category)
+                    .put("offset", remoteMusicResultOffset)
+                    .put("loading", catalogLoading)
+                    .put("hasMore", remoteMusicResultOffset + pageItems.size < allItems.size || catalogHasMore)
+                    .put("message", message)
+                    .put("error", expressiveMusicSearchError?.let { tr(it).take(MAX_REMOTE_MESSAGE_CHARS) }.orEmpty())
+                    .put("items", encodedItems),
+            )
+        val serializedState = state.toString()
+        if (!force && serializedState == lastPassengerMusicRemoteState) return
+        if (client.send(state)) lastPassengerMusicRemoteState = serializedState
+    }
+
+    private fun handlePassengerMusicRemotePayload(payload: JSONObject) {
+        when (payload.optString("type")) {
+            "connected" -> schedulePassengerMusicRemoteState()
+            "command" -> handlePassengerMusicRemoteCommand(payload)
+        }
+    }
+
+    private fun handlePassengerMusicRemoteCommand(command: JSONObject) {
+        val commandId = command.optString("id").trim()
+        if (commandId.length !in 1..MAX_REMOTE_COMMAND_ID_CHARS ||
+            commandId.any { !(it.isLetterOrDigit() || it == '_' || it == '-') }
+        ) return
+        val previousResult = processedRemoteMusicCommandResults[commandId]
+        if (previousResult != null) {
+            sendPassengerMusicRemoteAck(commandId, previousResult.first, previousResult.second, remember = false)
+            return
+        }
+
+        val action = command.optString("action").trim().lowercase()
+        if (action == "state") {
+            sendPassengerMusicRemoteAck(commandId, true, "Current music shown.")
+            publishPassengerMusicRemoteState(force = true)
+            return
+        }
+        if (!playerConnected) {
+            sendPassengerMusicRemoteAck(commandId, false, "BitChord isn't connected to the tablet.")
+            return
+        }
+
+        when (action) {
+            "search" -> {
+                val query = command.optString("query").trim().replace(Regex("\\s+"), " ")
+                    .take(MAX_MUSIC_SEARCH_LENGTH)
+                if (query.isBlank()) {
+                    sendPassengerMusicRemoteAck(commandId, false, "Enter a song, artist, album, or playlist.")
+                    return
+                }
+                remoteMusicResultOffset = 0
+                musicSearchDraft = query
+                searchField?.setText(query)
+                searchMusic(query)
+                sendPassengerMusicRemoteAck(commandId, true, "Searching BitChord.")
+            }
+            "category" -> {
+                val category = command.optString("category").ifBlank { command.optString("query") }.trim()
+                val filter = when (category.lowercase()) {
+                    "all" -> "All"
+                    "song", "songs" -> "Songs"
+                    "artist", "artists" -> "Artists"
+                    "album", "albums" -> "Albums"
+                    "playlist", "playlists" -> "Playlists"
+                    else -> {
+                        sendPassengerMusicRemoteAck(commandId, false, "Choose All, songs, artists, albums, or playlists.")
+                        return
+                    }
+                }
+                remoteMusicResultOffset = 0
+                catalogFilter = filter
+                updateCatalogFilterStyles()
+                renderCatalogItems()
+                updateExpressiveScreens()
+                sendPassengerMusicRemoteAck(commandId, true, "Music results updated.")
+            }
+            "more" -> {
+                if (catalogLoading) {
+                    sendPassengerMusicRemoteAck(commandId, false, "Music is still loading.")
+                    return
+                }
+                val results = filteredCatalogItems()
+                val nextOffset = (remoteMusicResultOffset + REMOTE_MUSIC_PAGE_SIZE).coerceAtMost(results.size)
+                if (nextOffset > remoteMusicResultOffset) remoteMusicResultOffset = nextOffset
+                if (remoteMusicResultOffset >= results.size && catalogHasMore) {
+                    moreResults()
+                } else {
+                    updateExpressiveScreens()
+                }
+                sendPassengerMusicRemoteAck(commandId, true, "More results requested.")
+            }
+            "browseback" -> {
+                if (catalogStack.isEmpty()) {
+                    sendPassengerMusicRemoteAck(commandId, false, "You're already at the top of the music library.")
+                    return
+                }
+                remoteMusicResultOffset = 0
+                browseBack()
+                sendPassengerMusicRemoteAck(commandId, true, "Opened the previous music list.")
+            }
+            "browse" -> {
+                val item = findRemoteMusicItem(command.optString("itemId"))
+                val id = item?.optString("id").orEmpty()
+                if (item == null || id.isBlank() || !item.optBoolean("browsable")) {
+                    sendPassengerMusicRemoteAck(commandId, false, "That music collection isn't available now.")
+                    return
+                }
+                remoteMusicResultOffset = 0
+                clearMusicSelectionFeedback()
+                catalogStack.add(catalogParent)
+                sendBrowse(id, 0)
+                sendPassengerMusicRemoteAck(commandId, true, "Opening the music collection.")
+            }
+            "play", "queue" -> {
+                val item = findRemoteMusicItem(command.optString("itemId"))
+                val id = item?.optString("id").orEmpty()
+                val type = item?.optString("type").orEmpty()
+                val isSong = type.equals("song", true) || type.equals("track", true) ||
+                    (type.isBlank() && item?.optBoolean("browsable") != true)
+                if (item == null || id.isBlank() || !item.optBoolean("playable") || !isSong) {
+                    sendPassengerMusicRemoteAck(commandId, false, "Choose a playable song first.")
+                    return
+                }
+                val accepted = if (action == "play") {
+                    playMusicItem(id, item.optString("title"))
+                } else {
+                    queueMusicItem(id)
+                }
+                val message = when {
+                    !accepted -> "Couldn't send the music request. Ask your driver."
+                    action == "play" -> "Song request queued for delivery."
+                    else -> "Queue request queued for delivery."
+                }
+                sendPassengerMusicRemoteAck(commandId, accepted, message)
+            }
+            "previous", "toggle", "next" -> {
+                if (!musicAvailable) {
+                    sendPassengerMusicRemoteAck(commandId, false, "Music controls are temporarily unavailable.")
+                    return
+                }
+                val queued = sendControl(action)
+                sendPassengerMusicRemoteAck(
+                    commandId,
+                    queued,
+                    if (queued) "Playback control queued for delivery."
+                    else "Couldn't queue the playback control. Ask your driver.",
+                )
+            }
+            else -> sendPassengerMusicRemoteAck(commandId, false, "That music action isn't supported.")
+        }
+    }
+
+    private fun findRemoteMusicItem(key: String): JSONObject? =
+        key.takeIf { it.isNotBlank() && it.length <= MAX_REMOTE_MEDIA_ID_CHARS }
+            ?.let { id -> catalogItems.firstOrNull { catalogItemKey(it) == id } }
+
+    private fun sendPassengerMusicRemoteAck(
+        commandId: String,
+        ok: Boolean,
+        message: String,
+        remember: Boolean = true,
+    ) {
+        if (remember && commandId.isNotBlank()) {
+            processedRemoteMusicCommandResults[commandId] = ok to message
+            while (processedRemoteMusicCommandResults.size > MAX_REMOTE_COMMAND_HISTORY) {
+                processedRemoteMusicCommandResults.remove(processedRemoteMusicCommandResults.keys.first())
+            }
+        }
+        passengerMusicRemoteClient?.send(
+            JSONObject()
+                .put("v", REMOTE_PROTOCOL_VERSION)
+                .put("type", "ack")
+                .put("id", commandId.take(MAX_REMOTE_COMMAND_ID_CHARS))
+                .put("ok", ok)
+                .put("message", message.take(MAX_REMOTE_MESSAGE_CHARS)),
+        )
+    }
+
+    private fun encodeRemoteMusicArtwork(source: android.graphics.Bitmap): String {
+        val scale = minOf(1f, REMOTE_ARTWORK_MAX_EDGE_PX.toFloat() / maxOf(source.width, source.height).coerceAtLeast(1))
+        val width = (source.width * scale).toInt().coerceAtLeast(1)
+        val height = (source.height * scale).toInt().coerceAtLeast(1)
+        val thumbnail = if (width == source.width && height == source.height) source
+        else android.graphics.Bitmap.createScaledBitmap(source, width, height, true)
+        return try {
+            ByteArrayOutputStream().use { output ->
+                if (!thumbnail.compress(android.graphics.Bitmap.CompressFormat.JPEG, REMOTE_ARTWORK_JPEG_QUALITY, output)) return ""
+                Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
+            }
+        } finally {
+            if (thumbnail !== source) thumbnail.recycle()
+        }
     }
 
     private fun passengerTabName(tab: PassengerTab): String = when (tab) {
@@ -1273,6 +1635,11 @@ class MainActivity : ComponentActivity() {
         moreControlsDescription = tr("More display controls"),
         emptyTrackTitle = tr("Choose your music"),
         emptyTrackArtist = tr("Open Music to browse BitChord"),
+        remoteTitle = tr("Music remote"),
+        remotePrompt = if (passengerMusicRemoteStatus == PassengerMusicRemoteStatus.CONNECTED && passengerMusicRemoteQrImage != null) {
+            tr("Want to control music with your phone? Scan here.")
+        } else "",
+        remoteOfflineHint = tr("Your phone uses its own mobile data. No Wi-Fi connection is needed."),
     )
 
     private fun expressiveSideRailCopy() = PassengerSideRailCopy(
@@ -1527,6 +1894,8 @@ class MainActivity : ComponentActivity() {
             try {
                 catalogArtworkExecutor.execute {
                     val bitmap = decodeCatalogArtwork(encoded)
+                    val remoteArtwork = if (BuildConfig.MUSIC_REMOTE_RELAY_URL.isBlank()) ""
+                    else bitmap?.let(::encodeRemoteMusicArtwork).orEmpty()
                     runOnUiThread {
                         expressiveCatalogArtworkPending.remove(key)
                         if (bitmap == null) return@runOnUiThread
@@ -1534,6 +1903,12 @@ class MainActivity : ComponentActivity() {
                         if (isFinishing || isDestroyed || !stillPresent) {
                             bitmap.recycle()
                             return@runOnUiThread
+                        }
+                        if (remoteArtwork.isNotBlank()) {
+                            remoteCatalogArtwork[key] = remoteArtwork
+                            while (remoteCatalogArtwork.size > MAX_REMOTE_CATALOG_ARTWORK_ITEMS) {
+                                remoteCatalogArtwork.remove(remoteCatalogArtwork.keys.first())
+                            }
                         }
                         expressiveCatalogArtwork[key] = bitmap.asImageBitmap()
                         while (expressiveCatalogArtwork.size > MAX_EXPRESSIVE_ARTWORK_ITEMS) {
@@ -1868,6 +2243,7 @@ class MainActivity : ComponentActivity() {
         val generation = ++trackArtworkGeneration
         // Remove the previous song's cover before decoding the next one.
         currentTrackArtworkBitmap = null
+        remoteNowPlayingArtwork = ""
         renderTrackArtworkViews()
         if (encoded.isBlank()) {
             updateExpressiveScreens()
@@ -1877,11 +2253,14 @@ class MainActivity : ComponentActivity() {
             catalogArtworkExecutor.execute {
                 if (generation != trackArtworkGeneration) return@execute
                 val bitmap = decodeCatalogArtwork(encoded) ?: return@execute
+                val remoteArtwork = if (BuildConfig.MUSIC_REMOTE_RELAY_URL.isBlank()) ""
+                else encodeRemoteMusicArtwork(bitmap)
                 runOnUiThread {
                     if (isFinishing || isDestroyed || generation != trackArtworkGeneration) {
                         bitmap.recycle()
                     } else {
                         currentTrackArtworkBitmap = bitmap
+                        remoteNowPlayingArtwork = remoteArtwork
                         renderTrackArtworkViews()
                         updateExpressiveScreens()
                     }
@@ -4196,6 +4575,7 @@ class MainActivity : ComponentActivity() {
 
     private fun setCatalogFilter(filter: String) {
         catalogFilter = filter
+        remoteMusicResultOffset = 0
         updateCatalogFilterStyles()
         renderCatalogItems()
         updateExpressiveScreens()
@@ -4351,33 +4731,43 @@ class MainActivity : ComponentActivity() {
             .show()
     }
 
-    private fun playMusicItem(mediaId: String, title: String) {
+    private fun playMusicItem(mediaId: String, title: String): Boolean {
         if (!playerConnected) {
             Toast.makeText(this, tr("Music is unavailable right now."), Toast.LENGTH_SHORT).show()
-            return
+            return false
+        }
+        val client = tabletBleClient
+        if (client == null) {
+            Toast.makeText(this, tr("Music is unavailable right now."), Toast.LENGTH_SHORT).show()
+            return false
         }
         pendingMusicSelectionTitle = title
         pendingMusicSelectionWasCurrentTrack = currentTrackTitle.startsWith(title, ignoreCase = true)
         musicSelectionMessage = "${tr("Starting")} $title…"
         catalogTimeoutHandler.removeCallbacks(musicSelectionTimeout)
         catalogTimeoutHandler.postDelayed(musicSelectionTimeout, 30_000)
-        tabletBleClient?.send(BridgeProtocol.command("playItem", mediaId))
+        if (!client.send(BridgeProtocol.command("playItem", mediaId))) {
+            clearMusicSelectionFeedback()
+            updateExpressiveScreens()
+            return false
+        }
         updateExpressiveScreens()
+        return true
     }
 
-    private fun queueMusicItem(mediaId: String) {
+    private fun queueMusicItem(mediaId: String): Boolean {
         if (!playerConnected) {
             Toast.makeText(this, tr("Music is unavailable right now."), Toast.LENGTH_SHORT).show()
-            return
+            return false
         }
         val client = tabletBleClient
         if (client == null) {
             Toast.makeText(this, tr("Music is unavailable right now."), Toast.LENGTH_SHORT).show()
-            return
+            return false
         }
         if (pendingQueueRequests.size >= MAX_PENDING_QUEUE_REQUESTS) {
             Toast.makeText(this, tr("Please wait for a queue confirmation before adding another song."), Toast.LENGTH_SHORT).show()
-            return
+            return false
         }
         val requestId = UUID.randomUUID().toString()
         val timeout = Runnable {
@@ -4387,8 +4777,13 @@ class MainActivity : ComponentActivity() {
         }
         pendingQueueRequests[requestId] = timeout
         catalogTimeoutHandler.postDelayed(timeout, QUEUE_REQUEST_TIMEOUT_MS)
+        if (!client.send(BridgeProtocol.command("queueItem", mediaId, requestId = requestId))) {
+            catalogTimeoutHandler.removeCallbacks(timeout)
+            pendingQueueRequests.remove(requestId)
+            return false
+        }
         showQueueFeedback("Adding to queue…")
-        client.send(BridgeProtocol.command("queueItem", mediaId, requestId = requestId))
+        return true
     }
 
     private fun showQueueFeedback(message: String, notify: Boolean = false) {
@@ -4603,6 +4998,7 @@ class MainActivity : ComponentActivity() {
         expressiveMusicSearchError = null
         expressiveMusicMessage = null
         catalogStack.clear()
+        remoteMusicResultOffset = 0
         catalogBackButton?.isEnabled = false
         catalogFilter = "All"
         catalogItems = emptyList()
@@ -4616,6 +5012,7 @@ class MainActivity : ComponentActivity() {
     private fun browseBack() {
         if (catalogStack.isEmpty()) return
         val parent = catalogStack.removeAt(catalogStack.lastIndex)
+        remoteMusicResultOffset = 0
         catalogBackButton?.isEnabled = catalogStack.isNotEmpty()
         sendBrowse(parent, 0)
     }
@@ -4632,6 +5029,7 @@ class MainActivity : ComponentActivity() {
         val query = rawQuery.replace(Regex("\\s+"), " ").take(MAX_MUSIC_SEARCH_LENGTH)
         if (query.isBlank()) return Toast.makeText(this, tr("Enter a song, artist, album, or playlist."), Toast.LENGTH_SHORT).show()
         if (!playerConnected) return Toast.makeText(this, tr("Music is unavailable right now."), Toast.LENGTH_SHORT).show()
+        remoteMusicResultOffset = 0
         searchField?.let { field ->
             field.setText(query)
             field.clearFocus()
@@ -4659,6 +5057,7 @@ class MainActivity : ComponentActivity() {
         expressiveMusicSearchError = null
         expressiveMusicMessage = null
         if (offset == 0) {
+            remoteMusicResultOffset = 0
             catalogItems = emptyList()
             catalogHasMore = false
             catalogResults?.removeAllViews()
@@ -4688,10 +5087,17 @@ class MainActivity : ComponentActivity() {
         tabletBleClient?.send(BridgeProtocol.command("search", query, offset, requestId))
     }
 
-    private fun sendControl(action: String) {
-        if (!playerConnected) return Toast.makeText(this, tr("Music is unavailable right now."), Toast.LENGTH_SHORT).show()
-        if (!musicAvailable) return Toast.makeText(this, tr("Music controls are temporarily unavailable."), Toast.LENGTH_SHORT).show()
-        tabletBleClient?.send(BridgeProtocol.command(action))
+    private fun sendControl(action: String): Boolean {
+        if (!playerConnected) {
+            Toast.makeText(this, tr("Music is unavailable right now."), Toast.LENGTH_SHORT).show()
+            return false
+        }
+        if (!musicAvailable) {
+            Toast.makeText(this, tr("Music controls are temporarily unavailable."), Toast.LENGTH_SHORT).show()
+            return false
+        }
+        val client = tabletBleClient ?: return false
+        return client.send(BridgeProtocol.command(action))
     }
 
     private fun renderMusicPicks(data: JSONObject) {
@@ -4960,6 +5366,9 @@ class MainActivity : ComponentActivity() {
         clearPassengerSelections(showConfirmation = false)
         searchField?.text?.clear()
         catalogItems = emptyList()
+        expressiveCatalogArtwork.clear()
+        expressiveCatalogArtworkPending.clear()
+        remoteCatalogArtwork.clear()
         catalogFilter = "All"
         catalogFilterBar?.tag?.let { (it as? View)?.visibility = View.GONE }
         updateCatalogFilterStyles()
@@ -4976,6 +5385,7 @@ class MainActivity : ComponentActivity() {
         setExpressiveComfortStatus("Choose preferences, then send them. Quick requests notify the driver.")
         setQuietForRide(false)
         activePassengerTab = "Home"
+        renewPassengerMusicRemoteSession()
         rebuildPassengerLauncher()
         sendBroadcast(Intent(BridgeProtocol.ACTION_RETURN_TO_LAUNCHER).setPackage(packageName))
         return true
@@ -6685,6 +7095,12 @@ class MainActivity : ComponentActivity() {
         idleHandler.removeCallbacksAndMessages(null)
         nightDisplayHandler.removeCallbacksAndMessages(null)
         weatherExpiryHandler.removeCallbacksAndMessages(null)
+        passengerMusicRemoteHandler.removeCallbacksAndMessages(null)
+        passengerMusicRemoteClient?.close()
+        passengerMusicRemoteClient = null
+        passengerMusicRemoteQr?.let { if (!it.isRecycled) it.recycle() }
+        passengerMusicRemoteQr = null
+        passengerMusicRemoteQrImage = null
         tabletBleClient?.close()
         if (!weatherExecutor.isShutdown) weatherExecutor.shutdownNow()
         if (!profileImageExecutor.isShutdown) profileImageExecutor.shutdownNow()
@@ -6819,6 +7235,20 @@ class MainActivity : ComponentActivity() {
         private const val MAX_PROFILE_PHOTO_BYTES = 96 * 1_024
         private const val MAX_PROFILE_PHOTO_EDGE_PX = 480
         private const val MAX_EXPRESSIVE_ARTWORK_ITEMS = 50
+        private const val REMOTE_PROTOCOL_VERSION = 1
+        private const val REMOTE_MUSIC_PAGE_SIZE = 8
+        private const val MAX_REMOTE_CATALOG_ARTWORK_ITEMS = 32
+        private const val MAX_REMOTE_MEDIA_ID_CHARS = 2_048
+        private const val MAX_REMOTE_COMMAND_ID_CHARS = 64
+        private const val MAX_REMOTE_COMMAND_HISTORY = 128
+        private const val MAX_REMOTE_TEXT_CHARS = 180
+        private const val MAX_REMOTE_SUBTITLE_CHARS = 220
+        private const val MAX_REMOTE_TYPE_CHARS = 32
+        private const val MAX_REMOTE_MESSAGE_CHARS = 240
+        private const val MAX_REMOTE_ARTWORK_TOTAL_CHARS = 48 * 1_024
+        private const val REMOTE_ARTWORK_MAX_EDGE_PX = 112
+        private const val REMOTE_ARTWORK_JPEG_QUALITY = 68
+        private const val REMOTE_STATE_DEBOUNCE_MS = 220L
         private const val MAX_PENDING_CATALOG_ARTWORK_TASKS = 128
         private const val MAX_AD_MEDIA_ITEMS = 60
         private const val MAX_DRIVER_PROFILE_FIELD_CHARS = 1_000

@@ -1,5 +1,15 @@
 # Changelog
 
+## Version 0.5.68
+
+- Adds a cellular music remote QR to the tablet side panel. Riders use their own phone data to search BitChord songs, artists, albums, and playlists, browse collections, choose play-now or queue, and control previous/play-pause/next.
+- Encrypts remote music state and commands on the devices with AES-GCM. The Cloudflare relay routes opaque frames; each passenger reset revokes the previous room and rotates the QR key, and rooms expire after six hours.
+- Adds album-art thumbnails and clear connection/loading/search states to the phone remote. It exposes music controls only; driver settings and passenger identity remain on the tablet/driver app.
+- Expands the side media panel with larger album art and transport buttons, followed by the phone-control QR and separate display controls.
+- Gives Pet Care, Steadlane, and DueVinci distinct brand-specific QR end cards. Steadlane now explains that riders can request a preferred driver and see the assigned driver's photo, name, and vehicle before pickup; requests depend on availability.
+- Replaces the three bundled videos with separate brand-led sequences based on each site's actual look and content: Pet Care's in-home services and Meet & Greet, DueVinci's study planner, and Steadlane's preferred-driver request and accepted-driver details.
+- Shows the music QR only after the tablet has reserved its secure relay session, bounds artwork in remote state frames, stops reconnecting expired links, and removes ended-room metadata after its retention window.
+
 ## Version 0.5.67
 
 - Removes the full-width bottom media dock and places persistent music playback plus display controls beside the passenger navigation rail.

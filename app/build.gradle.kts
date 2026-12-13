@@ -26,8 +26,8 @@ android {
         applicationId = "com.ridecompanion.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 73
-        versionName = "0.5.67"
+        versionCode = 74
+        versionName = "0.5.68"
     }
 
 
@@ -36,6 +36,20 @@ android {
         buildConfig = true
         compose = true
     }
+
+    val musicRemoteRelayUrl = (
+        providers.environmentVariable("RIDE_COMPANION_MUSIC_RELAY_URL").orNull
+            ?: providers.gradleProperty("rideCompanionMusicRelayUrl").orNull
+            ?: ""
+        ).trim().trimEnd('/')
+    val escapedMusicRemoteRelayUrl = musicRemoteRelayUrl
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+    defaultConfig.buildConfigField(
+        "String",
+        "MUSIC_REMOTE_RELAY_URL",
+        "\"$escapedMusicRemoteRelayUrl\"",
+    )
 
     val releaseStorePath = providers.environmentVariable("ANDROID_SIGNING_KEYSTORE_PATH").orNull
     val releaseStorePassword = providers.environmentVariable("ANDROID_SIGNING_STORE_PASSWORD").orNull
@@ -76,6 +90,7 @@ dependencies {
     // Media3 provides the Android Auto library and playback interface used by BitChord.
     implementation("androidx.media3:media3-session:1.10.1")
     implementation("com.google.zxing:core:3.5.4")
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
 
     val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)

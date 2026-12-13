@@ -1,0 +1,1155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f2f4ef">
+  <meta name="color-scheme" content="light dark">
+  <title>Ride Companion · Music remote</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --canvas: #f2f4ef;
+      --surface: #ffffff;
+      --well: #e8ede8;
+      --ink: #17231d;
+      --muted: #58665e;
+      --line: #cbd5ce;
+      --accent: #1d6342;
+      --accent-ink: #ffffff;
+      --accent-soft: #deece2;
+      --danger: #9e3128;
+      --danger-soft: #f7e6e3;
+      --focus: #206aaf;
+      --shadow: 0 2px 10px rgb(22 42 29 / 7%);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        color-scheme: dark;
+        --canvas: #111713;
+        --surface: #1a221d;
+        --well: #252f29;
+        --ink: #f0f4f0;
+        --muted: #bdc9c0;
+        --line: #455148;
+        --accent: #a9d7b8;
+        --accent-ink: #102017;
+        --accent-soft: #283e30;
+        --danger: #ffb4a9;
+        --danger-soft: #422521;
+        --focus: #8bc4ff;
+        --shadow: 0 2px 12px rgb(0 0 0 / 20%);
+      }
+    }
+
+    * { box-sizing: border-box; }
+
+    html {
+      min-height: 100%;
+      background: var(--canvas);
+      -webkit-text-size-adjust: 100%;
+      text-size-adjust: 100%;
+    }
+
+    body {
+      min-height: 100vh;
+      min-height: 100svh;
+      margin: 0;
+      padding: max(18px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+      background: var(--canvas);
+      color: var(--ink);
+      font: 16px/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    button, input { font: inherit; }
+
+    button {
+      min-height: 48px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 10px 14px;
+      background: var(--surface);
+      color: var(--ink);
+      font-weight: 650;
+      cursor: pointer;
+      touch-action: manipulation;
+      transition: background-color 120ms ease, border-color 120ms ease;
+    }
+
+    button:hover:not(:disabled) { border-color: var(--accent); }
+    button:active:not(:disabled) { background: var(--accent-soft); }
+    button:disabled { cursor: not-allowed; opacity: .56; }
+    button:focus-visible, input:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+    .shell { width: min(100%, 680px); margin: 0 auto; }
+
+    header { padding: 4px 2px 14px; }
+
+    .brand {
+      margin: 0 0 5px;
+      color: var(--muted);
+      font-size: .72rem;
+      font-weight: 750;
+      letter-spacing: .09em;
+      text-transform: uppercase;
+    }
+
+    h1 { margin: 0; font-size: clamp(1.6rem, 6vw, 2rem); line-height: 1.12; letter-spacing: -.025em; }
+    h2 { margin: 0; font-size: 1.08rem; line-height: 1.25; }
+    .intro { margin: 7px 0 13px; color: var(--muted); max-width: 60ch; }
+
+    .connection {
+      display: flex;
+      min-height: 42px;
+      align-items: center;
+      gap: 9px;
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      padding: 8px 11px;
+      background: var(--surface);
+      color: var(--muted);
+      font-size: .91rem;
+      font-weight: 600;
+    }
+
+    .connection[data-status="connected"] { color: var(--ink); }
+    .connection[data-status="disconnected"], .connection[data-status="error"] {
+      color: var(--danger);
+      border-color: color-mix(in srgb, var(--danger) 35%, var(--line));
+      background: var(--danger-soft);
+    }
+
+    .status-dot { width: 10px; height: 10px; flex: 0 0 auto; border-radius: 50%; background: #9a7b30; }
+    .connection[data-status="connected"] .status-dot { background: #2e8857; }
+    .connection[data-status="disconnected"] .status-dot,
+    .connection[data-status="error"] .status-dot { background: var(--danger); }
+
+    main { display: grid; gap: 14px; }
+
+    .section {
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 15px;
+      background: var(--surface);
+      box-shadow: var(--shadow);
+    }
+
+    .section-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+
+    .now-playing {
+      display: grid;
+      grid-template-columns: 76px minmax(0, 1fr);
+      gap: 12px;
+      align-items: center;
+    }
+
+    .cover {
+      display: grid;
+      width: 76px;
+      aspect-ratio: 1;
+      place-items: center;
+      overflow: hidden;
+      border-radius: 13px;
+      background: var(--well);
+      color: var(--muted);
+      font-size: 1.8rem;
+    }
+
+    .cover img { display: block; width: 100%; height: 100%; object-fit: cover; }
+    .track-title { overflow-wrap: anywhere; font-weight: 700; line-height: 1.25; }
+    .track-artist { margin-top: 3px; color: var(--muted); font-size: .93rem; overflow-wrap: anywhere; }
+    .track-empty { color: var(--muted); }
+
+    .transport {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 10px;
+      margin-top: 14px;
+    }
+
+    .transport button { min-width: 52px; min-height: 48px; }
+    .transport .primary { min-width: 112px; border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
+    .transport .primary:hover:not(:disabled) { background: var(--accent-soft); color: var(--ink); }
+
+    form { display: grid; gap: 8px; }
+    label { font-weight: 700; }
+    .search-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+
+    input[type="search"] {
+      width: 100%;
+      min-width: 0;
+      min-height: 50px;
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      padding: 10px 12px;
+      background: var(--canvas);
+      color: var(--ink);
+    }
+
+    input::placeholder { color: var(--muted); opacity: 1; }
+    #search-button { min-width: 86px; border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
+
+    .category-label { margin: 16px 0 8px; color: var(--muted); font-size: .86rem; font-weight: 650; }
+    .categories { display: flex; flex-wrap: wrap; gap: 7px; }
+    .category-button { min-height: 42px; padding: 7px 12px; border-radius: 999px; font-size: .91rem; }
+    .category-button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); }
+
+    .summary { min-height: 25px; margin: 0 0 10px; color: var(--muted); font-size: .92rem; }
+    .summary[data-kind="error"] { color: var(--danger); }
+    .summary[data-kind="message"] { color: var(--ink); }
+
+    .loading-row { display: flex; min-height: 44px; align-items: center; gap: 10px; color: var(--muted); }
+    .spinner { width: 18px; height: 18px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+
+    .results { display: grid; gap: 10px; }
+    .result {
+      display: grid;
+      grid-template-columns: 58px minmax(0, 1fr);
+      gap: 11px;
+      align-items: center;
+      padding: 10px;
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      background: var(--canvas);
+    }
+
+    .result .cover { width: 58px; border-radius: 10px; }
+    .result-content { min-width: 0; }
+    .result-title { margin: 0; font-size: .98rem; font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
+    .result-subtitle { margin: 3px 0 0; color: var(--muted); font-size: .89rem; overflow-wrap: anywhere; }
+    .result-type { margin: 4px 0 0; color: var(--muted); font-size: .78rem; }
+    .result-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 7px; }
+    .result-actions button { min-height: 44px; padding: 8px 11px; font-size: .9rem; }
+    .result-actions .play-action { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
+    .result-actions .browse-action { background: transparent; }
+
+    .empty {
+      border-radius: 13px;
+      padding: 13px;
+      background: var(--well);
+      color: var(--muted);
+    }
+
+    #more-button { width: 100%; margin-top: 12px; }
+    #feedback { min-height: 1.5em; margin: 12px 4px 0; color: var(--muted); font-size: .9rem; }
+    #feedback[data-kind="error"] { color: var(--danger); }
+
+    .visually-hidden {
+      position: absolute !important;
+      width: 1px !important;
+      height: 1px !important;
+      padding: 0 !important;
+      margin: -1px !important;
+      overflow: hidden !important;
+      clip: rect(0, 0, 0, 0) !important;
+      white-space: nowrap !important;
+      border: 0 !important;
+    }
+
+    @media (min-width: 560px) {
+      body { padding-left: 22px; padding-right: 22px; }
+      .section { padding: 18px; }
+      .now-playing { grid-template-columns: 88px minmax(0, 1fr); gap: 15px; }
+      .now-playing .cover { width: 88px; }
+      .transport { justify-content: flex-start; margin-left: 103px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <p class="brand" id="brand">Ride Companion</p>
+      <h1 id="page-title">Music remote</h1>
+      <p class="intro" id="intro">Search music on the in-car player and choose what to play.</p>
+      <div class="connection" id="connection" data-status="waiting" role="status" aria-live="polite">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="connection-label">Connecting to Ride Companion…</span>
+      </div>
+    </header>
+
+    <main>
+      <section class="section" aria-labelledby="now-playing-heading">
+        <div class="section-heading"><h2 id="now-playing-heading">Now playing</h2></div>
+        <div class="now-playing">
+          <div class="cover" id="now-cover" aria-hidden="true">♪</div>
+          <div>
+            <div class="track-title track-empty" id="now-title">Nothing is playing</div>
+            <div class="track-artist" id="now-artist">Search for a song below.</div>
+          </div>
+        </div>
+        <div class="transport" role="group" aria-label="Playback controls">
+          <button type="button" id="previous-button" aria-label="Previous track" disabled>◀|</button>
+          <button type="button" id="toggle-button" class="primary" aria-label="Play or pause" disabled>Play</button>
+          <button type="button" id="next-button" aria-label="Next track" disabled>|▶</button>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="search-heading">
+        <div class="section-heading"><h2 id="search-heading">Search music</h2></div>
+        <form id="search-form" role="search">
+          <label for="query" id="search-label">Song, artist, album, or playlist</label>
+          <div class="search-row">
+            <input id="query" type="search" maxlength="80" enterkeyhint="search" autocomplete="off" spellcheck="false" placeholder="Try a title or artist" aria-describedby="search-help">
+            <button type="submit" id="search-button">Search</button>
+          </div>
+          <p id="search-help" class="visually-hidden">Search the music library, then choose a result to play, queue, or browse.</p>
+        </form>
+        <p class="category-label" id="category-label">Filter results</p>
+        <nav class="categories" id="categories" aria-labelledby="category-label"></nav>
+      </section>
+
+      <section class="section" aria-labelledby="results-heading">
+        <div class="section-heading"><h2 id="results-heading">Results</h2></div>
+        <p class="summary" id="results-summary" role="status" aria-live="polite">Enter a search to find music.</p>
+        <div class="loading-row" id="loading-row" hidden>
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="loading-label">Searching…</span>
+        </div>
+        <div class="results" id="results" role="list" aria-label="Results"></div>
+        <button type="button" id="more-button" hidden>More results</button>
+        <div id="feedback" role="status" aria-live="polite"></div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (() => {
+      'use strict';
+
+      const MAX_ROOM_ID_LENGTH = 128;
+      const MAX_FRAME_CHARS = 8 * 1024 * 1024;
+      const MAX_ARTWORK_BASE64_CHARS = 600_000;
+      const MAX_QUERY_LENGTH = 80;
+      const COMMAND_TIMEOUT_MS = 18_000;
+      const ALLOWED_CATEGORIES = ['all', 'songs', 'artists', 'albums', 'playlists'];
+      const CATEGORIES = {
+        all: { en: 'All', es: 'Todo' },
+        songs: { en: 'Songs', es: 'Canciones' },
+        artists: { en: 'Artists', es: 'Artistas' },
+        albums: { en: 'Albums', es: 'Álbumes' },
+        playlists: { en: 'Playlists', es: 'Listas' },
+      };
+      const COPY = {
+        en: {
+          title: 'Music remote', intro: 'Search music on the in-car player and choose what to play.',
+          connected: 'Connected to the player', waiting: 'Waiting for the player…', disconnected: 'Connection lost. Reconnecting…',
+          linkError: 'This music remote could not connect. Check the connection and scan the ride QR again.',
+          nowPlaying: 'Now playing', playbackControls: 'Playback controls', nothingPlaying: 'Nothing is playing', searchBelow: 'Search for a song below.',
+          previous: 'Previous track', play: 'Play', pause: 'Pause', toggle: 'Play or pause', next: 'Next track',
+          searchHeading: 'Search music', searchLabel: 'Song, artist, album, or playlist', searchPlaceholder: 'Try a title or artist',
+          search: 'Search', categoryLabel: 'Filter results', results: 'Results', enterSearch: 'Enter a search to find music.',
+          searchHelp: 'Search the music library, then choose a result to play, queue, or browse.',
+          searching: 'Searching…', loadingMore: 'Loading more…', more: 'More results',
+          noResults: 'No matches. Try another spelling or search by artist, album, or playlist.',
+          noCategoryResults: 'No results in this category. Try another filter.',
+          chooseResult: 'Choose a song to play or queue, or browse a collection.',
+          notReady: 'The in-car player is not connected yet. Ask your driver to check Ride Companion.',
+          enterQuery: 'Enter a song, artist, album, or playlist to search.',
+          playNow: 'Play now', queue: 'Add to queue', browse: 'Browse',
+          commandFailed: 'That request could not be completed. Try again.', commandTimeout: 'No reply yet. Check the connection before trying again.',
+          sendFailed: 'The connection changed before that request was sent. Try again.',
+          searchSent: 'Searching the music library…', categorySent: 'Updating results…', moreSent: 'Loading more results…',
+          browseSent: 'Opening collection…', backSent: 'Returning to previous results…', playSent: 'Starting playback…', queueSent: 'Adding to queue…',
+          previousSent: 'Previous track requested.', toggleSent: 'Playback control sent.', nextSent: 'Next track requested.',
+          invalidLink: 'This ride link is incomplete. Scan the QR shown in the vehicle again.',
+          sessionEnded: 'This ride link has ended. Scan the current QR in the car.',
+          unsupported: 'This browser cannot open the secure music remote. Try a current browser on a secure connection.',
+          artworkAlt: 'Album artwork',
+        },
+        es: {
+          title: 'Control de música', intro: 'Busca música en el reproductor del vehículo y elige qué escuchar.',
+          connected: 'Conectado al reproductor', waiting: 'Esperando al reproductor…', disconnected: 'Conexión perdida. Reconectando…',
+          linkError: 'No se pudo conectar el control de música. Revisa la conexión y vuelve a escanear el código QR del viaje.',
+          nowPlaying: 'Reproduciendo', playbackControls: 'Controles de reproducción', nothingPlaying: 'No hay música reproduciéndose', searchBelow: 'Busca una canción abajo.',
+          previous: 'Pista anterior', play: 'Reproducir', pause: 'Pausar', toggle: 'Reproducir o pausar', next: 'Pista siguiente',
+          searchHeading: 'Buscar música', searchLabel: 'Canción, artista, álbum o lista', searchPlaceholder: 'Prueba un título o artista',
+          search: 'Buscar', categoryLabel: 'Filtrar resultados', results: 'Resultados', enterSearch: 'Escribe algo para buscar música.',
+          searchHelp: 'Busca en la biblioteca de música y elige un resultado para reproducir, poner en cola o explorar.',
+          searching: 'Buscando…', loadingMore: 'Cargando más…', more: 'Más resultados',
+          noResults: 'No hay coincidencias. Prueba otra escritura o busca por artista, álbum o lista.',
+          noCategoryResults: 'No hay resultados en esta categoría. Prueba otro filtro.',
+          chooseResult: 'Elige una canción para reproducir o poner en cola, o explora una colección.',
+          notReady: 'El reproductor del vehículo aún no está conectado. Pide al conductor que revise Ride Companion.',
+          enterQuery: 'Escribe una canción, artista, álbum o lista para buscar.',
+          playNow: 'Reproducir ahora', queue: 'Añadir a la cola', browse: 'Explorar',
+          commandFailed: 'No se pudo completar la solicitud. Inténtalo de nuevo.', commandTimeout: 'Aún no hay respuesta. Revisa la conexión antes de volver a intentarlo.',
+          sendFailed: 'La conexión cambió antes de enviar la solicitud. Inténtalo de nuevo.',
+          searchSent: 'Buscando en la biblioteca de música…', categorySent: 'Actualizando resultados…', moreSent: 'Cargando más resultados…',
+          browseSent: 'Abriendo colección…', backSent: 'Volviendo a los resultados anteriores…', playSent: 'Iniciando reproducción…', queueSent: 'Añadiendo a la cola…',
+          previousSent: 'Se solicitó la pista anterior.', toggleSent: 'Se envió el control de reproducción.', nextSent: 'Se solicitó la pista siguiente.',
+          invalidLink: 'El enlace del viaje está incompleto. Vuelve a escanear el código QR del vehículo.',
+          sessionEnded: 'Este enlace del viaje terminó. Escanea el código QR actual del auto.',
+          unsupported: 'Este navegador no puede abrir el control de música seguro. Prueba un navegador actualizado con conexión segura.',
+          artworkAlt: 'Portada del álbum',
+        },
+      };
+
+      const byId = (id) => document.getElementById(id);
+      const elements = {
+        connection: byId('connection'), connectionLabel: byId('connection-label'),
+        title: byId('page-title'), intro: byId('intro'), nowHeading: byId('now-playing-heading'),
+        nowCover: byId('now-cover'), nowTitle: byId('now-title'), nowArtist: byId('now-artist'),
+        previous: byId('previous-button'), toggle: byId('toggle-button'), next: byId('next-button'),
+        searchHeading: byId('search-heading'), searchForm: byId('search-form'), searchLabel: byId('search-label'),
+        query: byId('query'), searchHelp: byId('search-help'), searchButton: byId('search-button'), categoryLabel: byId('category-label'),
+        categories: byId('categories'), resultsHeading: byId('results-heading'), summary: byId('results-summary'),
+        loadingRow: byId('loading-row'), loadingLabel: byId('loading-label'), results: byId('results'),
+        more: byId('more-button'), feedback: byId('feedback'), transport: document.querySelector('.transport'),
+      };
+
+      let language = 'en';
+      let cryptoKey = null;
+      let roomId = '';
+      let socket = null;
+      let socketIsOpen = false;
+      let hasTriedConnect = false;
+      let reconnectTimer = null;
+      let reconnectAttempt = 0;
+      let connectingToRoom = false;
+      let sessionEnded = false;
+      let connectAttemptGeneration = 0;
+      let currentState = null;
+      let currentCategory = 'all';
+      let queryWasEdited = false;
+      let expectedQuery = null;
+      let optimisticLoading = false;
+      let optimisticLoadingKey = 'searching';
+      let lastResultsSignature = '';
+      let lastNowPlayingSignature = '';
+      let feedbackTimer = null;
+      const pendingCommands = new Map();
+      const categoryButtons = new Map();
+
+      function t(key) {
+        return COPY[language][key] || COPY.en[key] || key;
+      }
+
+      function setText(element, value) {
+        if (element) element.textContent = value == null ? '' : String(value);
+      }
+
+      function text(value, limit = 300) {
+        if (typeof value !== 'string') return '';
+        return value.slice(0, limit);
+      }
+
+      function readLanguage(value) {
+        return typeof value === 'string' && value.trim().toLowerCase().startsWith('es') ? 'es' : 'en';
+      }
+
+      function applyLanguage() {
+        document.documentElement.lang = language === 'es' ? 'es' : 'en';
+        document.title = `Ride Companion · ${t('title')}`;
+        setText(elements.title, t('title'));
+        setText(elements.intro, t('intro'));
+        setText(elements.nowHeading, t('nowPlaying'));
+        setText(elements.searchHeading, t('searchHeading'));
+        setText(elements.searchLabel, t('searchLabel'));
+        setText(elements.searchHelp, t('searchHelp'));
+        elements.query.placeholder = t('searchPlaceholder');
+        setText(elements.searchButton, t('search'));
+        setText(elements.categoryLabel, t('categoryLabel'));
+        setText(elements.resultsHeading, t('results'));
+        elements.results.setAttribute('aria-label', t('results'));
+        elements.transport.setAttribute('aria-label', t('playbackControls'));
+        setText(elements.previous, '◀|');
+        elements.previous.setAttribute('aria-label', t('previous'));
+        elements.next.setAttribute('aria-label', t('next'));
+        elements.toggle.setAttribute('aria-label', t('toggle'));
+        setText(elements.more, t('more'));
+        renderCategories();
+        renderConnection();
+        renderNowPlaying();
+        renderResults();
+      }
+
+      function renderCategories() {
+        if (categoryButtons.size !== ALLOWED_CATEGORIES.length) {
+          elements.categories.replaceChildren();
+          categoryButtons.clear();
+          for (const category of ALLOWED_CATEGORIES) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'category-button';
+            button.dataset.category = category;
+            button.addEventListener('click', () => chooseCategory(category));
+            categoryButtons.set(category, button);
+            elements.categories.append(button);
+          }
+        }
+        for (const category of ALLOWED_CATEGORIES) {
+          const button = categoryButtons.get(category);
+          if (!button) continue;
+          button.textContent = CATEGORIES[category][language];
+          button.setAttribute('aria-pressed', String(currentCategory === category));
+          button.disabled = !canControl();
+        }
+      }
+
+      function currentConnection() {
+        if (!socketIsOpen) {
+          if (!hasTriedConnect || socket && socket.readyState === WebSocket.CONNECTING) return 'waiting';
+          return 'disconnected';
+        }
+        const status = currentState && currentState.connection;
+        if (status === 'connected') return 'connected';
+        if (status === 'disconnected') return 'disconnected';
+        return 'waiting';
+      }
+
+      function canControl() {
+        return socketIsOpen && currentState && currentState.connection === 'connected';
+      }
+
+      function renderConnection() {
+        const status = currentConnection();
+        elements.connection.dataset.status = status;
+        setText(elements.connectionLabel, t(status));
+        for (const button of [elements.previous, elements.toggle, elements.next, elements.searchButton]) {
+          if (button) button.disabled = !canControl();
+        }
+        const hasContent = Boolean(elements.query.value.trim());
+        elements.query.disabled = !socketIsOpen;
+        elements.searchButton.disabled = !canControl() || !hasContent;
+        renderCategories();
+        renderResults();
+      }
+
+      function setArtwork(container, rawArtwork, altText) {
+        container.replaceChildren();
+        const encoded = normalizeArtwork(rawArtwork);
+        if (!encoded) {
+          container.textContent = '♪';
+          container.setAttribute('aria-label', '');
+          container.setAttribute('aria-hidden', 'true');
+          return;
+        }
+        const image = document.createElement('img');
+        image.alt = altText || t('artworkAlt');
+        image.loading = 'lazy';
+        image.decoding = 'async';
+        image.src = encoded;
+        image.addEventListener('error', () => {
+          container.replaceChildren(document.createTextNode('♪'));
+          container.setAttribute('aria-hidden', 'true');
+        }, { once: true });
+        container.removeAttribute('aria-hidden');
+        container.append(image);
+      }
+
+      function normalizeArtwork(value) {
+        if (typeof value !== 'string' || value.length === 0 || value.length > MAX_ARTWORK_BASE64_CHARS) return '';
+        if (!/^[A-Za-z0-9+/_=-]+$/.test(value)) return '';
+        let base64 = value.replace(/-/g, '+').replace(/_/g, '/');
+        base64 += '='.repeat((4 - base64.length % 4) % 4);
+        return `data:image/jpeg;base64,${base64}`;
+      }
+
+      function renderNowPlaying() {
+        const now = currentState && currentState.nowPlaying ? currentState.nowPlaying : {};
+        const title = text(now.title, 180).trim();
+        const artist = text(now.artist, 180).trim();
+        const artwork = typeof now.artwork === 'string' ? now.artwork : '';
+        const artworkSignature = `${artwork.length}:${artwork.slice(0, 28)}:${artwork.slice(-20)}`;
+        const signature = JSON.stringify([language, title, artist, Boolean(now.isPlaying), artworkSignature]);
+        if (signature !== lastNowPlayingSignature) {
+          lastNowPlayingSignature = signature;
+          if (title) {
+            setText(elements.nowTitle, title);
+            elements.nowTitle.classList.remove('track-empty');
+            setText(elements.nowArtist, artist);
+            setArtwork(elements.nowCover, artwork, `${t('artworkAlt')}: ${title}`);
+            elements.nowCover.classList.remove('cover-empty');
+          } else {
+            setText(elements.nowTitle, t('nothingPlaying'));
+            elements.nowTitle.classList.add('track-empty');
+            setText(elements.nowArtist, t('searchBelow'));
+            setArtwork(elements.nowCover, '', '');
+          }
+        }
+        const active = canControl();
+        elements.previous.disabled = !active;
+        elements.toggle.disabled = !active;
+        elements.next.disabled = !active;
+        const playing = Boolean(now.isPlaying);
+        elements.toggle.textContent = playing ? t('pause') : t('play');
+        elements.toggle.setAttribute('aria-label', playing ? t('pause') : t('play'));
+      }
+
+      function createActionButton(label, action, item, className, actionName) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = className || '';
+        button.dataset.itemAction = actionName;
+        button.dataset.itemId = item.id;
+        button.textContent = label;
+        button.setAttribute('aria-label', `${label}: ${item.title}`);
+        button.disabled = !canControl() || !item.id || Boolean(currentState && currentState.loading) ||
+          (optimisticLoading && optimisticLoadingKey === 'loadingMore');
+        button.addEventListener('click', () => action(item));
+        return button;
+      }
+
+      function normalizedItem(value) {
+        if (!value || typeof value !== 'object') return null;
+        return {
+          id: text(value.id, 512),
+          title: text(value.title, 180) || 'Untitled',
+          subtitle: text(value.subtitle, 220),
+          type: text(value.type, 40),
+          artwork: typeof value.artwork === 'string' ? value.artwork : '',
+          browsable: Boolean(value.browsable),
+          playable: Boolean(value.playable),
+        };
+      }
+
+      function renderResults() {
+        if (!elements.results) return;
+        const state = currentState || {};
+        const status = currentConnection();
+        const items = Array.isArray(state.items) ? state.items.map(normalizedItem).filter(Boolean) : [];
+        const loading = optimisticLoading || Boolean(state.loading);
+        const signature = JSON.stringify([
+          language, status, loading, optimisticLoadingKey, currentCategory,
+          text(state.query, MAX_QUERY_LENGTH), Boolean(state.hasMore), text(state.message, 500), text(state.error, 500),
+          Array.from(pendingCommands.keys()),
+          items.map((item) => [item.id, item.title, item.subtitle, item.type, item.artwork.length, item.artwork.slice(0, 28), item.artwork.slice(-20), item.browsable, item.playable]),
+        ]);
+        if (signature === lastResultsSignature) return;
+        lastResultsSignature = signature;
+
+        const focused = document.activeElement;
+        const focusedAction = focused && focused.dataset ? focused.dataset.itemAction : null;
+        const focusedItemId = focused && focused.dataset ? focused.dataset.itemId : null;
+        elements.loadingRow.hidden = !loading;
+        setText(elements.loadingLabel, t(optimisticLoadingKey));
+        elements.results.replaceChildren();
+        elements.more.hidden = !Boolean(state.hasMore) || loading || !canControl();
+        elements.more.disabled = loading || !canControl();
+
+        let summaryText = '';
+        let summaryKind = '';
+        if (status !== 'connected') {
+          summaryText = status === 'disconnected' ? t('linkError') : t('notReady');
+          summaryKind = status === 'disconnected' ? 'error' : '';
+        } else if (state.error) {
+          summaryText = text(state.error, 500) || t('commandFailed');
+          summaryKind = 'error';
+        } else if (optimisticLoading || state.loading) {
+          summaryText = state.message ? text(state.message, 500) : t('searching');
+        } else if (state.message) {
+          summaryText = text(state.message, 500);
+          summaryKind = 'message';
+        } else if (items.length) {
+          summaryText = `${items.length} · ${t('chooseResult')}`;
+          summaryKind = 'message';
+        } else if (text(state.query, MAX_QUERY_LENGTH).trim()) {
+          summaryText = t('noResults');
+        } else {
+          summaryText = t('enterSearch');
+        }
+        setText(elements.summary, summaryText);
+        elements.summary.dataset.kind = summaryKind;
+
+        const hideResults = status !== 'connected' ||
+          (optimisticLoading && optimisticLoadingKey !== 'loadingMore');
+        if (hideResults) return;
+        for (const item of items) {
+          const article = document.createElement('article');
+          article.className = 'result';
+          article.setAttribute('role', 'listitem');
+
+          const cover = document.createElement('div');
+          cover.className = 'cover';
+          setArtwork(cover, item.artwork, `${t('artworkAlt')}: ${item.title}`);
+
+          const content = document.createElement('div');
+          content.className = 'result-content';
+          const title = document.createElement('h3');
+          title.className = 'result-title';
+          title.textContent = item.title;
+          const subtitle = document.createElement('p');
+          subtitle.className = 'result-subtitle';
+          subtitle.textContent = item.subtitle;
+          const type = document.createElement('p');
+          type.className = 'result-type';
+          type.textContent = item.type;
+          content.append(title, subtitle, type);
+
+          article.append(cover, content);
+          const actions = document.createElement('div');
+          actions.className = 'result-actions';
+          if (item.playable) {
+            actions.append(createActionButton(t('playNow'), (selected) => playItem(selected), item, 'play-action', 'play'));
+            actions.append(createActionButton(t('queue'), (selected) => queueItem(selected), item, '', 'queue'));
+          }
+          if (item.browsable) {
+            actions.append(createActionButton(t('browse'), (selected) => browseItem(selected), item, 'browse-action', 'browse'));
+          }
+          if (!item.playable && !item.browsable) {
+            const unavailable = document.createElement('span');
+            unavailable.className = 'result-subtitle';
+            unavailable.textContent = item.subtitle || item.type;
+            actions.append(unavailable);
+          }
+          article.append(actions);
+          elements.results.append(article);
+        }
+        if (focusedAction && focusedItemId) {
+          const replacement = Array.from(elements.results.querySelectorAll('button[data-item-action]'))
+            .find((button) => button.dataset.itemAction === focusedAction && button.dataset.itemId === focusedItemId);
+          if (replacement) replacement.focus({ preventScroll: true });
+        }
+      }
+
+      function showFeedback(message, isError = false) {
+        setText(elements.feedback, message);
+        elements.feedback.dataset.kind = isError ? 'error' : '';
+        clearTimeout(feedbackTimer);
+        if (message) feedbackTimer = setTimeout(() => setText(elements.feedback, ''), 6000);
+      }
+
+      function updateFromState(payload) {
+        if (!payload || typeof payload !== 'object') return;
+        currentState = payload;
+        language = readLanguage(payload.language);
+        const category = typeof payload.category === 'string' ? payload.category.toLowerCase() : '';
+        if (ALLOWED_CATEGORIES.includes(category)) currentCategory = category;
+        if (typeof payload.query === 'string') {
+          const stateQuery = text(payload.query, MAX_QUERY_LENGTH);
+          if (expectedQuery !== null) {
+            if (stateQuery.trim().toLowerCase() === expectedQuery.trim().toLowerCase()) {
+              elements.query.value = stateQuery;
+              expectedQuery = null;
+              queryWasEdited = false;
+              optimisticLoading = false;
+            }
+          } else if (!queryWasEdited && document.activeElement !== elements.query) {
+            elements.query.value = stateQuery;
+          }
+        }
+        if (!payload.loading && (!expectedQuery || payload.error)) optimisticLoading = false;
+        if (payload.error && !payload.loading) expectedQuery = null;
+        if (!optimisticLoading) optimisticLoadingKey = 'searching';
+        applyLanguage();
+        renderCategories();
+        renderConnection();
+        renderNowPlaying();
+        renderResults();
+      }
+
+      function uuid() {
+        if (crypto.randomUUID) return crypto.randomUUID();
+        const bytes = crypto.getRandomValues(new Uint8Array(16));
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        const hex = Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('');
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+      }
+
+      function decodeBase64Url(value) {
+        if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) throw new Error('bad-base64');
+        const padded = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - value.length % 4) % 4);
+        const binary = atob(padded);
+        const bytes = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+        return bytes;
+      }
+
+      function encodeBase64Url(bytes) {
+        let binary = '';
+        const chunkSize = 0x8000;
+        for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+          binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+        }
+        return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+      }
+
+      async function encryptPayload(payload) {
+        const nonce = crypto.getRandomValues(new Uint8Array(12));
+        const plaintext = new TextEncoder().encode(JSON.stringify(payload));
+        const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, cryptoKey, plaintext);
+        return JSON.stringify({ v: 1, n: encodeBase64Url(nonce), c: encodeBase64Url(new Uint8Array(cipher)) });
+      }
+
+      async function decryptFrame(frameText) {
+        if (typeof frameText !== 'string' || frameText.length > MAX_FRAME_CHARS) throw new Error('frame-size');
+        const frame = JSON.parse(frameText);
+        if (!frame || frame.v !== 1 || typeof frame.n !== 'string' || typeof frame.c !== 'string') throw new Error('frame-format');
+        const nonce = decodeBase64Url(frame.n);
+        const cipher = decodeBase64Url(frame.c);
+        if (nonce.length !== 12 || cipher.length < 16) throw new Error('frame-format');
+        const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce }, cryptoKey, cipher);
+        return JSON.parse(new TextDecoder().decode(plaintext));
+      }
+
+      function settlePendingAsFailed(message) {
+        const hadPending = pendingCommands.size > 0;
+        const hadPendingSearch = Array.from(pendingCommands.values()).some((pending) => pending.action === 'search');
+        for (const [id, pending] of pendingCommands) {
+          clearTimeout(pending.timer);
+          pendingCommands.delete(id);
+        }
+        if (hadPendingSearch) {
+          expectedQuery = null;
+          optimisticLoading = false;
+          optimisticLoadingKey = 'searching';
+        }
+        if (hadPending && message) showFeedback(message, true);
+        lastResultsSignature = '';
+      }
+
+      async function sendCommand(action, fields = {}, pendingMessage = '') {
+        if (!canControl() || !socket || socket.readyState !== WebSocket.OPEN) {
+          optimisticLoading = false;
+          optimisticLoadingKey = 'searching';
+          expectedQuery = null;
+          lastResultsSignature = '';
+          renderResults();
+          showFeedback(t('notReady'), true);
+          return false;
+        }
+        const id = uuid();
+        const command = { v: 1, type: 'command', id, action, ...fields };
+        const targetId = typeof fields.itemId === 'string' ? fields.itemId : '';
+        const timer = setTimeout(() => {
+          const pending = pendingCommands.get(id);
+          if (!pending) return;
+          pendingCommands.delete(id);
+          if (pending.action === 'search') {
+            expectedQuery = null;
+            optimisticLoading = false;
+            optimisticLoadingKey = 'searching';
+          }
+          lastResultsSignature = '';
+          renderResults();
+          showFeedback(t('commandTimeout'), true);
+        }, COMMAND_TIMEOUT_MS);
+        pendingCommands.set(id, { action, targetId, timer });
+        if (pendingMessage) showFeedback(pendingMessage);
+        renderResults();
+        const activeSocket = socket;
+        try {
+          const encoded = await encryptPayload(command);
+          if (activeSocket !== socket || activeSocket.readyState !== WebSocket.OPEN) {
+            clearTimeout(timer);
+            pendingCommands.delete(id);
+            if (action === 'search') {
+              expectedQuery = null;
+              optimisticLoading = false;
+              optimisticLoadingKey = 'searching';
+            }
+            lastResultsSignature = '';
+            renderResults();
+            showFeedback(t('sendFailed'), true);
+            return false;
+          }
+          activeSocket.send(encoded);
+          return true;
+        } catch (_) {
+          clearTimeout(timer);
+          pendingCommands.delete(id);
+          if (action === 'search') {
+            expectedQuery = null;
+            optimisticLoading = false;
+            optimisticLoadingKey = 'searching';
+          }
+          lastResultsSignature = '';
+          renderResults();
+          showFeedback(t('sendFailed'), true);
+          return false;
+        }
+      }
+
+      function handleMessage(message) {
+        if (!message || message.v !== 1 || typeof message.type !== 'string') return;
+        if (message.type === 'state') {
+          updateFromState(message.payload);
+          return;
+        }
+        if (message.type !== 'ack' || typeof message.id !== 'string') return;
+        const pending = pendingCommands.get(message.id);
+        if (!pending) return;
+        clearTimeout(pending.timer);
+        pendingCommands.delete(message.id);
+        if (pending.action === 'search' && message.ok && expectedQuery && currentState &&
+            text(currentState.query, MAX_QUERY_LENGTH).trim().toLowerCase() !== expectedQuery.trim().toLowerCase()) {
+          expectedQuery = null;
+          optimisticLoading = Boolean(currentState.loading);
+        }
+        if (pending.action === 'search' && !message.ok) {
+          expectedQuery = null;
+          optimisticLoading = false;
+        }
+        if (!optimisticLoading) optimisticLoadingKey = 'searching';
+        lastResultsSignature = '';
+        renderResults();
+        const ackMessage = text(message.message, 500);
+        if (message.ok) {
+          if (ackMessage) showFeedback(ackMessage);
+        } else {
+          showFeedback(ackMessage || t('commandFailed'), true);
+        }
+      }
+
+      function scheduleReconnect() {
+        if (sessionEnded || reconnectTimer || !roomId || !cryptoKey) return;
+        const delay = Math.min(1000 * (2 ** Math.min(reconnectAttempt, 5)), 30_000);
+        reconnectAttempt += 1;
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          connectSocket();
+        }, delay);
+      }
+
+      function stopForEndedSession() {
+        sessionEnded = true;
+        connectAttemptGeneration += 1;
+        connectingToRoom = false;
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+        socketIsOpen = false;
+        currentState = null;
+        optimisticLoading = false;
+        settlePendingAsFailed(t('sessionEnded'));
+        const oldSocket = socket;
+        socket = null;
+        if (oldSocket && oldSocket.readyState !== WebSocket.CLOSED) {
+          oldSocket.close(1000, 'Ride session ended');
+        }
+        showInitialError(t('sessionEnded'));
+      }
+
+      async function connectSocket() {
+        if (sessionEnded || connectingToRoom || !roomId || !cryptoKey || socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) return;
+        if (!navigator.onLine) {
+          socketIsOpen = false;
+          renderConnection();
+          scheduleReconnect();
+          return;
+        }
+        const attempt = ++connectAttemptGeneration;
+        connectingToRoom = true;
+        hasTriedConnect = true;
+        try {
+          const statusUrl = new URL(`/status/${encodeURIComponent(roomId)}`, window.location.origin);
+          const statusResponse = await fetch(statusUrl.href, {
+            method: 'GET',
+            cache: 'no-store',
+            credentials: 'omit',
+            redirect: 'error',
+            headers: { Accept: 'application/json' },
+          });
+          if (attempt !== connectAttemptGeneration || sessionEnded) return;
+          if (statusResponse.status === 404 || statusResponse.status === 410) {
+            stopForEndedSession();
+            return;
+          }
+          if (statusResponse.status === 503 || !statusResponse.ok) {
+            connectingToRoom = false;
+            socketIsOpen = false;
+            renderConnection();
+            scheduleReconnect();
+            return;
+          }
+        } catch (_) {
+          if (attempt !== connectAttemptGeneration || sessionEnded) return;
+          connectingToRoom = false;
+          socketIsOpen = false;
+          renderConnection();
+          scheduleReconnect();
+          return;
+        }
+        if (attempt !== connectAttemptGeneration || sessionEnded) return;
+        const path = `/ws/${encodeURIComponent(roomId)}?role=rider`;
+        const endpoint = new URL(path, window.location.href);
+        endpoint.protocol = 'wss:';
+        let activeSocket;
+        try {
+          activeSocket = new WebSocket(endpoint.href);
+        } catch (_) {
+          connectingToRoom = false;
+          socketIsOpen = false;
+          renderConnection();
+          scheduleReconnect();
+          return;
+        }
+        connectingToRoom = false;
+        socket = activeSocket;
+        activeSocket.addEventListener('open', () => {
+          if (socket !== activeSocket) return;
+          socketIsOpen = true;
+          reconnectAttempt = 0;
+          renderConnection();
+          requestSnapshot(activeSocket);
+        });
+        activeSocket.addEventListener('message', async (event) => {
+          if (socket !== activeSocket) return;
+          try {
+            const message = await decryptFrame(event.data);
+            if (socket === activeSocket) handleMessage(message);
+          } catch (_) {
+            if (socket === activeSocket) showFeedback(t('commandFailed'), true);
+          }
+        });
+        activeSocket.addEventListener('error', () => {
+          if (socket === activeSocket) renderConnection();
+        });
+        activeSocket.addEventListener('close', (event) => {
+          if (socket !== activeSocket) return;
+          socketIsOpen = false;
+          currentState = null;
+          optimisticLoading = false;
+          if (event.code === 4003 || event.code === 4001) {
+            stopForEndedSession();
+            return;
+          }
+          settlePendingAsFailed(t('disconnected'));
+          renderConnection();
+          renderNowPlaying();
+          scheduleReconnect();
+        });
+      }
+
+      async function requestSnapshot(activeSocket) {
+        const command = { v: 1, type: 'command', id: uuid(), action: 'state' };
+        try {
+          const encoded = await encryptPayload(command);
+          if (socket === activeSocket && activeSocket.readyState === WebSocket.OPEN) activeSocket.send(encoded);
+        } catch (_) {
+          if (socket === activeSocket) showFeedback(t('sendFailed'), true);
+        }
+      }
+
+      function beginSearch(query) {
+        const normalized = query.trim().replace(/\s+/g, ' ').slice(0, MAX_QUERY_LENGTH);
+        if (!normalized) {
+          showFeedback(t('enterQuery'), true);
+          elements.query.focus();
+          return;
+        }
+        elements.query.value = normalized;
+        queryWasEdited = false;
+        expectedQuery = normalized;
+        optimisticLoading = true;
+        optimisticLoadingKey = 'searching';
+        lastResultsSignature = '';
+        renderResults();
+        sendCommand('search', { query: normalized, category: currentCategory, offset: 0 }, t('searchSent'));
+      }
+
+      function chooseCategory(category) {
+        if (!ALLOWED_CATEGORIES.includes(category)) return;
+        currentCategory = category;
+        renderCategories();
+        optimisticLoading = true;
+        optimisticLoadingKey = 'searching';
+        lastResultsSignature = '';
+        renderResults();
+        sendCommand('category', {
+          query: elements.query.value.trim().slice(0, MAX_QUERY_LENGTH),
+          category,
+          offset: 0,
+        }, t('categorySent'));
+      }
+
+      function browseItem(item) {
+        if (!item || !item.id) return;
+        optimisticLoading = true;
+        optimisticLoadingKey = 'searching';
+        lastResultsSignature = '';
+        renderResults();
+        sendCommand('browse', { itemId: item.id }, t('browseSent'));
+      }
+
+      function playItem(item) {
+        if (!item || !item.id) return;
+        sendCommand('play', { itemId: item.id }, t('playSent'));
+      }
+
+      function queueItem(item) {
+        if (!item || !item.id) return;
+        sendCommand('queue', { itemId: item.id }, t('queueSent'));
+      }
+
+      function chooseMore() {
+        if (!currentState || !Array.isArray(currentState.items)) return;
+        optimisticLoading = true;
+        optimisticLoadingKey = 'loadingMore';
+        lastResultsSignature = '';
+        renderResults();
+        sendCommand('more', {
+          query: elements.query.value.trim().slice(0, MAX_QUERY_LENGTH),
+          category: currentCategory,
+          offset: currentState.items.length,
+        }, t('moreSent'));
+      }
+
+      function showInitialError(message) {
+        elements.connection.dataset.status = 'error';
+        setText(elements.connectionLabel, message);
+        setText(elements.summary, message);
+        elements.summary.dataset.kind = 'error';
+        for (const button of [elements.previous, elements.toggle, elements.next, elements.searchButton, elements.more]) button.disabled = true;
+        elements.query.disabled = true;
+      }
+
+      async function initialize() {
+        if (!window.isSecureContext || !window.crypto || !window.crypto.subtle || typeof WebSocket === 'undefined') {
+          showInitialError(t('unsupported'));
+          return;
+        }
+        const pathParts = window.location.pathname.split('/').filter(Boolean);
+        roomId = pathParts.length === 2 && pathParts[0] === 'r' ? pathParts[1] : '';
+        const encodedKey = new URLSearchParams(window.location.hash.slice(1)).get('key');
+        try {
+          if (!roomId || roomId.length > MAX_ROOM_ID_LENGTH || !/^[A-Za-z0-9_-]+$/.test(roomId) || !encodedKey) throw new Error('invalid-link');
+          const keyBytes = decodeBase64Url(encodedKey);
+          if (keyBytes.length !== 32) throw new Error('invalid-link');
+          cryptoKey = await crypto.subtle.importKey('raw', keyBytes, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+          // The key stays in memory and out of future copied URLs and navigation requests.
+          history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+        } catch (_) {
+          showInitialError(t('invalidLink'));
+          return;
+        }
+
+        elements.searchForm.addEventListener('submit', (event) => {
+          event.preventDefault();
+          beginSearch(elements.query.value);
+        });
+        elements.query.addEventListener('input', () => {
+          queryWasEdited = true;
+          elements.searchButton.disabled = !canControl() || !elements.query.value.trim();
+        });
+        elements.previous.addEventListener('click', () => sendCommand('previous', {}, t('previousSent')));
+        elements.toggle.addEventListener('click', () => sendCommand('toggle', {}, t('toggleSent')));
+        elements.next.addEventListener('click', () => sendCommand('next', {}, t('nextSent')));
+        elements.more.addEventListener('click', chooseMore);
+        window.addEventListener('online', () => {
+          if (sessionEnded) return;
+          if (reconnectTimer) clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+          if (socket && socket.readyState === WebSocket.CLOSED) socket = null;
+          if (socket && socket.readyState === WebSocket.OPEN) {
+            socketIsOpen = true;
+            renderConnection();
+          } else if (!socket || socket.readyState === WebSocket.CLOSED) connectSocket();
+        });
+        window.addEventListener('offline', () => {
+          socketIsOpen = false;
+          renderConnection();
+        });
+        applyLanguage();
+        connectSocket();
+      }
+
+      initialize();
+    })();
+  </script>
+</body>
+</html>

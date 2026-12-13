@@ -441,31 +441,31 @@ class TabletBleClient(
         }
     }
 
-    fun send(bytes: ByteArray) {
+    fun send(bytes: ByteArray): Boolean {
         if (closed || !connectionReady || gatt == null || command == null) {
             emit("{\"kind\":\"error\",\"message\":\"Connect the phone to control music.\"}")
-            return
+            return false
         }
         if (commands.size >= MAX_PENDING_COMMANDS) {
             fail("The phone is still handling your requests. Please wait a moment.")
-            return
+            return false
         }
         commands.addLast(bytes)
-        writeNextCommand()
+        return writeNextCommand()
     }
 
-    private fun writeNextCommand() {
-        val connection = gatt ?: return
-        if (commandWriteActive) return
-        val next = commands.peekFirst() ?: return
-        val characteristic = command ?: return
+    private fun writeNextCommand(): Boolean {
+        val connection = gatt ?: return false
+        if (commandWriteActive) return true
+        val next = commands.peekFirst() ?: return false
+        val characteristic = command ?: return false
         commandWriteActive = true
         armStageTimeout(connection, "The phone did not confirm the music request.", COMMAND_TIMEOUT_MS)
-        writeCharacteristic(connection, characteristic, next)
+        return writeCharacteristic(connection, characteristic, next)
     }
 
     @Suppress("DEPRECATION")
-    private fun writeCharacteristic(connection: BluetoothGatt, characteristic: BluetoothGattCharacteristic, bytes: ByteArray) {
+    private fun writeCharacteristic(connection: BluetoothGatt, characteristic: BluetoothGattCharacteristic, bytes: ByteArray): Boolean {
         try {
             characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
             characteristic.value = bytes
@@ -476,13 +476,15 @@ class TabletBleClient(
                     commands.pollFirst()
                     fail("Couldn't send the music request.")
                     handler.post(::writeNextCommand)
-                    return
+                    return false
                 }
                 if (characteristic.uuid == BridgeProtocol.AUTH_UUID) {
                     authWritePending = false
                     connectionFailed(connection, "Couldn't send the phone pairing code.")
                 } else fail("Couldn't send the music request.")
+                return false
             }
+            return true
         } catch (_: SecurityException) {
             if (characteristic.uuid == BridgeProtocol.COMMAND_UUID) {
                 cancelStageTimeout()
@@ -494,6 +496,7 @@ class TabletBleClient(
                 authWritePending = false
                 connectionFailed(connection, "Bluetooth access was denied.")
             } else fail("Bluetooth access was denied.")
+            return false
         }
     }
 
