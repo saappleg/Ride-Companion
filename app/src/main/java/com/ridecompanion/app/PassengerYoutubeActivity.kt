@@ -89,6 +89,13 @@ class PassengerYoutubeActivity : ComponentActivity() {
         }
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         siteId = intent.getStringExtra(EXTRA_SITE_ID).orEmpty()
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val unfinishedReset = prefs.getString(MainActivity.PREF_PENDING_TABLET_RESET_COMMAND_ID, null)
+            ?: prefs.getString(MainActivity.PREF_APPLIED_TABLET_RESET_COMMAND_ID, null)
+        if (!unfinishedReset.isNullOrBlank()) {
+            finish()
+            return
+        }
         registerResetReceiver()
         buildScreen()
 

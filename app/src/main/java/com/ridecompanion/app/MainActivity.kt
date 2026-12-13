@@ -130,14 +130,29 @@ internal fun passengerResetCommandDisposition(
     commandId: String,
     completedCommandId: String?,
     pendingCommandId: String?,
+    appliedCommandId: String?,
+    completedCommandIds: Set<String> = emptySet(),
 ): PassengerResetCommandDisposition = when {
-    commandId == completedCommandId -> PassengerResetCommandDisposition.COMPLETED
-    commandId == pendingCommandId -> PassengerResetCommandDisposition.PENDING
+    commandId == completedCommandId || commandId in completedCommandIds -> PassengerResetCommandDisposition.COMPLETED
+    commandId == pendingCommandId || commandId == appliedCommandId -> PassengerResetCommandDisposition.PENDING
     else -> PassengerResetCommandDisposition.NEW
 }
 
+internal fun boundedPassengerResetCommandHistory(
+    existingCommandIds: Set<String>,
+    commandId: String,
+    maxEntries: Int = 32,
+): Set<String> = (existingCommandIds + commandId)
+    .toSortedSet()
+    .toList()
+    .takeLast(maxEntries.coerceAtLeast(1))
+    .toSet()
+
 class MainActivity : ComponentActivity() {
     private var tabletBleClient: TabletBleClient? = null
+    private var activeWebsiteCleanupCommandId: String? = null
+    private val websiteCleanupRequests = linkedMapOf<String, WebsiteCleanupRequest>()
+    private val resetCompletionHandler = Handler(Looper.getMainLooper())
     private var passengerTextScaleLevel = 0
     private var playerConnected = false
     private var catalogParent = "__root__"
@@ -1161,6 +1176,21 @@ class MainActivity : ComponentActivity() {
             )
         }
         if (!prefs.getBoolean(preferenceKey, enabledByDefault)) return
+
+        val unfinishedResetId = prefs.getString(PREF_PENDING_TABLET_RESET_COMMAND_ID, null)
+            ?: prefs.getString(PREF_APPLIED_TABLET_RESET_COMMAND_ID, null)
+        if (!unfinishedResetId.isNullOrBlank()) {
+            finishResetAfterWebsiteCleanup(
+                prefs = prefs,
+                commandId = unfinishedResetId,
+                acknowledgeSuccess = {
+                    tabletBleClient?.send(BridgeProtocol.driverCommandResult(unfinishedResetId, succeeded = true))
+                    Toast.makeText(this, tr("The previous reset is finishing. Tap the website again in a moment."), Toast.LENGTH_SHORT).show()
+                },
+                closeActiveWebsite = false,
+            )
+            return
+        }
 
         activePassengerTab = "Home"
         runCatching {
@@ -3410,6 +3440,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         resetIdleTimer()
         if (isTablet) {
+            recoverPendingWebsiteReset()
             refreshNightDisplay(rebuild = true)
             nightDisplayHandler.removeCallbacks(nightDisplayTick)
             nightDisplayHandler.postDelayed(nightDisplayTick, NIGHT_DISPLAY_CHECK_MS)
@@ -4751,16 +4782,18 @@ class MainActivity : ComponentActivity() {
             commandId = commandId,
             completedCommandId = prefs.getString(PREF_LAST_TABLET_RESET_COMMAND_ID, null),
             pendingCommandId = prefs.getString(PREF_PENDING_TABLET_RESET_COMMAND_ID, null),
+            appliedCommandId = prefs.getString(PREF_APPLIED_TABLET_RESET_COMMAND_ID, null),
+            completedCommandIds = prefs.getStringSet(PREF_COMPLETED_TABLET_RESET_COMMAND_IDS, emptySet()).orEmpty(),
         )
         if (resetDisposition == PassengerResetCommandDisposition.COMPLETED) {
             acknowledgeSuccess()
             return
         }
         if (resetDisposition == PassengerResetCommandDisposition.PENDING) {
-            // The prior delivery started this reset but did not finish cleanup.
-            // Reapply the idempotent reset and join/retry the session purge.
-            resetForNextPassenger()
-            finishResetAfterWebsiteCleanup(prefs, commandId, acknowledgeSuccess)
+            // Never repeat the passenger-state reset on a retry. This preserves
+            // any new rider data if the process stopped during browser cleanup.
+            prefs.edit().putString(PREF_PENDING_TABLET_RESET_COMMAND_ID, commandId).commit()
+            finishResetAfterWebsiteCleanup(prefs, commandId, acknowledgeSuccess, closeActiveWebsite = false)
             return
         }
         val nowMs = System.currentTimeMillis()
@@ -4778,8 +4811,11 @@ class MainActivity : ComponentActivity() {
             tabletBleClient?.send(BridgeProtocol.driverCommandResult(commandId, succeeded = false))
             return
         }
+        if (!resetForNextPassenger(commandId)) {
+            tabletBleClient?.send(BridgeProtocol.driverCommandResult(commandId, succeeded = false))
+            return
+        }
         prefs.edit().putString(PREF_PENDING_TABLET_RESET_COMMAND_ID, commandId).commit()
-        resetForNextPassenger()
         finishResetAfterWebsiteCleanup(prefs, commandId, acknowledgeSuccess)
     }
 
@@ -4787,26 +4823,112 @@ class MainActivity : ComponentActivity() {
         prefs: android.content.SharedPreferences,
         commandId: String,
         acknowledgeSuccess: () -> Unit,
+        closeActiveWebsite: Boolean = true,
     ) {
+        val existingRequest = websiteCleanupRequests[commandId]
+        if (existingRequest != null) {
+            existingRequest.callbacks += acknowledgeSuccess
+            if (existingRequest.purgeCompleted) persistWebsiteCleanupCompletion(existingRequest)
+            else retryCompletedActiveWebsiteCleanup(exceptCommandId = commandId)
+            return
+        }
+        websiteCleanupRequests[commandId] = WebsiteCleanupRequest(
+            prefs = prefs,
+            commandId = commandId,
+            closeActiveWebsite = closeActiveWebsite,
+            callbacks = mutableListOf(acknowledgeSuccess),
+        )
+        retryCompletedActiveWebsiteCleanup(exceptCommandId = commandId)
+        startNextWebsiteCleanup()
+    }
+
+    private fun retryCompletedActiveWebsiteCleanup(exceptCommandId: String? = null) {
+        val activeCommandId = activeWebsiteCleanupCommandId ?: return
+        if (activeCommandId == exceptCommandId) return
+        websiteCleanupRequests[activeCommandId]
+            ?.takeIf { it.purgeCompleted }
+            ?.let(::persistWebsiteCleanupCompletion)
+    }
+
+    private fun startNextWebsiteCleanup() {
+        if (activeWebsiteCleanupCommandId != null) return
+        val request = websiteCleanupRequests.values.firstOrNull() ?: return
+        activeWebsiteCleanupCommandId = request.commandId
         val finishReset = {
-            if (prefs.getString(PREF_PENDING_TABLET_RESET_COMMAND_ID, null) == commandId) {
-                prefs.edit()
-                    .putString(PREF_LAST_TABLET_RESET_COMMAND_ID, commandId)
-                    .remove(PREF_PENDING_TABLET_RESET_COMMAND_ID)
-                    .commit()
-            }
-            acknowledgeSuccess()
+            request.purgeCompleted = true
+            persistWebsiteCleanupCompletion(request)
             Unit
         }
-        if (!PassengerYoutubeActivity.closeForPassengerReset(finishReset)) {
+        if (!request.closeActiveWebsite || !PassengerYoutubeActivity.closeForPassengerReset(finishReset)) {
             PassengerYoutubeActivity.clearStoredWebsiteSessionData(finishReset)
         }
     }
 
-    private fun resetForNextPassenger() {
-        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
+    private fun persistWebsiteCleanupCompletion(request: WebsiteCleanupRequest) {
+        if (websiteCleanupRequests[request.commandId] !== request) return
+        val pendingCommandId = request.prefs.getString(PREF_PENDING_TABLET_RESET_COMMAND_ID, null)
+        val appliedCommandId = request.prefs.getString(PREF_APPLIED_TABLET_RESET_COMMAND_ID, null)
+        val completedIds = boundedPassengerResetCommandHistory(
+            request.prefs.getStringSet(PREF_COMPLETED_TABLET_RESET_COMMAND_IDS, emptySet()).orEmpty(),
+            request.commandId,
+        )
+        val editor = request.prefs.edit()
+            .putString(PREF_LAST_TABLET_RESET_COMMAND_ID, request.commandId)
+            .putStringSet(PREF_COMPLETED_TABLET_RESET_COMMAND_IDS, completedIds)
+        if (pendingCommandId == request.commandId) editor.remove(PREF_PENDING_TABLET_RESET_COMMAND_ID)
+        if (appliedCommandId == request.commandId) editor.remove(PREF_APPLIED_TABLET_RESET_COMMAND_ID)
+        if (!editor.commit()) {
+            if (!request.commitRetryScheduled && request.commitRetryCount < RESET_COMPLETION_MAX_RETRIES) {
+                request.commitRetryCount += 1
+                request.commitRetryScheduled = true
+                val delayMs = RESET_COMPLETION_RETRY_DELAY_MS shl (request.commitRetryCount - 1)
+                resetCompletionHandler.postDelayed({
+                    request.commitRetryScheduled = false
+                    persistWebsiteCleanupCompletion(request)
+                }, delayMs)
+            }
+            return
+        }
+        websiteCleanupRequests.remove(request.commandId)
+        activeWebsiteCleanupCommandId = null
+        request.callbacks.toList().forEach { it() }
+        startNextWebsiteCleanup()
+    }
+
+    private data class WebsiteCleanupRequest(
+        val prefs: android.content.SharedPreferences,
+        val commandId: String,
+        val closeActiveWebsite: Boolean,
+        val callbacks: MutableList<() -> Unit>,
+        var purgeCompleted: Boolean = false,
+        var commitRetryCount: Int = 0,
+        var commitRetryScheduled: Boolean = false,
+    )
+
+    private fun recoverPendingWebsiteReset() {
+        retryCompletedActiveWebsiteCleanup()
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val unfinishedResetId = prefs.getString(PREF_PENDING_TABLET_RESET_COMMAND_ID, null)
+            ?: prefs.getString(PREF_APPLIED_TABLET_RESET_COMMAND_ID, null)
+            ?: return
+        finishResetAfterWebsiteCleanup(
+            prefs = prefs,
+            commandId = unfinishedResetId,
+            acknowledgeSuccess = {
+                tabletBleClient?.send(BridgeProtocol.driverCommandResult(unfinishedResetId, succeeded = true))
+            },
+            closeActiveWebsite = false,
+        )
+    }
+
+    private fun resetForNextPassenger(commandId: String): Boolean {
+        val resetSaved = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
             .remove("current_rider_name")
-            .apply()
+            .remove(RECENT_SEARCHES_KEY)
+            .putString("passenger_language", DEFAULT_PASSENGER_LANGUAGE)
+            .putString(PREF_APPLIED_TABLET_RESET_COMMAND_ID, commandId)
+            .commit()
+        if (!resetSaved) return false
         clearMusicSelectionFeedback()
         clearQueueRequests()
         developerPanelDialog?.dismiss()
@@ -4826,7 +4948,6 @@ class MainActivity : ComponentActivity() {
         catalogFilter = "All"
         catalogFilterBar?.tag?.let { (it as? View)?.visibility = View.GONE }
         updateCatalogFilterStyles()
-        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit().remove(RECENT_SEARCHES_KEY).apply()
         refreshRecentSearches()
         catalogResults?.removeAllViews()
         catalogStack.clear()
@@ -4840,11 +4961,9 @@ class MainActivity : ComponentActivity() {
         setExpressiveComfortStatus("Choose preferences, then send them. Quick requests notify the driver.")
         setQuietForRide(false)
         activePassengerTab = "Home"
-        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
-            .putString("passenger_language", DEFAULT_PASSENGER_LANGUAGE)
-            .apply()
         rebuildPassengerLauncher()
         sendBroadcast(Intent(BridgeProtocol.ACTION_RETURN_TO_LAUNCHER).setPackage(packageName))
+        return true
     }
 
     private fun rebuildPassengerLauncher() {
@@ -6753,9 +6872,13 @@ class MainActivity : ComponentActivity() {
         private const val PREF_LAST_RIDER_REQUEST_ID = "tablet_last_rider_request_id"
         private const val PREF_LAST_DRIVER_REPLY_TEXT = "tablet_last_driver_reply_text"
         private const val PREF_LAST_TABLET_RESET_COMMAND_ID = "tablet_last_reset_command_id"
-        private const val PREF_PENDING_TABLET_RESET_COMMAND_ID = "tablet_pending_reset_command_id"
+        internal const val PREF_PENDING_TABLET_RESET_COMMAND_ID = "tablet_pending_reset_command_id"
+        internal const val PREF_APPLIED_TABLET_RESET_COMMAND_ID = "tablet_applied_reset_command_id"
+        private const val PREF_COMPLETED_TABLET_RESET_COMMAND_IDS = "tablet_completed_reset_command_ids"
         private const val LEGACY_RESET_MAX_AGE_MS = 6_000L
         private const val RESET_COMMAND_CLOCK_SKEW_MS = 1_000L
+        private const val RESET_COMPLETION_RETRY_DELAY_MS = 1_000L
+        private const val RESET_COMPLETION_MAX_RETRIES = 3
         private const val MAX_DRIVER_REPLY_LENGTH = 500
     }
 }

@@ -78,15 +78,57 @@ class PassengerDeviceFeaturesTest {
     fun resetCommandRetriesDistinguishPendingFromCompletedResets() {
         assertEquals(
             PassengerResetCommandDisposition.COMPLETED,
-            passengerResetCommandDisposition("reset-1", completedCommandId = "reset-1", pendingCommandId = null),
+            passengerResetCommandDisposition(
+                "reset-1",
+                completedCommandId = "reset-1",
+                pendingCommandId = null,
+                appliedCommandId = null,
+            ),
         )
         assertEquals(
             PassengerResetCommandDisposition.PENDING,
-            passengerResetCommandDisposition("reset-2", completedCommandId = "reset-1", pendingCommandId = "reset-2"),
+            passengerResetCommandDisposition(
+                "reset-2",
+                completedCommandId = "reset-1",
+                pendingCommandId = "reset-2",
+                appliedCommandId = null,
+            ),
+        )
+        assertEquals(
+            PassengerResetCommandDisposition.PENDING,
+            passengerResetCommandDisposition(
+                "reset-3",
+                completedCommandId = "reset-1",
+                pendingCommandId = null,
+                appliedCommandId = "reset-3",
+            ),
         )
         assertEquals(
             PassengerResetCommandDisposition.NEW,
-            passengerResetCommandDisposition("reset-3", completedCommandId = "reset-1", pendingCommandId = "reset-2"),
+            passengerResetCommandDisposition(
+                "reset-4",
+                completedCommandId = "reset-1",
+                pendingCommandId = "reset-2",
+                appliedCommandId = "reset-3",
+            ),
+        )
+    }
+
+    @Test
+    fun resetCommandHistoryRecognizesOlderCompletedCommandsAndStaysBounded() {
+        assertEquals(
+            PassengerResetCommandDisposition.COMPLETED,
+            passengerResetCommandDisposition(
+                commandId = "1710000000001",
+                completedCommandId = "1710000000002",
+                pendingCommandId = null,
+                appliedCommandId = null,
+                completedCommandIds = setOf("1710000000001", "1710000000002"),
+            ),
+        )
+        assertEquals(
+            setOf("3", "4", "5"),
+            boundedPassengerResetCommandHistory(setOf("1", "2", "3", "4"), "5", maxEntries = 3),
         )
     }
 }

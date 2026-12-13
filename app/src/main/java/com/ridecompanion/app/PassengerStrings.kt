@@ -289,6 +289,7 @@ object PassengerStrings {
         "The Weather Channel couldn't load. Check the connection, then try again." to "No se pudo cargar The Weather Channel. Revisa la conexión e inténtalo de nuevo.",
         "YouTube couldn't be opened right now." to "No se pudo abrir YouTube ahora.",
         "The Weather Channel couldn't be opened right now." to "No se pudo abrir The Weather Channel ahora.",
+        "The previous reset is finishing. Tap the website again in a moment." to "Se está completando el restablecimiento anterior. Toca el sitio web otra vez en un momento.",
         "This website isn't available." to "Este sitio web no está disponible.",
         "This website form can't open in this browser." to "Este formulario no se puede abrir en este navegador.",
         "This website is disabled by the driver." to "El conductor desactivó este sitio web.",

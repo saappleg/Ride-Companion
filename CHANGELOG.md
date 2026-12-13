@@ -1,5 +1,9 @@
 # Changelog
 
+## Version 0.5.66
+
+- Makes passenger reset recovery idempotent across process interruption. Repeated commands resume browser-data cleanup without resetting later rider data; overlapping cleanup is serialized and recent completed command IDs are remembered. Success is acknowledged only after each command's cleanup finishes.
+
 ## Version 0.5.65
 
 - Moves passenger section navigation to a compact icon-only left rail with Bluetooth status and time above the sections. A bottom grid button opens the driver-enabled website mini-apps; the dock keeps media and display controls.

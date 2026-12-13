@@ -30,6 +30,10 @@ The left rail follows the supplied Android Auto reference: phone-link status sit
 
 Drivers can optionally enter a guest Wi-Fi network in the PIN-protected tablet setup. The password is encrypted with Android Keystore, the QR is generated locally, and Ride Companion does not request Wi-Fi permission or read credentials from Android's saved networks. Riders can open the network name, password, and QR from Home or Comfort. Weather mini-app location is separate and requested only when the enabled Weather site is opened. **Next passenger** leaves the driver's Wi-Fi setup in place.
 
+## Version 0.5.66 — Passenger reset recovery
+
+- Persists reset progress so an interrupted tablet reset resumes the browser-data purge without clearing a later rider's state. Overlapping cleanup is serialized, recent completed IDs are retained, and the phone receives success only after that command's browsing data is removed.
+
 ## Version 0.5.65 — Passenger side rail, website launcher, and queue choices
 
 - Moves passenger section navigation to a compact icon-only left rail with Bluetooth status and time above the sections. A bottom grid button opens the driver-enabled website mini-apps; the dock keeps media and display controls.
