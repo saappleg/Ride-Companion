@@ -596,7 +596,7 @@ class MainActivity : ComponentActivity() {
             clipToPadding = false
         }
 
-        val compact = !phoneTabletPreviewMode && resources.configuration.screenWidthDp < 840
+        val compact = !phoneTabletPreviewMode && resources.configuration.screenWidthDp < 900
         compactPassengerTabs = compact
         val sidePanelWidthDp = when {
             phoneTabletPreviewMode -> 216
@@ -1304,7 +1304,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun passengerMusicRemoteStatusText(): String = when (passengerMusicRemoteStatus) {
-        PassengerMusicRemoteStatus.DISABLED -> tr("Phone music control isn't configured in this build.")
+        PassengerMusicRemoteStatus.DISABLED -> tr("Phone control unavailable. Ask your driver.")
         PassengerMusicRemoteStatus.CONNECTING -> tr("Connecting to the mobile-data music remote…")
         PassengerMusicRemoteStatus.CONNECTED -> tr("Cellular music remote is ready.")
         PassengerMusicRemoteStatus.DISCONNECTED -> tr("Reconnecting to the music remote…")
@@ -1314,7 +1314,7 @@ class MainActivity : ComponentActivity() {
     private fun passengerMusicRemoteHintText(): String = when {
         passengerMusicRemoteStatus == PassengerMusicRemoteStatus.SESSION_ENDED ->
             tr("Reset the passenger session to start a fresh phone remote.")
-        BuildConfig.MUSIC_REMOTE_RELAY_URL.isBlank() -> tr("Install a release configured with the music relay to enable phone control.")
+        BuildConfig.MUSIC_REMOTE_RELAY_URL.isBlank() -> tr("Use Music on the tablet.")
         passengerMusicRemoteStatus != PassengerMusicRemoteStatus.CONNECTED -> tr("The QR appears after the secure connection is ready.")
         passengerMusicRemoteQrImage == null -> tr("The music-control QR code couldn't be created. Reset the passenger session to try again.")
         else -> tr("Your phone uses its own mobile data. No Wi-Fi connection is needed.")
@@ -2252,7 +2252,7 @@ class MainActivity : ComponentActivity() {
         try {
             catalogArtworkExecutor.execute {
                 if (generation != trackArtworkGeneration) return@execute
-                val bitmap = decodeCatalogArtwork(encoded) ?: return@execute
+                val bitmap = decodeCatalogArtwork(encoded, targetSizeDp = 160) ?: return@execute
                 val remoteArtwork = if (BuildConfig.MUSIC_REMOTE_RELAY_URL.isBlank()) ""
                 else encodeRemoteMusicArtwork(bitmap)
                 runOnUiThread {
@@ -4969,7 +4969,7 @@ class MainActivity : ComponentActivity() {
         else -> "Collection"
     }
 
-    private fun decodeCatalogArtwork(encoded: String): android.graphics.Bitmap? {
+    private fun decodeCatalogArtwork(encoded: String, targetSizeDp: Int = 76): android.graphics.Bitmap? {
         if (encoded.length !in 4..MAX_CATALOG_ARTWORK_BASE64_CHARS) return null
         return try {
             val bytes = Base64.decode(encoded, Base64.DEFAULT)
@@ -4977,7 +4977,7 @@ class MainActivity : ComponentActivity() {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth > 8192 || bounds.outHeight > 8192) return null
-            val targetPx = dp(76).coerceIn(96, 320)
+            val targetPx = dp(targetSizeDp).coerceIn(96, 512)
             var sample = 1
             while (maxOf(bounds.outWidth, bounds.outHeight) / sample > targetPx) sample *= 2
             val options = BitmapFactory.Options().apply {

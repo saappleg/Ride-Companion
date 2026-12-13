@@ -1,5 +1,11 @@
 # Changelog
 
+## Version 0.5.69
+
+- Rebuilds the right-side media panel as a compact frosted card instead of a full-height strip. Album art and track details sit together above familiar previous, play/pause, and next controls; the phone remote QR and display controls stay available below.
+- Raises now-playing artwork to a bounded 320-pixel source and caps each compressed JPEG at 18 KB before Bluetooth transport; the tablet no longer downsamples it to the smaller search-thumbnail size.
+- Replaces build-configuration errors in the passenger-facing phone-remote status with a short message and tablet fallback in English and Spanish.
+
 ## Version 0.5.68
 
 - Adds a cellular music remote QR to the tablet side panel. Riders use their own phone data to search BitChord songs, artists, albums, and playlists, browse collections, choose play-now or queue, and control previous/play-pause/next.

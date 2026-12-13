@@ -5,12 +5,12 @@ import android.os.Build
 import android.util.Base64
 import java.io.ByteArrayOutputStream
 
-/** Small covers for the dock and popup, with a fixed Bluetooth payload budget. */
+/** Bounded-resolution covers for the media card and popup, with a fixed Bluetooth payload budget. */
 internal object NowPlayingArtworkEncoder {
-    const val TARGET_EDGE = 128
-    const val MAX_BYTES = 4_096
-    private val edges = intArrayOf(TARGET_EDGE, 112, 96, 80, 64, 48)
-    private val qualities = intArrayOf(76, 64, 52, 40, 28)
+    const val TARGET_EDGE = 320
+    const val MAX_BYTES = 18_432
+    private val edges = intArrayOf(TARGET_EDGE, 288, 256, 224, 192, 160, 128, 96)
+    private val qualities = intArrayOf(82, 74)
 
     fun encode(source: Bitmap): String? {
         if (source.isRecycled || source.width <= 0 || source.height <= 0) return null
