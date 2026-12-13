@@ -65,7 +65,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Density
-import com.ridecompanion.app.ui.expressive.PassengerBottomDock
+import com.ridecompanion.app.ui.expressive.PassengerMediaSidePanel
 import com.ridecompanion.app.ui.expressive.PassengerComfortActions
 import com.ridecompanion.app.ui.expressive.PassengerComfortChoice
 import com.ridecompanion.app.ui.expressive.PassengerComfortScreen
@@ -200,8 +200,6 @@ class MainActivity : ComponentActivity() {
     private var catalogFilter = "All"
     private var recentSearchPanel: LinearLayout? = null
     private var playControlLabel: TextView? = null
-    private var developerHeaderTapCount = 0
-    private var developerHeaderLastTapAt = 0L
     private var developerPanelDialog: android.app.AlertDialog? = null
     private var brightnessDialog: android.app.AlertDialog? = null
     private var presenceDetectionSwitch: Switch? = null
@@ -588,7 +586,12 @@ class MainActivity : ComponentActivity() {
 
         val compact = !phoneTabletPreviewMode && resources.configuration.screenWidthDp < 840
         compactPassengerTabs = compact
-        val dockHeight = dp(tabBarHeightDp())
+        val sidePanelWidthDp = when {
+            phoneTabletPreviewMode -> 216
+            resources.configuration.screenWidthDp < 900 -> 176
+            resources.configuration.screenWidthDp < 1200 -> 200
+            else -> 224
+        }
         val sideRail = ComposeView(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
@@ -604,16 +607,24 @@ class MainActivity : ComponentActivity() {
                                 state = PassengerSideRailState(
                                     selectedTab = dockTabFor(activePassengerTab),
                                     phoneConnected = playerConnected,
+                                    driverSettingsEnabled = !phoneTabletPreviewMode,
                                 ),
                                 copy = expressiveSideRailCopy(),
                                 enabledWebApps = enabledPassengerWebApps(),
                                 onTabSelected = { selected ->
                                     val tab = passengerTabName(selected)
                                     showPassengerTab(tab)
-                                    if (tab == "Info" && isTablet) registerDeveloperPanelTap()
                                 },
                                 onWebAppSelected = { selected ->
                                     if (!phoneTabletPreviewMode) openPassengerWebApp(selected)
+                                },
+                                onConnectPhoneSelected = {
+                                    if (!phoneTabletPreviewMode) {
+                                        requestDeveloperPanelAccess(onAuthorized = { pairPixel() })
+                                    }
+                                },
+                                onDriverSettingsSelected = {
+                                    if (!phoneTabletPreviewMode) requestDeveloperPanelAccess()
                                 },
                                 modifier = Modifier.fillMaxSize(),
                             )
@@ -623,15 +634,10 @@ class MainActivity : ComponentActivity() {
             }
         }
         contentFrame.addView(sideRail, FrameLayout.LayoutParams(dp(72), -1, Gravity.START or Gravity.TOP))
-        contentFrame.addView(tabContentHost, FrameLayout.LayoutParams(-1, -1).apply {
-            marginStart = dp(80)
-            marginEnd = dp(8)
-        })
-
-        val dock = ComposeView(this).apply {
+        val mediaPanel = ComposeView(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-            contentDescription = tr("Playback and display controls")
+            contentDescription = tr("Now playing and playback controls")
             setContent {
                 val revision = expressiveRevision.intValue
                 if (revision >= 0) {
@@ -646,7 +652,7 @@ class MainActivity : ComponentActivity() {
                     val textScale = PassengerDisplaySettings.textScale(this@MainActivity)
                     CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, baseDensity.fontScale * textScale)) {
                         RideCompanionExpressiveTheme(isDark = PassengerDisplaySettings.isNightMode(this@MainActivity)) {
-                            PassengerBottomDock(
+                            PassengerMediaSidePanel(
                                 state = PassengerDockState(
                                     media = media,
                                     isNightMode = PassengerDisplaySettings.isNightMode(this@MainActivity),
@@ -669,15 +675,22 @@ class MainActivity : ComponentActivity() {
                                         }
                                     },
                                 ),
+                                modifier = Modifier.fillMaxSize(),
                             )
                         }
                     }
                 }
             }
         }
-        tabNavigationBar = dock
+        contentFrame.addView(mediaPanel, FrameLayout.LayoutParams(dp(sidePanelWidthDp), -1, Gravity.START or Gravity.TOP).apply {
+            marginStart = dp(80)
+        })
+        contentFrame.addView(tabContentHost, FrameLayout.LayoutParams(-1, -1).apply {
+            marginStart = dp(80 + sidePanelWidthDp + 8)
+            marginEnd = dp(8)
+        })
         shell.addView(contentFrame, LinearLayout.LayoutParams(-1, 0, 1f))
-        shell.addView(dock, LinearLayout.LayoutParams(-1, dockHeight))
+        tabNavigationBar = null
 
         tabPageBuilders["Home"] = { listOf(buildExpressivePage("Home")) }
         tabPageBuilders["Music"] = { listOf(buildExpressivePage("Music")) }
@@ -1275,7 +1288,9 @@ class MainActivity : ComponentActivity() {
         connectedLabel = tr("Connected"),
         disconnectedLabel = tr("Not connected"),
         currentTimeLabel = tr("Current time"),
+        connectPhoneLabel = tr("Connect phone"),
         appLauncherDescription = tr("Open passenger apps"),
+        driverSettingsLabel = tr("Driver settings"),
         emptyAppLauncherMessage = tr("No websites are enabled. Ask your driver to enable one."),
         appLabels = mapOf(
             PassengerWebApp.YOUTUBE to tr("YouTube"),
@@ -1708,7 +1723,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showMediaPopup() {
-        if (isFinishing || isDestroyed || tabNavigationBar == null) return
+        val popupAnchor = tabContentHost ?: passengerRoot ?: return
+        if (isFinishing || isDestroyed) return
         mediaPopup?.dismiss()
 
         val popupContent = LinearLayout(this).apply {
@@ -1810,8 +1826,7 @@ class MainActivity : ComponentActivity() {
                 mediaPopupNextButton = null
             }
         }
-        val bottomOffset = dp(tabBarHeightDp()) + dp(12)
-        mediaPopup?.showAtLocation(tabNavigationBar, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0, bottomOffset)
+        mediaPopup?.showAtLocation(popupAnchor, Gravity.CENTER, 0, 0)
         renderPlaybackUi()
     }
 
@@ -5116,22 +5131,11 @@ class MainActivity : ComponentActivity() {
             .show()
     }
 
-    private fun registerDeveloperPanelTap() {
-        val now = System.currentTimeMillis()
-        if (now - developerHeaderLastTapAt > DEVELOPER_TAP_WINDOW_MS) developerHeaderTapCount = 0
-        developerHeaderLastTapAt = now
-        developerHeaderTapCount++
-        if (developerHeaderTapCount >= DEVELOPER_TAP_COUNT) {
-            developerHeaderTapCount = 0
-            requestDeveloperPanelAccess()
-        }
-    }
-
-    private fun requestDeveloperPanelAccess() {
+    private fun requestDeveloperPanelAccess(onAuthorized: (() -> Unit)? = null) {
         if (!isTablet || isFinishing || developerPanelDialog?.isShowing == true) return
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
         if (prefs.getString(DEVELOPER_PIN_HASH_KEY, null).isNullOrBlank()) {
-            showDeveloperPinSetup()
+            showDeveloperPinSetup(onAuthorized)
         } else {
             val pinField = developerPinField("Driver PIN")
             passengerDialogBuilder()
@@ -5141,14 +5145,16 @@ class MainActivity : ComponentActivity() {
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Unlock") { _, _ ->
                     val expected = prefs.getString(DEVELOPER_PIN_HASH_KEY, null)
-                    if (hashDeveloperPin(pinField.text.toString()) == expected) showDeveloperPanel()
+                    if (hashDeveloperPin(pinField.text.toString()) == expected) {
+                        if (onAuthorized == null) showDeveloperPanel() else onAuthorized()
+                    }
                     else Toast.makeText(this, "That PIN didn't match.", Toast.LENGTH_SHORT).show()
                 }
                 .show()
         }
     }
 
-    private fun showDeveloperPinSetup() {
+    private fun showDeveloperPinSetup(onAuthorized: (() -> Unit)? = null) {
         val fields = column().apply { setPadding(0, dp(4), 0, 0) }
         fields.addView(text("Set a 4–8 digit driver PIN before using the tablet with passengers.", 14f, MUTED))
         val pin = developerPinField("Create driver PIN")
@@ -5173,7 +5179,7 @@ class MainActivity : ComponentActivity() {
                         .putString(DEVELOPER_PIN_HASH_KEY, hashDeveloperPin(first))
                         .apply()
                     dialog.dismiss()
-                    showDeveloperPanel()
+                    if (onAuthorized == null) showDeveloperPanel() else onAuthorized()
                 }
             }
         }
@@ -6816,8 +6822,6 @@ class MainActivity : ComponentActivity() {
         private const val MAX_PENDING_CATALOG_ARTWORK_TASKS = 128
         private const val MAX_AD_MEDIA_ITEMS = 60
         private const val MAX_DRIVER_PROFILE_FIELD_CHARS = 1_000
-        private const val DEVELOPER_TAP_COUNT = 7
-        private const val DEVELOPER_TAP_WINDOW_MS = 2_500L
         private const val DEVELOPER_PIN_HASH_KEY = "tablet_driver_pin_hash"
         private const val RECENT_SEARCHES_KEY = "music_recent_searches"
         private const val MAX_MUSIC_SEARCH_LENGTH = 80

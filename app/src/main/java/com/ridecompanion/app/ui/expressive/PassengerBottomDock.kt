@@ -3,18 +3,16 @@ package com.ridecompanion.app.ui.expressive
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -44,7 +42,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -95,6 +92,7 @@ data class PassengerDockState(
 data class PassengerSideRailState(
     val selectedTab: PassengerDockTab,
     val phoneConnected: Boolean,
+    val driverSettingsEnabled: Boolean = true,
 )
 
 /** Visible rail text is provided by the host's existing translation layer. */
@@ -105,7 +103,9 @@ data class PassengerSideRailCopy(
     val connectedLabel: String,
     val disconnectedLabel: String,
     val currentTimeLabel: String,
+    val connectPhoneLabel: String,
     val appLauncherDescription: String,
+    val driverSettingsLabel: String,
     val emptyAppLauncherMessage: String,
     val appLabels: Map<PassengerWebApp, String>,
 )
@@ -154,6 +154,8 @@ fun PassengerSideRail(
     enabledWebApps: Set<PassengerWebApp>,
     onTabSelected: (PassengerDockTab) -> Unit,
     onWebAppSelected: (PassengerWebApp) -> Unit,
+    onConnectPhoneSelected: () -> Unit,
+    onDriverSettingsSelected: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var currentTime by remember {
@@ -183,40 +185,67 @@ fun PassengerSideRail(
                 .padding(horizontal = 4.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Column(
+            Surface(
+                onClick = onConnectPhoneSelected,
+                enabled = !state.phoneConnected && state.driverSettingsEnabled,
                 modifier = Modifier
                     .fillMaxWidth()
                     .semantics(mergeDescendants = true) {
-                        contentDescription = "${copy.bluetoothLabel}. $connectionLabel. ${copy.currentTimeLabel} $currentTime"
+                        contentDescription = if (state.phoneConnected || !state.driverSettingsEnabled) {
+                            "${copy.bluetoothLabel}. $connectionLabel. ${copy.currentTimeLabel} $currentTime"
+                        } else {
+                            "${copy.connectPhoneLabel}. ${copy.currentTimeLabel} $currentTime"
+                        }
+                        role = Role.Button
                     }
                     .padding(top = 2.dp, bottom = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                shape = RoundedCornerShape(12.dp),
+                color = if (state.phoneConnected || !state.driverSettingsEnabled) Color.Transparent else DockColors.Selected,
+                contentColor = DockColors.Text,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                Column(
+                    modifier = Modifier.padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = "BT",
+                            color = DockColors.Text,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = if (state.phoneConnected) "✓" else "×",
+                            color = if (state.phoneConnected) DockColors.Connected else DockColors.Disconnected,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                        )
+                    }
                     Text(
-                        text = "BT",
+                        text = currentTime,
                         color = DockColors.Text,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         maxLines = 1,
+                        softWrap = false,
+                        fontSize = 14.sp,
                     )
-                    Text(
-                        text = if (state.phoneConnected) "✓" else "×",
-                        color = if (state.phoneConnected) DockColors.Connected else DockColors.Disconnected,
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                    )
+                    if (!state.phoneConnected && state.driverSettingsEnabled) {
+                        Text(
+                            text = copy.connectPhoneLabel,
+                            color = DockColors.Accent,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    }
                 }
-                Text(
-                    text = currentTime,
-                    color = DockColors.Text,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    softWrap = false,
-                    fontSize = 14.sp,
-                )
             }
 
             Column(
@@ -299,168 +328,271 @@ fun PassengerSideRail(
                     }
                 }
             }
+
+            Spacer(Modifier.height(4.dp))
+            DriverSettingsRailButton(
+                label = copy.driverSettingsLabel,
+                enabled = state.driverSettingsEnabled,
+                onClick = onDriverSettingsSelected,
+            )
         }
     }
 }
 
-/**
- * Persistent media and display controls, kept separate from the section rail so the current
- * track and transport controls remain easy to reach while a passenger browses.
- */
 @Composable
-fun PassengerBottomDock(
+private fun DriverSettingsRailButton(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 54.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
+                role = Role.Button
+            },
+        shape = RoundedCornerShape(12.dp),
+        color = Color.Transparent,
+        contentColor = if (enabled) DockColors.Muted else DockColors.Border,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Canvas(Modifier.size(19.dp)) {
+                val stroke = 2.dp.toPx()
+                drawArc(
+                    color = if (enabled) DockColors.Text else DockColors.Border,
+                    startAngle = 180f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = Offset(size.width * .25f, size.height * .08f),
+                    size = Size(size.width * .5f, size.height * .65f),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(stroke),
+                )
+                drawRoundRect(
+                    color = if (enabled) DockColors.Text else DockColors.Border,
+                    topLeft = Offset(size.width * .16f, size.height * .42f),
+                    size = Size(size.width * .68f, size.height * .5f),
+                    cornerRadius = CornerRadius(size.width * .1f),
+                )
+            }
+            Text(
+                text = label,
+                color = if (enabled) DockColors.Muted else DockColors.Border,
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 10.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+        }
+    }
+}
+
+/** Persistent Android Auto style media and display controls beside the passenger rail. */
+@Composable
+fun PassengerMediaSidePanel(
     state: PassengerDockState,
     copy: PassengerDockCopy,
     actions: PassengerDockActions,
     modifier: Modifier = Modifier,
 ) {
-    var moreControlsExpanded by remember { mutableStateOf(false) }
-
     FrostedGlassSurface(
-        modifier = modifier.fillMaxWidth(),
-        cornerRadius = 22.dp,
+        modifier = modifier.fillMaxHeight(),
+        cornerRadius = 18.dp,
         tint = DockColors.Bar,
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val largeText = LocalDensity.current.fontScale >= 1.35f
-            val compact = state.compact || maxWidth < 620.dp || largeText
-            val controlWidth = if (compact) 54.dp else 58.dp
-
-            if (compact) {
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = copy.nowPlayingDescription,
+                color = DockColors.Muted,
+                style = MaterialTheme.typography.labelMedium,
+            )
+            val title = state.media.title.ifBlank { copy.emptyTrackTitle }
+            val artist = state.media.artist.ifBlank { copy.emptyTrackArtist }
+            Surface(
+                onClick = actions.onOpenMediaControls,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "${copy.nowPlayingDescription}. $title. $artist. ${copy.openMediaControlsDescription}"
+                        role = Role.Button
+                    },
+                shape = MaterialTheme.shapes.medium,
+                color = DockColors.Widget,
+                contentColor = DockColors.Text,
+                border = BorderStroke(1.dp, DockColors.Border),
+            ) {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        DockMediaWidget(
-                            media = state.media,
-                            copy = copy,
-                            compact = true,
-                            modifier = Modifier.weight(1f),
-                            onOpenMediaControls = actions.onOpenMediaControls,
-                            onPrevious = actions.onPrevious,
-                            onTogglePlayback = actions.onTogglePlayback,
-                            onNext = actions.onNext,
+                    if (state.media.artwork != null) {
+                        androidx.compose.foundation.Image(
+                            bitmap = state.media.artwork,
+                            contentDescription = null,
+                            modifier = Modifier
+                                .size(if (state.compact) 56.dp else 64.dp)
+                                .clip(RoundedCornerShape(9.dp)),
                         )
-                        DockControlButton(
-                            glyph = if (state.isNightMode) "☾" else "☼",
-                            caption = copy.brightnessShortLabel,
-                            description = copy.brightnessNightDescription,
-                            compact = true,
-                            width = controlWidth,
-                            onClick = actions.onBrightnessNight,
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(if (state.compact) 56.dp else 64.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(DockColors.ArtworkPlaceholder),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("♫", color = DockColors.Accent, style = MaterialTheme.typography.headlineSmall)
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = title,
+                            color = DockColors.Text,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        DockControlButton(
-                            glyph = copy.restModeShortLabel,
-                            caption = copy.restModeShortLabel,
-                            description = copy.restModeDescription,
-                            compact = true,
-                            width = controlWidth,
-                            onClick = actions.onRestMode,
-                        )
-                        MoreControlsButton(
-                            expanded = moreControlsExpanded,
-                            copy = copy,
-                            width = controlWidth,
-                            onDismiss = { moreControlsExpanded = false },
-                            onOpen = { moreControlsExpanded = true },
-                            onTextSize = {
-                                moreControlsExpanded = false
-                                actions.onTextSize()
-                            },
-                            onLanguage = {
-                                moreControlsExpanded = false
-                                actions.onLanguage()
-                            },
+                        Text(
+                            text = artist,
+                            color = DockColors.Muted,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 78.dp)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    DockMediaWidget(
-                        media = state.media,
-                        copy = copy,
-                        compact = false,
-                        modifier = Modifier.weight(1f),
-                        onOpenMediaControls = actions.onOpenMediaControls,
-                        onPrevious = actions.onPrevious,
-                        onTogglePlayback = actions.onTogglePlayback,
-                        onNext = actions.onNext,
-                    )
-
-                    DockControlButton(
-                        glyph = if (state.isNightMode) "☾" else "☼",
-                        caption = copy.brightnessShortLabel,
-                        description = copy.brightnessNightDescription,
-                        compact = false,
-                        width = controlWidth,
-                        onClick = actions.onBrightnessNight,
-                    )
-                    DockControlButton(
-                        glyph = copy.textSizeShortLabel,
-                        caption = copy.textSizeShortLabel,
-                        description = copy.textSizeDescription,
-                        compact = false,
-                        width = controlWidth,
-                        onClick = actions.onTextSize,
-                    )
-                    DockControlButton(
-                        glyph = state.languageCode.ifBlank { copy.languageShortLabel },
-                        caption = copy.languageShortLabel,
-                        description = copy.languageDescription,
-                        compact = false,
-                        width = controlWidth,
-                        onClick = actions.onLanguage,
-                    )
-                    DockControlButton(
-                        glyph = copy.restModeShortLabel,
-                        caption = copy.restModeShortLabel,
-                        description = copy.restModeDescription,
-                        compact = false,
-                        width = controlWidth,
-                        onClick = actions.onRestMode,
-                    )
-                }
             }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PlaybackButton(
+                    painter = painterResource(R.drawable.ic_skip_previous),
+                    description = copy.previousTrackDescription,
+                    enabled = state.media.controlsEnabled,
+                    onClick = actions.onPrevious,
+                )
+                PlaybackButton(
+                    painter = painterResource(if (state.media.isPlaying) R.drawable.ic_pause else R.drawable.ic_play_arrow),
+                    description = if (state.media.isPlaying) copy.pauseDescription else copy.playDescription,
+                    enabled = state.media.controlsEnabled,
+                    onClick = actions.onTogglePlayback,
+                    prominent = true,
+                )
+                PlaybackButton(
+                    painter = painterResource(R.drawable.ic_skip_next),
+                    description = copy.nextTrackDescription,
+                    enabled = state.media.controlsEnabled,
+                    onClick = actions.onNext,
+                )
+            }
+
+            Spacer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(DockColors.Border),
+            )
+            Text(
+                text = copy.moreControlsDescription,
+                color = DockColors.Muted,
+                style = MaterialTheme.typography.labelMedium,
+            )
+            SidePanelControlButton(
+                glyph = if (state.isNightMode) "☾" else "☼",
+                label = copy.brightnessShortLabel,
+                description = copy.brightnessNightDescription,
+                onClick = actions.onBrightnessNight,
+            )
+            SidePanelControlButton(
+                glyph = "Aa",
+                label = copy.textSizeShortLabel,
+                description = copy.textSizeDescription,
+                onClick = actions.onTextSize,
+            )
+            SidePanelControlButton(
+                glyph = state.languageCode.ifBlank { copy.languageShortLabel }.uppercase(),
+                label = copy.languageShortLabel,
+                description = copy.languageDescription,
+                onClick = actions.onLanguage,
+            )
+            SidePanelControlButton(
+                glyph = "Z",
+                label = copy.restModeShortLabel,
+                description = copy.restModeDescription,
+                onClick = actions.onRestMode,
+            )
         }
     }
 }
 
 @Composable
-private fun MoreControlsButton(
-    copy: PassengerDockCopy,
-    expanded: Boolean,
-    width: Dp,
-    onDismiss: () -> Unit,
-    onOpen: () -> Unit,
-    onTextSize: () -> Unit,
-    onLanguage: () -> Unit,
+private fun SidePanelControlButton(
+    glyph: String,
+    label: String,
+    description: String,
+    onClick: () -> Unit,
 ) {
-    Box {
-        DockControlButton(
-            glyph = "···",
-            caption = "",
-            description = copy.moreControlsDescription,
-            compact = true,
-            width = width,
-            onClick = onOpen,
-        )
-        DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-            DropdownMenuItem(text = { Text(copy.textSizeDescription) }, onClick = onTextSize)
-            DropdownMenuItem(text = { Text(copy.languageDescription) }, onClick = onLanguage)
+    Surface(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = description
+                role = Role.Button
+            },
+        shape = MaterialTheme.shapes.small,
+        color = Color.Transparent,
+        contentColor = DockColors.Text,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(11.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(DockColors.Widget),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = glyph,
+                    color = DockColors.Text,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = label,
+                color = DockColors.Text,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -507,104 +639,6 @@ private fun DockTabButton(
 }
 
 @Composable
-private fun DockMediaWidget(
-    media: PassengerDockMediaState,
-    copy: PassengerDockCopy,
-    compact: Boolean,
-    modifier: Modifier,
-    onOpenMediaControls: () -> Unit,
-    onPrevious: () -> Unit,
-    onTogglePlayback: () -> Unit,
-    onNext: () -> Unit,
-) {
-    val title = media.title.ifBlank { copy.emptyTrackTitle }
-    val artist = media.artist.ifBlank { copy.emptyTrackArtist }
-    val artworkDescription = media.artwork?.let { "${copy.nowPlayingDescription}. $title. $artist" }
-        ?: "${copy.nowPlayingDescription}. $title. $artist"
-    val shape = MaterialTheme.shapes.medium
-
-    Row(
-        modifier = modifier
-            .heightIn(min = 56.dp)
-            .clip(shape)
-            .background(DockColors.Widget)
-            .border(BorderStroke(1.dp, DockColors.Border), shape)
-            .clickable(onClick = onOpenMediaControls)
-            .semantics {
-                contentDescription = "$artworkDescription. ${copy.openMediaControlsDescription}"
-                role = Role.Button
-            }
-            .padding(horizontal = if (compact) 5.dp else 7.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 7.dp),
-    ) {
-        if (media.artwork != null) {
-            androidx.compose.foundation.Image(
-                bitmap = media.artwork,
-                contentDescription = null,
-                modifier = Modifier
-                    .size(if (compact) 34.dp else 42.dp)
-                    .clip(RoundedCornerShape(9.dp)),
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(if (compact) 34.dp else 42.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(DockColors.ArtworkPlaceholder),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("♫", color = DockColors.Accent, style = MaterialTheme.typography.titleLarge)
-            }
-        }
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Text(
-                text = title,
-                color = DockColors.Text,
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = artist,
-                color = DockColors.Muted,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        if (!compact) {
-            PlaybackButton(
-                painter = painterResource(R.drawable.ic_skip_previous),
-                description = copy.previousTrackDescription,
-                enabled = media.controlsEnabled,
-                onClick = onPrevious,
-            )
-        }
-        PlaybackButton(
-            painter = painterResource(if (media.isPlaying) R.drawable.ic_pause else R.drawable.ic_play_arrow),
-            description = if (media.isPlaying) copy.pauseDescription else copy.playDescription,
-            enabled = media.controlsEnabled,
-            onClick = onTogglePlayback,
-            prominent = true,
-        )
-        if (!compact) {
-            PlaybackButton(
-                painter = painterResource(R.drawable.ic_skip_next),
-                description = copy.nextTrackDescription,
-                enabled = media.controlsEnabled,
-                onClick = onNext,
-            )
-        }
-    }
-}
-
-@Composable
 private fun PlaybackButton(
     painter: Painter,
     description: String,
@@ -638,69 +672,6 @@ private fun PlaybackButton(
                 modifier = Modifier.size(if (prominent) 23.dp else 20.dp),
                 tint = if (enabled) DockColors.Text else DockColors.Muted,
             )
-        }
-    }
-}
-
-@Composable
-private fun DockControlButton(
-    glyph: String,
-    caption: String,
-    description: String,
-    compact: Boolean,
-    width: Dp,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        modifier = Modifier
-            .width(width)
-            .heightIn(min = if (compact) 48.dp else 58.dp)
-            .semantics(mergeDescendants = true) {
-                contentDescription = description
-                role = Role.Button
-            },
-        shape = MaterialTheme.shapes.small,
-        color = Color.Transparent,
-        contentColor = DockColors.Text,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-    ) {
-        if (compact) {
-            Box(
-                modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = glyph,
-                    color = DockColors.Text,
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 2,
-                    overflow = TextOverflow.Clip,
-                )
-            }
-        } else {
-            Column(
-                modifier = Modifier.padding(horizontal = 3.dp, vertical = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Text(
-                    text = glyph,
-                    color = DockColors.Accent,
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (caption.isNotBlank()) Text(
-                    text = caption,
-                    color = DockColors.Muted,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontSize = 10.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
         }
     }
 }

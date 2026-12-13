@@ -216,6 +216,7 @@ object PassengerStrings {
         "Current time" to "Hora actual",
         "Passenger sections" to "Secciones para pasajeros",
         "Bluetooth status, time, and passenger sections" to "Estado de Bluetooth, hora y secciones para pasajeros",
+        "Driver settings" to "Ajustes del conductor",
         "Show Home tab" to "Mostrar pestaña Inicio",
         "Show Music tab" to "Mostrar pestaña Música",
         "Show Comfort tab" to "Mostrar pestaña Comodidad",

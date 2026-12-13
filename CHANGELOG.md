@@ -1,5 +1,11 @@
 # Changelog
 
+## Version 0.5.67
+
+- Removes the full-width bottom media dock and places persistent music playback plus display controls beside the passenger navigation rail.
+- Adds a visible **Driver settings** lock and a direct **Connect phone** shortcut on the rail; pairing and setup still require the driver's PIN.
+- Repositions the expanded playback popup for the new side-panel layout.
+
 ## Version 0.5.66
 
 - Makes passenger reset recovery idempotent across process interruption. Repeated commands resume browser-data cleanup without resetting later rider data; overlapping cleanup is serialized and recent completed command IDs are remembered. Success is acknowledged only after each command's cleanup finishes.
