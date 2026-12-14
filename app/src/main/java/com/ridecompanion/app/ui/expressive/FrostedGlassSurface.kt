@@ -1,5 +1,6 @@
 package com.ridecompanion.app.ui.expressive
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.RenderEffect
 import android.graphics.Shader
@@ -55,12 +56,14 @@ fun FrostedGlassSurface(
     }
 }
 
+@SuppressLint("NewApi")
 private fun supportsPlatformBackdropBlur(): Boolean {
     // SDK_INT_FULL was added after Android 14, so check the major API before reading it.
     return Build.VERSION.SDK_INT >= 36 &&
         Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.CINNAMON_BUN_2
 }
 
+@SuppressLint("NewApi")
 private class FrostedBackdropView(context: Context) : View(context) {
     private var appliedFill: Int? = null
     private var hasBackdropEffect = false
