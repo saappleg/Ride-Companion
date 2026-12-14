@@ -1,5 +1,9 @@
 # Changelog
 
+## Version 0.5.78
+
+- Declares camera hardware optional so camera-less tablets remain installable while devices with cameras keep QR scanning support.
+
 ## Version 0.5.77
 
 - Keeps passenger-game fullscreen APIs scoped to supported Android versions, preserving the older-device fallback.
