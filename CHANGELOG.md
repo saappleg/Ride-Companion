@@ -1,5 +1,9 @@
 # Changelog
 
+## Version 0.5.76
+
+- Keeps Android 11+ immersive system-bar APIs guarded for older Android devices while making the release lint gate pass cleanly.
+
 ## Version 0.5.75
 
 - Keeps Android 17 QPR2 backdrop blur isolated behind the supported API check, with the readable fallback for older Android versions.
