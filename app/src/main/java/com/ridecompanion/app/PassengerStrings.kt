@@ -4,6 +4,18 @@ import android.content.Context
 
 object PassengerStrings {
     private val spanish = mapOf(
+        "Karaoke" to "Karaoke",
+        "Karaoke display" to "Pantalla de karaoke",
+        "Read along with synced lyrics." to "Sigue la letra sincronizada mientras suena.",
+        "Close karaoke" to "Cerrar karaoke",
+        "Looking for synced lyrics…" to "Buscando letras sincronizadas…",
+        "Synced lyrics are not available for this song." to "No hay letras sincronizadas para esta canción.",
+        "Reconnect the phone to resume lyrics." to "Vuelve a conectar el teléfono para continuar con las letras.",
+        "Try again" to "Intentar de nuevo",
+        "Line synced" to "Letra sincronizada",
+        "Word synced" to "Palabras sincronizadas",
+        "Instrumental break" to "Pausa instrumental",
+        "Next up" to "A continuación",
         "Music is temporarily unavailable" to "La música no está disponible por ahora",
         "Try games or rest while we reconnect." to "Puedes jugar o descansar mientras recuperamos la conexión.",
         "Requests are temporarily unavailable" to "Las solicitudes no están disponibles por ahora",

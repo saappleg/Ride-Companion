@@ -31,6 +31,11 @@ jobs:
       - name: Install Android 37.2 platform
         run: sdkmanager --install "platforms;android-37.2" "build-tools;36.0.0"
 
+      - name: Run unit tests, assemble, and lint
+        env:
+          RIDE_COMPANION_MUSIC_RELAY_URL: ${{ vars.RIDE_COMPANION_MUSIC_RELAY_URL }}
+        run: ./gradlew --no-daemon --stacktrace :app:build :app:testDebugUnitTest :app:lint
+
       - name: Build and verify both signed APKs
         env:
           RIDE_COMPANION_MUSIC_RELAY_URL: ${{ vars.RIDE_COMPANION_MUSIC_RELAY_URL }}
@@ -143,11 +148,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION_NAME: ${{ steps.apks.outputs.version_name }}
-        run: >-
-          gh release create "$GITHUB_REF_NAME"
-          "$RUNNER_TEMP/app-release-5389603d33d0972a46fd9a89bead147668147d509268a79416693216f9e5593a.apk#Ride Companion APK (5389 signing key)"
-          "$RUNNER_TEMP/app-release-0bc826aa0617155349786f1b0669f8f1e9aaa0613456d21295a0cdfa469e9cde.apk#Ride Companion APK (0bc8 signing key)"
-          --repo "$GITHUB_REPOSITORY"
-          --verify-tag
-          --title "Ride Companion $VERSION_NAME"
-          --generate-notes
+        run: |
+          asset_5389="$RUNNER_TEMP/app-release-5389603d33d0972a46fd9a89bead147668147d509268a79416693216f9e5593a.apk#Ride Companion APK (5389 signing key)"
+          asset_0bc8="$RUNNER_TEMP/app-release-0bc826aa0617155349786f1b0669f8f1e9aaa0613456d21295a0cdfa469e9cde.apk#Ride Companion APK (0bc8 signing key)"
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$asset_5389" "$asset_0bc8" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$asset_5389" "$asset_0bc8" \
+              --repo "$GITHUB_REPOSITORY" --verify-tag --title "Ride Companion $VERSION_NAME" --generate-notes
+          fi

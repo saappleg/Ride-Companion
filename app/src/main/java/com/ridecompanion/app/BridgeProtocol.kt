@@ -12,6 +12,9 @@ object BridgeProtocol {
     const val PREFS = "ride_companion"
     const val BITCHORD_PACKAGE = "com.ridecompanion.bitchord"
     val BITCHORD_PACKAGES = setOf(BITCHORD_PACKAGE)
+    const val ACTION_BITCHORD_GET_RIDE_COMPANION_LYRICS = "com.music.bitchord.action.RIDE_COMPANION_GET_LYRICS"
+    const val EXTRA_BITCHORD_MEDIA_ID = "mediaId"
+    const val EXTRA_BITCHORD_LYRICS_JSON = "lyricsJson"
     const val ACTION_RESET_TABLET = "com.ridecompanion.app.action.RESET_TABLET"
     const val ACTION_RESET_STATUS = "com.ridecompanion.app.action.RESET_STATUS"
     const val ACTION_RIDE_END_DETECTED = "com.ridecompanion.app.action.RIDE_END_DETECTED"
@@ -30,6 +33,12 @@ object BridgeProtocol {
         .put("action", "riderRequest")
         .put("requestId", requestId.take(48))
         .put("id", message.take(90))
+        .toString()
+        .toByteArray(Charsets.UTF_8)
+
+    fun karaokeSubscription(enabled: Boolean): ByteArray = JSONObject()
+        .put("action", "karaokeSubscribe")
+        .put("enabled", enabled)
         .toString()
         .toByteArray(Charsets.UTF_8)
 

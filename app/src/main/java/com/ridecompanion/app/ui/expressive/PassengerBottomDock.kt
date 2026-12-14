@@ -135,6 +135,8 @@ data class PassengerDockCopy(
     val moreControlsDescription: String,
     val emptyTrackTitle: String,
     val emptyTrackArtist: String,
+    val karaokeLabel: String,
+    val karaokeHint: String,
     val remoteTitle: String = "",
     val remotePrompt: String = "",
     val remoteOfflineHint: String = "",
@@ -145,6 +147,7 @@ data class PassengerDockCopy(
 /** Actions are relayed to the existing Activity and do not own playback or display settings. */
 data class PassengerDockActions(
     val onOpenMediaControls: () -> Unit,
+    val onOpenKaraoke: () -> Unit,
     val onPrevious: () -> Unit,
     val onTogglePlayback: () -> Unit,
     val onNext: () -> Unit,
@@ -507,6 +510,33 @@ fun PassengerMediaSidePanel(
                                         enabled = state.media.controlsEnabled,
                                         onClick = actions.onNext,
                                     )
+                                }
+                                Surface(
+                                    onClick = actions.onOpenKaraoke,
+                                    enabled = state.phoneConnected,
+                                    modifier = Modifier.fillMaxWidth()
+                                        .semantics(mergeDescendants = true) {
+                                            contentDescription = "${copy.karaokeLabel}. ${copy.karaokeHint}"
+                                            role = Role.Button
+                                        },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = DockColors.Selected,
+                                    contentColor = DockColors.Text,
+                                    border = BorderStroke(1.dp, DockColors.Border),
+                                    tonalElevation = 0.dp,
+                                    shadowElevation = 0.dp,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text("♫", color = DockColors.Accent, style = MaterialTheme.typography.titleLarge)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(copy.karaokeLabel, color = DockColors.Text, style = MaterialTheme.typography.titleSmall)
+                                            Text(copy.karaokeHint, color = DockColors.Muted, style = MaterialTheme.typography.bodySmall)
+                                        }
+                                    }
                                 }
                             }
                         }

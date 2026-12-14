@@ -138,6 +138,14 @@ class PixelBridgeService : Service() {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             publishPlayback()
         }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Media3Player.PositionInfo,
+            newPosition: Media3Player.PositionInfo,
+            reason: Int,
+        ) {
+            publishPlayback()
+        }
     }
     private data class PendingBrowserAction(
         val run: () -> Unit,
@@ -222,6 +230,7 @@ class PixelBridgeService : Service() {
     }
     private val pairedAddresses = mutableSetOf<String>()
     private val subscribers = mutableSetOf<BluetoothDevice>()
+    private val karaokeSubscribers = mutableSetOf<String>()
     private val mtuByAddress = mutableMapOf<String, Int>()
     private val notificationQueues = mutableMapOf<String, ArrayDeque<QueuedNotification>>()
     private val notificationRetryRunnables = mutableMapOf<String, Runnable>()
@@ -233,6 +242,22 @@ class PixelBridgeService : Service() {
     private var blockedUntilMs = 0L
     private var lastCatalogState = JSONObject().put("kind", "idle")
     private val playbackSync = PlaybackSync()
+    private var karaokeTimeline: JSONObject? = null
+    private var karaokeTimelineIdentity: String? = null
+    private var karaokeTimelineTrack = -1L
+    private var pendingKaraokeIdentity: String? = null
+    private var failedKaraokeIdentity: String? = null
+    private var failedKaraokeAtMs = 0L
+    private var karaokeRequestGeneration = 0
+    private var lastKaraokeLineIndex = Int.MIN_VALUE
+    private val karaokeClockTick = object : Runnable {
+        override fun run() {
+            val browser = libraryBrowser
+            if (destroyed || karaokeSubscribers.isEmpty() || !isBitChordBrowserPlaybackReady(browser)) return
+            publishKaraokePosition(checkNotNull(browser))
+            if (checkNotNull(browser).isPlaying) handler.postDelayed(this, KARAOKE_CLOCK_INTERVAL_MS)
+        }
+    }
     private var currentPlayer = JSONObject().put("kind", "player").put("connected", true).put("available", false)
     private var forcePlayerRefresh = false
 
@@ -849,6 +874,8 @@ class PixelBridgeService : Service() {
                     if (isPaired(device)) publishPixelBridgeStatus("Passenger tablet connected.")
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     subscribers.remove(device)
+                    karaokeSubscribers.remove(device.address)
+                    updateKaraokeClockTicker()
                     mtuByAddress.remove(device.address)
                     clearNotificationDevice(device.address)
                     if (isPaired(device)) publishPixelBridgeStatus("Tablet disconnected. Bluetooth is ready to reconnect.")
@@ -899,7 +926,7 @@ class PixelBridgeService : Service() {
                     BridgeProtocol.AUTH_UUID -> authenticate(device, message, generation)
                     BridgeProtocol.COMMAND_UUID -> if (isPaired(device)) {
                         // Confirm ATT first; execute the media command after this callback.
-                        handler.post { if (isCurrentGattServer(generation)) handleCommand(message) }
+                        handler.post { if (isCurrentGattServer(generation)) handleCommand(message, device) }
                         BluetoothGatt.GATT_SUCCESS
                     } else BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION
                     else -> BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED
@@ -1002,7 +1029,7 @@ class PixelBridgeService : Service() {
         publishPixelDriverStatus(status)
     }
 
-    private fun handleCommand(raw: String) {
+    private fun handleCommand(raw: String, device: BluetoothDevice) {
         var action = "unknown"
         try {
             val command = JSONObject(raw)
@@ -1028,6 +1055,25 @@ class PixelBridgeService : Service() {
                     wireId = command.optString("id", ""),
                     requestId = command.optString("requestId", "").take(48),
                 )
+                "karaokeSubscribe" -> {
+                    val enabled = command.optBoolean("enabled")
+                    if (!isPaired(device)) return
+                    if (enabled) {
+                        karaokeSubscribers.add(device.address)
+                        failedKaraokeIdentity = null
+                        if (!isBitChordBrowserPlaybackReady(libraryBrowser)) {
+                            publishKaraokeUnavailable("unavailable")
+                            ensureBrowser(onUnavailable = { publishKaraokeUnavailable("unavailable") }, coalesceKey = "karaoke") {
+                                publishPlayback()
+                            }
+                        } else {
+                            publishPlayback()
+                        }
+                    } else {
+                        karaokeSubscribers.remove(device.address)
+                        if (karaokeSubscribers.isEmpty()) stopKaraokeClockTicker()
+                    }
+                }
                 "riderRequest" -> {
                     val requestId = command.optString("requestId").take(48)
                     val (delivered, message) = notifyPassengerRequest(
@@ -1044,7 +1090,7 @@ class PixelBridgeService : Service() {
                 "driverCommandResult" -> handleTabletResetResult(command)
                 "riderNameAck" -> handleRiderNameAck(command)
             }
-            if (action != "riderRequest" && action != "driverCommandResult" && action != "riderNameAck") {
+            if (action != "riderRequest" && action != "driverCommandResult" && action != "riderNameAck" && action != "karaokeSubscribe") {
                 handler.postDelayed(::publishCurrentPlayback, 250)
             }
         } catch (error: Exception) {
@@ -1228,8 +1274,224 @@ class PixelBridgeService : Service() {
             .put("title", title.take(160))
             .put("artist", artist.take(120))
             .put("isPlaying", browser.isPlaying)
+            .put("positionMs", browser.currentPosition.coerceAtLeast(0L))
             .put("playbackError", browser.playerError != null)
         sendPlayback(json, item?.mediaId, artwork)
+        synchronizeKaraoke(browser, item, title, artist)
+    }
+
+    private fun synchronizeKaraoke(browser: Media3Browser, item: Media3Item?, title: String, artist: String) {
+        if (karaokeSubscribers.isEmpty()) return
+        val mediaId = item?.mediaId?.takeIf(String::isNotBlank)
+        if (mediaId == null) {
+            publishKaraokeUnavailable("unavailable")
+            return
+        }
+        val identity = listOf(mediaId, title, artist).joinToString("\u001f")
+        val track = playbackSync.track
+        if (karaokeTimelineIdentity == identity && karaokeTimelineTrack == track && karaokeTimeline != null) {
+            publishKaraokePosition(browser)
+            return
+        }
+        if (pendingKaraokeIdentity == identity) return
+        if (failedKaraokeIdentity == identity &&
+            android.os.SystemClock.elapsedRealtime() - failedKaraokeAtMs < KARAOKE_RETRY_AFTER_MS
+        ) return
+
+        karaokeTimeline = null
+        karaokeTimelineIdentity = identity
+        karaokeTimelineTrack = track
+        lastKaraokeLineIndex = Int.MIN_VALUE
+        val command = SessionCommand(BridgeProtocol.ACTION_BITCHORD_GET_RIDE_COMPANION_LYRICS, Bundle.EMPTY)
+        if (!isAuthorizedBitChordBrowser(browser) || !browser.availableSessionCommands.contains(command)) {
+            failKaraokeRequest(identity, "unavailable")
+            return
+        }
+        pendingKaraokeIdentity = identity
+        val generation = ++karaokeRequestGeneration
+        val args = Bundle().apply { putString(BridgeProtocol.EXTRA_BITCHORD_MEDIA_ID, mediaId) }
+        try {
+            listen(browser.sendCustomCommand(command, args), { result ->
+                if (destroyed || generation != karaokeRequestGeneration ||
+                    pendingKaraokeIdentity != identity || libraryBrowser !== browser ||
+                    karaokeSubscribers.isEmpty()
+                ) return@listen
+                pendingKaraokeIdentity = null
+                val currentItem = browser.currentMediaItem
+                val currentIdentity = currentItem?.mediaId?.let { id ->
+                    val currentMetadata = currentItem.mediaMetadata
+                    listOf(
+                        id,
+                        (currentMetadata.title ?: browser.mediaMetadata.title)?.toString().orEmpty(),
+                        (currentMetadata.artist ?: browser.mediaMetadata.artist)?.toString().orEmpty(),
+                    ).joinToString("\u001f")
+                }
+                if (currentIdentity != identity || playbackSync.track != track) return@listen
+                if (result.resultCode != SessionResult.RESULT_SUCCESS) {
+                    failKaraokeRequest(identity, "unavailable")
+                    return@listen
+                }
+                val payload = runCatching {
+                    JSONObject(result.extras.getString(BridgeProtocol.EXTRA_BITCHORD_LYRICS_JSON).orEmpty())
+                }.getOrNull()
+                val lines = payload?.optJSONArray("lines")
+                if (payload?.optBoolean("available") != true || payload.optString("mediaId") != mediaId ||
+                    lines == null || lines.length() == 0
+                ) {
+                    failKaraokeRequest(identity, "unavailable")
+                    return@listen
+                }
+                karaokeTimeline = payload
+                karaokeTimelineIdentity = identity
+                karaokeTimelineTrack = track
+                failedKaraokeIdentity = null
+                lastKaraokeLineIndex = Int.MIN_VALUE
+                publishKaraokePosition(browser)
+            }, { error ->
+                if (generation != karaokeRequestGeneration || pendingKaraokeIdentity != identity) return@listen
+                Log.w(TAG, "BitChord didn't provide timed lyrics to Ride Companion", error)
+                pendingKaraokeIdentity = null
+                failKaraokeRequest(identity, "unavailable")
+            })
+        } catch (error: Exception) {
+            Log.w(TAG, "Couldn't request timed lyrics from BitChord", error)
+            pendingKaraokeIdentity = null
+            failKaraokeRequest(identity, "unavailable")
+        }
+    }
+
+    private fun failKaraokeRequest(identity: String, status: String) {
+        failedKaraokeIdentity = identity
+        failedKaraokeAtMs = android.os.SystemClock.elapsedRealtime()
+        karaokeTimeline = null
+        lastKaraokeLineIndex = Int.MIN_VALUE
+        publishKaraokeUnavailable(status)
+        updateKaraokeClockTicker()
+    }
+
+    private fun publishKaraokeUnavailable(status: String) {
+        val json = JSONObject()
+            .put("kind", "karaoke")
+            .put("track", playbackSync.track)
+            .put("available", false)
+            .put("status", status)
+            .put("lineIndex", -1)
+            .put("positionMs", 0L)
+            .put("isPlaying", false)
+            .put("lines", JSONArray())
+        sendKaraokePayload(json)
+    }
+
+    private fun publishKaraokePosition(browser: Media3Browser) {
+        val timeline = karaokeTimeline
+        val lines = timeline?.optJSONArray("lines")
+        if (timeline == null || lines == null || lines.length() == 0 ||
+            karaokeTimelineTrack != playbackSync.track || karaokeSubscribers.isEmpty()
+        ) return
+        val positionMs = browser.currentPosition.coerceAtLeast(0L)
+        var lineIndex = -1
+        for (index in 0 until lines.length()) {
+            val line = lines.optJSONObject(index) ?: continue
+            if (line.optLong("timeMs", Long.MAX_VALUE) <= positionMs) lineIndex = index else break
+        }
+        if (lineIndex != lastKaraokeLineIndex) {
+            val snapshot = JSONObject()
+                .put("kind", "karaoke")
+                .put("track", playbackSync.track)
+                .put("available", true)
+                .put("lineIndex", lineIndex)
+                .put("positionMs", positionMs)
+                .put("isPlaying", browser.isPlaying)
+                .put("lines", createKaraokeWindow(lines, lineIndex))
+            sendKaraokePayload(snapshot)
+            lastKaraokeLineIndex = lineIndex
+        }
+        sendKaraokePayload(
+            JSONObject()
+                .put("kind", "karaokeClock")
+                .put("track", playbackSync.track)
+                .put("lineIndex", lineIndex)
+                .put("positionMs", positionMs)
+                .put("isPlaying", browser.isPlaying),
+        )
+        updateKaraokeClockTicker()
+    }
+
+    private fun createKaraokeWindow(lines: JSONArray, lineIndex: Int): JSONArray {
+        val output = JSONArray()
+        val indexes = when {
+            lineIndex < 0 -> 0..minOf(1, lines.length() - 1)
+            else -> (lineIndex - 1).coerceAtLeast(0)..(lineIndex + 1).coerceAtMost(lines.length() - 1)
+        }
+        for (index in indexes) {
+            val source = lines.optJSONObject(index) ?: continue
+            val line = JSONObject()
+                .put("index", index)
+                .put("timeMs", source.optLong("timeMs").coerceAtLeast(0L))
+                .put("endMs", source.optLong("endMs").coerceAtLeast(0L))
+                .put("text", source.optString("text").take(MAX_KARAOKE_LINE_CHARS))
+            if (index == lineIndex) {
+                val words = JSONArray()
+                source.optJSONArray("words")?.let { sourceWords ->
+                    for (wordIndex in 0 until minOf(sourceWords.length(), MAX_KARAOKE_WORDS_PER_LINE)) {
+                        val sourceWord = sourceWords.optJSONObject(wordIndex) ?: continue
+                        val word = JSONObject()
+                            .put("startMs", sourceWord.optLong("startMs").coerceAtLeast(0L))
+                            .put("endMs", sourceWord.optLong("endMs").coerceAtLeast(0L))
+                            .put("text", sourceWord.optString("text").take(MAX_KARAOKE_WORD_CHARS))
+                        val syllables = JSONArray()
+                        sourceWord.optJSONArray("syllables")?.let { sourceSyllables ->
+                            for (syllableIndex in 0 until minOf(sourceSyllables.length(), MAX_KARAOKE_SYLLABLES_PER_WORD)) {
+                                val syllable = sourceSyllables.optJSONObject(syllableIndex) ?: continue
+                                syllables.put(
+                                    JSONObject()
+                                        .put("startMs", syllable.optLong("startMs").coerceAtLeast(0L))
+                                        .put("endMs", syllable.optLong("endMs").coerceAtLeast(0L))
+                                        .put("startChar", syllable.optInt("startChar").coerceAtLeast(0))
+                                        .put("endChar", syllable.optInt("endChar").coerceAtLeast(0)),
+                                )
+                            }
+                        }
+                        word.put("syllables", syllables)
+                        words.put(word)
+                    }
+                }
+                line.put("words", words)
+            }
+            output.put(line)
+        }
+        val current = (0 until output.length()).mapNotNull(output::optJSONObject)
+            .firstOrNull { it.optInt("index") == lineIndex }
+        val payload = JSONObject().put("lines", output)
+        if (payload.toString().toByteArray(StandardCharsets.UTF_8).size > MAX_KARAOKE_SEGMENT_BYTES) {
+            current?.remove("words")
+        }
+        if (payload.toString().toByteArray(StandardCharsets.UTF_8).size > MAX_KARAOKE_SEGMENT_BYTES && output.length() > 1) {
+            val keep = JSONArray()
+            current?.let(keep::put)
+            if (keep.length() == 0) keep.put(output.optJSONObject(0))
+            return keep
+        }
+        return output
+    }
+
+    private fun sendKaraokePayload(json: JSONObject) {
+        if (destroyed) return
+        val bytes = json.toString().toByteArray(StandardCharsets.UTF_8)
+        val devices = subscribers.filter { it.address in karaokeSubscribers }
+        devices.forEach { device -> if (subscribers.contains(device)) sendStatePayload(device, bytes) }
+    }
+
+    private fun updateKaraokeClockTicker() {
+        handler.removeCallbacks(karaokeClockTick)
+        val browser = libraryBrowser
+        if (!destroyed && karaokeSubscribers.isNotEmpty() && isBitChordBrowserPlaybackReady(browser) &&
+            checkNotNull(browser).isPlaying && karaokeTimeline != null
+        ) handler.postDelayed(karaokeClockTick, KARAOKE_CLOCK_INTERVAL_MS)
+    }
+
+    private fun stopKaraokeClockTicker() {
+        handler.removeCallbacks(karaokeClockTick)
     }
 
     private fun browserPlaybackArtwork(item: Media3Item?, browser: Media3Browser): String? {
@@ -1890,6 +2152,13 @@ class PixelBridgeService : Service() {
         val expiresAtMs = payload?.optLong("expiresAtMs")?.takeIf { it > 0L }
         val packetLimit = minOf(MAX_NOTIFICATION_BYTES, (mtuByAddress[device.address] ?: MIN_BLE_MTU) - 3)
             .coerceAtLeast(20)
+        if (kind == "karaokeClock") {
+            queue.removeAll { it !== inFlightNotification?.notification && it.kind == "karaokeClock" }
+        } else if (kind == "karaoke") {
+            queue.removeAll {
+                it !== inFlightNotification?.notification && it.kind in setOf("karaoke", "karaokeClock")
+            }
+        }
         val packets = ArrayDeque<QueuedNotification>()
         if (bytes.size <= packetLimit) {
             packets.addLast(QueuedNotification(bytes.copyOf(), kind, requestId, commandId, expiresAtMs))
@@ -2983,6 +3252,8 @@ class PixelBridgeService : Service() {
 
     override fun onDestroy() {
         destroyed = true
+        karaokeSubscribers.clear()
+        stopKaraokeClockTicker()
         handler.removeCallbacks(bluetoothRestartRunnable)
         nativeSearchTimeouts.values.forEach(handler::removeCallbacks)
         nativeSearchTimeouts.clear()
@@ -3069,6 +3340,13 @@ class PixelBridgeService : Service() {
         private const val MAX_PENDING_ARTWORK_JOBS = 4
         private const val MAX_REMOTE_ARTWORK_CACHE_ENTRIES = 24
         private const val MAX_REMOTE_ARTWORK_REDIRECTS = 2
+        private const val MAX_KARAOKE_SEGMENT_BYTES = 2_400
+        private const val KARAOKE_CLOCK_INTERVAL_MS = 300L
+        private const val KARAOKE_RETRY_AFTER_MS = 10_000L
+        private const val MAX_KARAOKE_LINE_CHARS = 400
+        private const val MAX_KARAOKE_WORDS_PER_LINE = 32
+        private const val MAX_KARAOKE_WORD_CHARS = 48
+        private const val MAX_KARAOKE_SYLLABLES_PER_WORD = 8
         private const val MAX_ARTWORK_DOWNLOAD_BYTES = 2 * 1_024 * 1_024
         private const val MAX_ARTWORK_SOURCE_EDGE = 16_384
         private const val ARTWORK_CONNECT_TIMEOUT_MS = 2_000

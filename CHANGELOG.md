@@ -1,11 +1,13 @@
 # Changelog
 
-## Version 0.5.70
+## Version 0.5.71
 
 - Sends compact, revision-numbered now-playing updates before separately transferring album art. Drops superseded artwork, ignores delayed covers for older tracks, and requests a fresh playback snapshot when the tablet reconnects.
 - Keeps media commands and status aligned to the active BitChord player and avoids falling back to an older Android media session when the Media3 item is current.
 - Improves the passenger home, compact controls, music search, reset recovery, comfort request feedback, driver setup and display-default handling.
-- Adds regression coverage for rapid track changes, delayed art, reconnects, and repeated song titles.
+- Adds a tablet karaoke screen that uses BitChord's timed lyrics, with syllable-aware word highlighting and a playhead kept in step with the OnePlus 13. Playback audio stays on the phone and continues through Android Auto.
+- Tags lyric updates to the current track, clears stale lines on skip and reconnect, and sends only the visible lyric window over Bluetooth Low Energy.
+- Adds regression coverage for rapid track changes, delayed art, reconnects, repeated song titles, lyric parsing and word timing.
 
 ## Version 0.5.69
 

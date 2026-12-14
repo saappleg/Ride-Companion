@@ -24,6 +24,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.text.InputType
@@ -66,6 +67,9 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Density
 import com.ridecompanion.app.ui.expressive.PassengerMediaSidePanel
+import com.ridecompanion.app.ui.expressive.PassengerKaraokeActions
+import com.ridecompanion.app.ui.expressive.PassengerKaraokeCopy
+import com.ridecompanion.app.ui.expressive.PassengerKaraokeOverlay
 import com.ridecompanion.app.ui.expressive.PassengerComfortActions
 import com.ridecompanion.app.ui.expressive.PassengerComfortChoice
 import com.ridecompanion.app.ui.expressive.PassengerComfortScreen
@@ -229,6 +233,11 @@ class MainActivity : ComponentActivity() {
             exitPhoneTabletPreview()
         }
     }
+    private val karaokeBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            setKaraokeMode(false)
+        }
+    }
     private var renderedNightMode = false
     private var tabContentHost: FrameLayout? = null
     private var tabNavigationBar: View? = null
@@ -278,6 +287,10 @@ class MainActivity : ComponentActivity() {
     private var currentTrackTitle = "Choose your music"
     private var currentTrackArtist = "Open Music to browse BitChord"
     private val playbackCursor = PlaybackCursor()
+    private var karaokeMode = false
+    private var karaokeSubscribed = false
+    private var karaokeSnapshot = KaraokeSnapshot()
+    private var karaokeOverlayView: ComposeView? = null
     private var guestWifiAvailable = false
     private var currentTrackArtwork = ""
     private var currentTrackArtworkBitmap: android.graphics.Bitmap? = null
@@ -447,6 +460,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         onBackPressedDispatcher.addCallback(this, phoneTabletPreviewBackCallback)
+        onBackPressedDispatcher.addCallback(this, karaokeBackCallback)
         window.requestFeature(android.view.Window.FEATURE_NO_TITLE)
         renderedNightMode = PassengerDisplaySettings.isNightMode(this)
         if (!isTablet) {
@@ -692,6 +706,7 @@ class MainActivity : ComponentActivity() {
                                 copy = expressiveDockCopy(),
                                 actions = PassengerDockActions(
                                     onOpenMediaControls = { if (!phoneTabletPreviewMode) showMediaPopup() },
+                                    onOpenKaraoke = { if (!phoneTabletPreviewMode) setKaraokeMode(true) },
                                     onPrevious = { if (!phoneTabletPreviewMode) sendControl("previous") },
                                     onTogglePlayback = { if (!phoneTabletPreviewMode) sendControl("toggle") },
                                     onNext = { if (!phoneTabletPreviewMode) sendControl("next") },
@@ -723,6 +738,39 @@ class MainActivity : ComponentActivity() {
         ).apply {
             marginEnd = dp(8)
         })
+        karaokeOverlayView = ComposeView(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            visibility = View.GONE
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            contentDescription = tr("Karaoke display")
+            setContent {
+                val revision = expressiveRevision.intValue
+                if (revision >= 0 && karaokeMode) {
+                    val baseDensity = LocalDensity.current
+                    val textScale = PassengerDisplaySettings.textScale(this@MainActivity)
+                    CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, baseDensity.fontScale * textScale)) {
+                        RideCompanionExpressiveTheme(isDark = PassengerDisplaySettings.isNightMode(this@MainActivity)) {
+                            PassengerKaraokeOverlay(
+                                title = tr(currentTrackTitle),
+                                artist = tr(currentTrackArtist),
+                                snapshot = karaokeSnapshot,
+                                isNightMode = PassengerDisplaySettings.isNightMode(this@MainActivity),
+                                copy = passengerKaraokeCopy(),
+                                actions = PassengerKaraokeActions(
+                                    onClose = { setKaraokeMode(false) },
+                                    onRetry = { sendKaraokeSubscription(true) },
+                                    onPrevious = { if (!phoneTabletPreviewMode) sendControl("previous") },
+                                    onTogglePlayback = { if (!phoneTabletPreviewMode) sendControl("toggle") },
+                                    onNext = { if (!phoneTabletPreviewMode) sendControl("next") },
+                                ),
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        contentFrame.addView(karaokeOverlayView, FrameLayout.LayoutParams(-1, -1))
         shell.addView(contentFrame, LinearLayout.LayoutParams(-1, 0, 1f))
         tabNavigationBar = null
 
@@ -1651,11 +1699,30 @@ class MainActivity : ComponentActivity() {
         moreControlsDescription = tr("More display controls"),
         emptyTrackTitle = tr("Choose your music"),
         emptyTrackArtist = tr("Open Music to browse BitChord"),
+        karaokeLabel = tr("Karaoke"),
+        karaokeHint = tr("Read along with synced lyrics."),
         remoteTitle = tr("Music remote"),
         remotePrompt = if (passengerMusicRemoteStatus == PassengerMusicRemoteStatus.CONNECTED && passengerMusicRemoteQrImage != null) {
             tr("Want to control music with your phone? Scan here.")
         } else "",
         remoteOfflineHint = tr("Your phone uses its own mobile data. No Wi-Fi connection is needed."),
+    )
+
+    private fun passengerKaraokeCopy() = PassengerKaraokeCopy(
+        heading = tr("Karaoke"),
+        closeDescription = tr("Close karaoke"),
+        loading = tr("Looking for synced lyrics…"),
+        unavailable = tr("Synced lyrics are not available for this song."),
+        reconnect = tr("Reconnect the phone to resume lyrics."),
+        retryLabel = tr("Try again"),
+        lineSynced = tr("Line synced"),
+        wordSynced = tr("Word synced"),
+        instrumental = tr("Instrumental break"),
+        nextUp = tr("Next up"),
+        previousDescription = tr("Previous track"),
+        playDescription = tr("Play music"),
+        pauseDescription = tr("Pause music"),
+        nextDescription = tr("Next track"),
     )
 
     private fun expressiveSideRailCopy() = PassengerSideRailCopy(
@@ -4384,6 +4451,24 @@ class MainActivity : ComponentActivity() {
                         updateTrackArtwork(data.optString("artwork"))
                     }
                 }
+                "karaoke" -> {
+                    val snapshot = KaraokeLyrics.parseSegment(data, SystemClock.elapsedRealtime()) ?: return@runOnUiThread
+                    if (!isTablet || !karaokeMode || !playbackCursor.acceptsCover(snapshot.track)) return@runOnUiThread
+                    karaokeSnapshot = snapshot
+                    updateExpressiveScreens()
+                }
+                "karaokeClock" -> {
+                    val track = data.optLong("track", -1L)
+                    if (!isTablet || !karaokeMode || !playbackCursor.acceptsCover(track)) return@runOnUiThread
+                    karaokeSnapshot = karaokeSnapshot.copy(
+                        track = track,
+                        activeLineIndex = data.optInt("lineIndex", karaokeSnapshot.activeLineIndex),
+                        positionMs = data.optLong("positionMs", karaokeSnapshot.positionMs).coerceAtLeast(0L),
+                        sampledAtElapsedRealtimeMs = SystemClock.elapsedRealtime(),
+                        isPlaying = data.optBoolean("isPlaying"),
+                    )
+                    updateExpressiveScreens()
+                }
                 "player" -> {
                     val connected = data.optBoolean("connected")
                     val statusMessage = data.optString("message").takeIf(String::isNotBlank)
@@ -4410,6 +4495,13 @@ class MainActivity : ComponentActivity() {
                     val sameTrack = playbackCursor.acceptsCover(track)
                     if (versioned && !playbackCursor.accept(track, data.optLong("revision", -1L))) return@runOnUiThread
                     if (!versioned) playbackCursor.reset()
+                    if (!sameTrack || !versioned) {
+                        karaokeSnapshot = KaraokeSnapshot(
+                            track = track,
+                            status = if (playerConnected) "" else "disconnected",
+                        )
+                    }
+                    if (karaokeMode && playerConnected && !karaokeSubscribed) sendKaraokeSubscription(true)
                     musicAvailable = data.optBoolean("available")
                     transportButtons.forEach { it.isEnabled = musicAvailable }
                     connectionLabel?.text = tr(if (musicAvailable) "BITCHORD READY" else "BITCHORD NOT ACTIVE · OPEN ON PHONE")
@@ -4484,7 +4576,12 @@ class MainActivity : ComponentActivity() {
         )
         pairButton?.text = tr(if (connected) "Connected ✓" else "Connect phone")
         pairButton?.isSelected = connected
-        if (!connected) { musicAvailable = false; playbackCursor.reset() }
+        if (!connected) {
+            musicAvailable = false
+            playbackCursor.reset()
+            karaokeSubscribed = false
+            karaokeSnapshot = KaraokeSnapshot(status = "disconnected")
+        }
         transportButtons.forEach { it.isEnabled = connected && musicAvailable }
         if (!connected) {
             if (pendingMusicSelectionTitle != null) {
@@ -5148,6 +5245,31 @@ class MainActivity : ComponentActivity() {
         }
         val client = tabletBleClient ?: return false
         return client.send(BridgeProtocol.command(action))
+    }
+
+    private fun setKaraokeMode(enabled: Boolean) {
+        if (!isTablet || phoneTabletPreviewMode || karaokeMode == enabled) return
+        karaokeMode = enabled
+        karaokeBackCallback.isEnabled = enabled
+        if (enabled) {
+            karaokeSnapshot = KaraokeSnapshot(
+                track = playbackCursor.currentTrackId(),
+                status = if (playerConnected) "" else "disconnected",
+            )
+            if (playerConnected) sendKaraokeSubscription(true)
+        } else {
+            if (karaokeSubscribed) sendKaraokeSubscription(false)
+            karaokeSubscribed = false
+            karaokeSnapshot = KaraokeSnapshot()
+        }
+        karaokeOverlayView?.visibility = if (enabled) View.VISIBLE else View.GONE
+        updateExpressiveScreens()
+    }
+
+    private fun sendKaraokeSubscription(enabled: Boolean): Boolean {
+        val sent = tabletBleClient?.send(BridgeProtocol.karaokeSubscription(enabled)) == true
+        if (sent) karaokeSubscribed = enabled
+        return sent
     }
 
     private fun renderMusicPicks(data: JSONObject) {

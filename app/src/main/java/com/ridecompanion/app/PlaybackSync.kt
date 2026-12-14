@@ -33,6 +33,7 @@ internal class PlaybackCursor {
     private var track = -1L
     fun reset() { revision = -1L; track = -1L }
     fun acceptsCover(id: Long) = id >= 0 && track == id
+    fun currentTrackId() = track
     fun accept(id: Long, next: Long): Boolean {
         if (id < 0 || next <= revision || id < track) return false
         track = id
