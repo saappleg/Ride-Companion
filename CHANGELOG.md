@@ -1,5 +1,12 @@
 # Changelog
 
+## Version 0.5.70
+
+- Sends compact, revision-numbered now-playing updates before separately transferring album art. Drops superseded artwork, ignores delayed covers for older tracks, and requests a fresh playback snapshot when the tablet reconnects.
+- Keeps media commands and status aligned to the active BitChord player and avoids falling back to an older Android media session when the Media3 item is current.
+- Improves the passenger home, compact controls, music search, reset recovery, comfort request feedback, driver setup and display-default handling.
+- Adds regression coverage for rapid track changes, delayed art, reconnects, and repeated song titles.
+
 ## Version 0.5.69
 
 - Rebuilds the right-side media panel as a compact frosted card instead of a full-height strip. Album art and track details sit together above familiar previous, play/pause, and next controls; the phone remote QR and display controls stay available below.

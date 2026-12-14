@@ -245,6 +245,9 @@ class PixelBridgeService : Service() {
     }
 
     private fun sendPlayback(json: JSONObject, mediaId: String?, artwork: String?) {
+        // Keep the high priority player snapshot small. Cover art travels in
+        // its own generation tagged event so it cannot delay title or state.
+        json.remove("artwork")
         val identity = listOf(mediaId.orEmpty(), json.optString("title"), json.optString("artist"))
         val previous = playbackSync.track
         val change = playbackSync.update(identity, json.toString(), artwork.orEmpty(), forcePlayerRefresh)
