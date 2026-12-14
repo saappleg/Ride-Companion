@@ -1,5 +1,9 @@
 # Changelog
 
+## Version 0.5.74
+
+- Rounds character highlighting at word and syllable midpoint boundaries so timed lyric progression matches the expected partial-word position.
+
 ## Version 0.5.73
 
 - Runs the timed-lyrics parser unit tests against the real JSON implementation on the JVM, so lyric payload parsing is exercised by the release gate.

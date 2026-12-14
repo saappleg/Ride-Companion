@@ -26,8 +26,8 @@ android {
         applicationId = "com.ridecompanion.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 79
-        versionName = "0.5.73"
+        versionCode = 80
+        versionName = "0.5.74"
     }
 
 

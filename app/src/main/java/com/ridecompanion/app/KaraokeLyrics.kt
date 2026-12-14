@@ -2,6 +2,7 @@ package com.ridecompanion.app
 
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 internal data class KaraokeSyllable(
     val startMs: Long,
@@ -22,7 +23,7 @@ internal data class KaraokeWord(
         if (syllables.isEmpty()) {
             val span = (endMs - startMs).coerceAtLeast(1L)
             return (((positionMs - startMs).toFloat() / span) * text.length)
-                .toInt().coerceIn(0, text.length)
+                .roundToInt().coerceIn(0, text.length)
         }
         for (syllable in syllables) {
             if (positionMs < syllable.startMs) return syllable.startChar.coerceIn(0, text.length)
@@ -30,7 +31,7 @@ internal data class KaraokeWord(
                 val span = (syllable.endMs - syllable.startMs).coerceAtLeast(1L)
                 val fraction = (positionMs - syllable.startMs).toFloat() / span
                 return (syllable.startChar + fraction * (syllable.endChar - syllable.startChar))
-                    .toInt().coerceIn(0, text.length)
+                    .roundToInt().coerceIn(0, text.length)
             }
         }
         return text.length
