@@ -1,5 +1,7 @@
 package com.ridecompanion.app
 
+import android.annotation.SuppressLint
+
 import android.app.Activity
 import android.os.Build
 import android.view.View
@@ -14,6 +16,7 @@ internal object PassengerGameUi {
         applyFullscreen(activity.window)
     }
 
+    @SuppressLint("NewApi")
     fun applyFullscreen(window: Window) {
         val controller = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.decorView.windowInsetsController
