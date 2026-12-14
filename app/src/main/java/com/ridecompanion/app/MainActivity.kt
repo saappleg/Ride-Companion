@@ -1,5 +1,7 @@
 package com.ridecompanion.app
 
+import android.annotation.SuppressLint
+
 import android.Manifest
 import android.app.NotificationManager
 import android.app.TimePickerDialog
@@ -485,6 +487,7 @@ class MainActivity : ComponentActivity() {
         if (hasFocus && (isTablet || phoneTabletPreviewMode)) applyTabletFullscreen()
     }
 
+    @SuppressLint("NewApi")
     private fun applyTabletFullscreen() {
         val controller = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.decorView.windowInsetsController
@@ -507,6 +510,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @SuppressLint("NewApi")
     private fun restorePhoneSystemBars() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.decorView.windowInsetsController?.show(
