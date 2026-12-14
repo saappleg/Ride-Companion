@@ -201,6 +201,10 @@ class MainActivity : ComponentActivity() {
     private var recentSearchPanel: LinearLayout? = null
     private var playControlLabel: TextView? = null
     private var developerPanelDialog: android.app.AlertDialog? = null
+    // Dialog windows outlive setContentView(). Keep all tablet dialogs in the
+    // current ride, including nested settings, Wi-Fi and song action sheets.
+    private val passengerDialogs = java.util.WeakHashMap<android.app.Dialog, Unit>()
+    private var passengerGeneration = 0L
     private var brightnessDialog: android.app.AlertDialog? = null
     private var presenceDetectionSwitch: Switch? = null
     private var presenceDetectionStatus: TextView? = null
@@ -273,6 +277,8 @@ class MainActivity : ComponentActivity() {
     private var mediaPopupNextButton: ImageButton? = null
     private var currentTrackTitle = "Choose your music"
     private var currentTrackArtist = "Open Music to browse BitChord"
+    private val playbackCursor = PlaybackCursor()
+    private var guestWifiAvailable = false
     private var currentTrackArtwork = ""
     private var currentTrackArtworkBitmap: android.graphics.Bitmap? = null
     private var remoteNowPlayingArtwork = ""
@@ -448,7 +454,16 @@ class MainActivity : ComponentActivity() {
             applyPhoneSystemBarAppearance()
         }
 
-        if (isTablet) showPassengerLauncher() else showPixelSetup()
+        if (!isTablet) {
+            showPixelSetup()
+        } else if (getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+                .getString(DEVELOPER_PIN_HASH_KEY, null).isNullOrBlank()
+        ) {
+            // The first PIN must be created before handing the tablet to riders.
+            showDeveloperPinSetup(initialSetup = true)
+        } else {
+            showPassengerLauncher()
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -555,8 +570,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showPassengerLauncher() {
+        guestWifiAvailable = WifiQrCode.load(this) is WifiCredentialLoad.Configured
         upgradeLegacyBusinessAds()
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        if (!prefs.contains(DISPLAY_DEFAULTS_KEY)) saveDisplayDefaults()
         savedMusicPicks = runCatching { JSONObject(prefs.getString("tablet_music_picks_payload", "").orEmpty()) }.getOrNull()
         savedLocalGuide = runCatching { JSONObject(prefs.getString("tablet_local_guide_payload", "").orEmpty()) }.getOrNull()
         passengerTextScaleLevel = prefs.getInt(
@@ -630,11 +647,6 @@ class MainActivity : ComponentActivity() {
                                 onWebAppSelected = { selected ->
                                     if (!phoneTabletPreviewMode) openPassengerWebApp(selected)
                                 },
-                                onConnectPhoneSelected = {
-                                    if (!phoneTabletPreviewMode) {
-                                        requestDeveloperPanelAccess(onAuthorized = { pairPixel() })
-                                    }
-                                },
                                 onDriverSettingsSelected = {
                                     if (!phoneTabletPreviewMode) requestDeveloperPanelAccess()
                                 },
@@ -666,6 +678,7 @@ class MainActivity : ComponentActivity() {
                         RideCompanionExpressiveTheme(isDark = PassengerDisplaySettings.isNightMode(this@MainActivity)) {
                             PassengerMediaSidePanel(
                                 state = PassengerDockState(
+                                    phoneConnected = playerConnected,
                                     media = media,
                                     isNightMode = PassengerDisplaySettings.isNightMode(this@MainActivity),
                                     languageCode = currentLanguageCode(),
@@ -1094,7 +1107,8 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onPreferenceSelected = { group, choice ->
                                     if (!phoneTabletPreviewMode) {
-                                        selectedPreferences[group] = choice
+                                        if (selectedPreferences[group] == choice) selectedPreferences.remove(group)
+                                        else selectedPreferences[group] = choice
                                         updateExpressiveScreens()
                                     }
                                 },
@@ -1618,6 +1632,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun expressiveDockCopy() = PassengerDockCopy(
+        musicOfflineLabel = tr("Music is temporarily unavailable"),
+        offlineHint = tr("Try games or rest while we reconnect."),
         nowPlayingDescription = tr("Now playing"),
         openMediaControlsDescription = tr("Open playback controls"),
         previousTrackDescription = tr("Previous track"),
@@ -1655,7 +1671,6 @@ class MainActivity : ComponentActivity() {
         connectedLabel = tr("Connected"),
         disconnectedLabel = tr("Not connected"),
         currentTimeLabel = tr("Current time"),
-        connectPhoneLabel = tr("Connect phone"),
         appLauncherDescription = tr("Open passenger apps"),
         driverSettingsLabel = tr("Driver settings"),
         emptyAppLauncherMessage = tr("No websites are enabled. Ask your driver to enable one."),
@@ -1685,6 +1700,8 @@ class MainActivity : ComponentActivity() {
             disclaimer = tr("Weather information displayed here is provided for general informational purposes only. Forecasts and conditions are probabilistic and may not be accurate for your specific location or time. This data should not be used as the sole basis for decisions involving personal safety, aviation, marine navigation, emergency planning, or other safety-critical activities. Always consult official meteorological services and relevant authorities for decisions where accuracy is critical."),
         )
         return PassengerHomeUiState(
+            phoneConnected = playerConnected,
+            wifiAvailable = guestWifiAvailable,
             driverName = prefs.getString("driver_display_name", "").orEmpty(),
             riderName = PassengerName.normalizeFirstName(
                 prefs.getString("current_rider_name", "").orEmpty(),
@@ -1825,6 +1842,8 @@ class MainActivity : ComponentActivity() {
         val savedReply = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
             .getString(PREF_LAST_DRIVER_REPLY_TEXT, "").orEmpty()
         return PassengerComfortUiState(
+            phoneConnected = playerConnected,
+            wifiAvailable = guestWifiAvailable,
             requests = listOf("Charger", "Luggage help", "Request a stop").map { PassengerComfortChoice(it, it) },
             preferenceGroups = groups,
             isSending = pendingRequestId != null,
@@ -2252,7 +2271,10 @@ class MainActivity : ComponentActivity() {
         try {
             catalogArtworkExecutor.execute {
                 if (generation != trackArtworkGeneration) return@execute
-                val bitmap = decodeCatalogArtwork(encoded, targetSizeDp = 160) ?: return@execute
+                val bitmap = decodeCatalogArtwork(encoded, targetSizeDp = 160) ?: run {
+                    runOnUiThread { if (generation == trackArtworkGeneration) currentTrackArtwork = "" }
+                    return@execute
+                }
                 val remoteArtwork = if (BuildConfig.MUSIC_REMOTE_RELAY_URL.isBlank()) ""
                 else encodeRemoteMusicArtwork(bitmap)
                 runOnUiThread {
@@ -2267,7 +2289,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         } catch (_: java.util.concurrent.RejectedExecutionException) {
-            // Keep the lightweight music-note tile if artwork decoding is shut down.
+            currentTrackArtwork = "" // Allow the next snapshot to retry.
         }
     }
 
@@ -3567,9 +3589,11 @@ class MainActivity : ComponentActivity() {
                 refreshNightDisplay(rebuild = true)
                 showBrightnessPicker()
             }, end / 60, end % 60, android.text.format.DateFormat.is24HourFormat(this)).apply {
+                passengerDialogs[this] = Unit
                 setTitle(tr("Choose when night dimming ends"))
             }.show()
         }, start / 60, start % 60, android.text.format.DateFormat.is24HourFormat(this)).apply {
+            passengerDialogs[this] = Unit
             setTitle(tr("Choose when night dimming starts"))
         }.show()
     }
@@ -3820,7 +3844,7 @@ class MainActivity : ComponentActivity() {
 
     private fun resetIdleTimer() {
         idleHandler.removeCallbacks(idleScreensaver)
-        if (!isTablet || isFinishing || quietForRide || loadAdUris().isEmpty()) return
+        if (!isTablet || passengerRoot == null || isFinishing || quietForRide || loadAdUris().isEmpty()) return
         val minutes = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).getInt("screensaver_idle_minutes", 5).coerceIn(1, 60)
         idleHandler.postDelayed(idleScreensaver, minutes * 60_000L)
     }
@@ -4270,10 +4294,9 @@ class MainActivity : ComponentActivity() {
                     if (data.optString("requestId") == pendingRequestId) {
                         requestTimeoutHandler.removeCallbacks(requestTimeout)
                         val delivered = data.optBoolean("delivered")
-                        val resultMessage = data.optString("message")
                         val resultKey = if (delivered && pendingRequestIsPreferences) "Driver notified of your preferences."
                         else if (delivered) "Driver notified of your request."
-                        else resultMessage.ifBlank { "Driver could not be notified. Please ask directly." }
+                        else "Driver could not be notified. Please ask directly."
                         setExpressiveComfortStatus(resultKey, isError = !delivered)
                         pendingRequestId = null
                         pendingRequestIsPreferences = false
@@ -4356,6 +4379,11 @@ class MainActivity : ComponentActivity() {
                     if (data.optString("parentId") != catalogParent) return@runOnUiThread
                     renderCatalogArtwork(data)
                 }
+                "playerArtwork" -> {
+                    if (playerConnected && musicAvailable && playbackCursor.acceptsCover(data.optLong("track", -1L))) {
+                        updateTrackArtwork(data.optString("artwork"))
+                    }
+                }
                 "player" -> {
                     val connected = data.optBoolean("connected")
                     val statusMessage = data.optString("message").takeIf(String::isNotBlank)
@@ -4377,6 +4405,11 @@ class MainActivity : ComponentActivity() {
                     if (!data.optBoolean("connected")) return@runOnUiThread
                     // Pairing/reconnect messages describe the link, not a new song.
                     if (!data.has("available") || data.optBoolean("statusOnly")) return@runOnUiThread
+                    val versioned = data.has("revision")
+                    val track = data.optLong("track", -1L)
+                    val sameTrack = playbackCursor.acceptsCover(track)
+                    if (versioned && !playbackCursor.accept(track, data.optLong("revision", -1L))) return@runOnUiThread
+                    if (!versioned) playbackCursor.reset()
                     musicAvailable = data.optBoolean("available")
                     transportButtons.forEach { it.isEnabled = musicAvailable }
                     connectionLabel?.text = tr(if (musicAvailable) "BITCHORD READY" else "BITCHORD NOT ACTIVE · OPEN ON PHONE")
@@ -4392,7 +4425,7 @@ class MainActivity : ComponentActivity() {
                         currentTrackArtist = artist
                         currentTrackPlaying = data.optBoolean("isPlaying")
                         currentTrackPlaybackError = data.optBoolean("playbackError")
-                        updateTrackArtwork(data.optString("artwork"))
+                        if (!versioned || !sameTrack) updateTrackArtwork(data.optString("artwork"))
                     }
                     if (!musicAvailable) updateTrackArtwork("")
                     pendingMusicSelectionTitle?.let { selectedTitle ->
@@ -4412,6 +4445,9 @@ class MainActivity : ComponentActivity() {
 
     private fun sendRiderRequest(message: String, isPreferences: Boolean) {
         if (pendingRequestId != null) return
+        // An earlier reply must not look like consent to a different request.
+        expressiveDriverReply = ""
+        clearPassengerReply(clearRequestId = true)
         if (!playerConnected) {
             requestTimeoutHandler.removeCallbacks(requestTimeout)
             pendingRequestId = null
@@ -4429,7 +4465,14 @@ class MainActivity : ComponentActivity() {
         setExpressiveComfortStatus("Sending request to the driver…")
         requestTimeoutHandler.removeCallbacks(requestTimeout)
         requestTimeoutHandler.postDelayed(requestTimeout, REQUEST_ACK_TIMEOUT_MS)
-        tabletBleClient?.send(BridgeProtocol.riderRequest(requestId, message.take(90)))
+        if (tabletBleClient?.send(BridgeProtocol.riderRequest(requestId, message.take(90))) != true) {
+            requestTimeoutHandler.removeCallbacks(requestTimeout)
+            pendingRequestId = null
+            pendingRequestIsPreferences = false
+            clearPassengerReply(clearRequestId = true)
+            setComfortControlsEnabled(true)
+            setExpressiveComfortStatus("Driver could not be reached. Please ask directly.", isError = true)
+        }
     }
 
     private fun updateConnection(connected: Boolean) {
@@ -4441,7 +4484,7 @@ class MainActivity : ComponentActivity() {
         )
         pairButton?.text = tr(if (connected) "Connected ✓" else "Connect phone")
         pairButton?.isSelected = connected
-        if (!connected) musicAvailable = false
+        if (!connected) { musicAvailable = false; playbackCursor.reset() }
         transportButtons.forEach { it.isEnabled = connected && musicAvailable }
         if (!connected) {
             if (pendingMusicSelectionTitle != null) {
@@ -4719,9 +4762,11 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, tr("Your song request is still starting."), Toast.LENGTH_SHORT).show()
             return
         }
+        val generation = passengerGeneration
         passengerDialogBuilder()
             .setTitle(title)
             .setItems(arrayOf(tr("Play song now"), tr("Add to queue"))) { _, choice ->
+                if (generation != passengerGeneration) return@setItems
                 when (choice) {
                     0 -> playMusicItem(mediaId, title)
                     1 -> queueMusicItem(mediaId)
@@ -5029,6 +5074,11 @@ class MainActivity : ComponentActivity() {
         val query = rawQuery.replace(Regex("\\s+"), " ").take(MAX_MUSIC_SEARCH_LENGTH)
         if (query.isBlank()) return Toast.makeText(this, tr("Enter a song, artist, album, or playlist."), Toast.LENGTH_SHORT).show()
         if (!playerConnected) return Toast.makeText(this, tr("Music is unavailable right now."), Toast.LENGTH_SHORT).show()
+        currentFocus?.let { focused ->
+            (getSystemService(INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+                ?.hideSoftInputFromWindow(focused.windowToken, 0)
+            focused.clearFocus()
+        }
         remoteMusicResultOffset = 0
         searchField?.let { field ->
             field.setText(query)
@@ -5342,17 +5392,45 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    // Keep the driver's existing configuration on upgrade. Passenger changes
+    // stay in the active preferences for games and recreation until reset.
+    private fun saveDisplayDefaults() {
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val values = prefs.all
+        val defaults = JSONObject()
+        DISPLAY_KEYS.forEach { key -> values[key]?.let { defaults.put(key, it) } }
+        prefs.edit().putString(DISPLAY_DEFAULTS_KEY, defaults.toString()).apply()
+    }
+
     private fun resetForNextPassenger(commandId: String): Boolean {
-        val resetSaved = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val defaults = runCatching { JSONObject(prefs.getString(DISPLAY_DEFAULTS_KEY, "{}") ?: "{}") }.getOrNull()
+        val edit = prefs.edit()
+        if (defaults != null) DISPLAY_KEYS.forEach { key ->
+            when (val value = defaults.opt(key)) {
+                is Boolean -> edit.putBoolean(key, value)
+                is Int -> edit.putInt(key, value)
+                is String -> edit.putString(key, value)
+                else -> edit.remove(key)
+            }
+        }
+        val resetSaved = edit
             .remove("current_rider_name")
             .remove(RECENT_SEARCHES_KEY)
             .putString("passenger_language", DEFAULT_PASSENGER_LANGUAGE)
             .putString(PREF_APPLIED_TABLET_RESET_COMMAND_ID, commandId)
             .commit()
         if (!resetSaved) return false
+        passengerGeneration++
+        dismissPassengerDialogs()
+        expressiveBrightnessPreview = null
+        passengerTextScaleLevel = prefs.getInt(
+            "passenger_text_scale_level",
+            if (prefs.getBoolean("large_passenger_text", false)) 1 else 0,
+        ).coerceIn(0, 2)
+        refreshNightDisplay(rebuild = false)
         clearMusicSelectionFeedback()
         clearQueueRequests()
-        developerPanelDialog?.dismiss()
         expressiveMusicSearchError = null
         catalogHasMore = false
         setCatalogLoading(false)
@@ -5469,7 +5547,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun clearPassengerSelections(showConfirmation: Boolean = true) {
-        clearPassengerReply()
+        clearPassengerReply(clearRequestId = true)
         selectedPreferences.clear()
         updatePreferenceButtons("musicStyle", listOf("Easy listening", "Upbeat", "Instrumental", "Podcast"))
         updatePreferenceButtons("conversation", listOf("Happy to chat", "Quiet ride"))
@@ -5545,7 +5623,8 @@ class MainActivity : ComponentActivity() {
         if (!isTablet || isFinishing || developerPanelDialog?.isShowing == true) return
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
         if (prefs.getString(DEVELOPER_PIN_HASH_KEY, null).isNullOrBlank()) {
-            showDeveloperPinSetup(onAuthorized)
+            // Never let a passenger create a PIN from an active ride.
+            Toast.makeText(this, "Restart Ride Companion to finish driver setup.", Toast.LENGTH_LONG).show()
         } else {
             val pinField = developerPinField("Driver PIN")
             passengerDialogBuilder()
@@ -5564,7 +5643,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun showDeveloperPinSetup(onAuthorized: (() -> Unit)? = null) {
+    private fun showDeveloperPinSetup(initialSetup: Boolean = false) {
         val fields = column().apply { setPadding(0, dp(4), 0, 0) }
         fields.addView(text("Set a 4–8 digit driver PIN before using the tablet with passengers.", 14f, MUTED))
         val pin = developerPinField("Create driver PIN")
@@ -5574,7 +5653,8 @@ class MainActivity : ComponentActivity() {
         val dialog = passengerDialogBuilder()
             .setTitle("Set up driver access")
             .setView(fields)
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton(if (initialSetup) "Exit" else "Cancel") { _, _ -> if (initialSetup) finish() }
+            .setCancelable(!initialSetup)
             .setPositiveButton("Save PIN", null)
             .create()
         dialog.setOnShowListener {
@@ -5585,11 +5665,16 @@ class MainActivity : ComponentActivity() {
                 } else if (first != confirm.text.toString()) {
                     confirm.error = "PINs don't match"
                 } else {
-                    getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
+                    val saved = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
                         .putString(DEVELOPER_PIN_HASH_KEY, hashDeveloperPin(first))
-                        .apply()
+                        .commit()
+                    if (!saved) {
+                        confirm.error = "Could not save the PIN. Try again."
+                        return@setOnClickListener
+                    }
                     dialog.dismiss()
-                    if (onAuthorized == null) showDeveloperPanel() else onAuthorized()
+                    if (initialSetup) showPassengerLauncher()
+                    showDeveloperPanel()
                 }
             }
         }
@@ -5688,6 +5773,8 @@ class MainActivity : ComponentActivity() {
                     if (result == null) {
                         Toast.makeText(this, tr("Wi-Fi couldn't be saved on this tablet."), Toast.LENGTH_LONG).show()
                     } else {
+                        guestWifiAvailable = true
+                        updateExpressiveScreens()
                         Toast.makeText(this, tr("Rider Wi-Fi saved."), Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -5700,6 +5787,8 @@ class MainActivity : ComponentActivity() {
                 .setNegativeButton(tr("Cancel"), null)
                 .setPositiveButton(tr("Remove")) { _, _ ->
                     val cleared = WifiQrCode.clear(this)
+                    guestWifiAvailable = WifiQrCode.load(this) is WifiCredentialLoad.Configured
+                    updateExpressiveScreens()
                     wifiSsid.setText("")
                     wifiPassword.setText("")
                     Toast.makeText(
@@ -5760,6 +5849,16 @@ class MainActivity : ComponentActivity() {
         content.addView(websiteAppsCard, panelParams(top = 12))
 
         content.addView(buildScreensaverPanel(), panelParams(top = 12))
+        val displayCard = panel()
+        displayCard.addView(sectionHeading(
+            "Display defaults",
+            "Next passenger restores the saved brightness, appearance, night schedule and text size.",
+        ))
+        displayCard.addView(secondaryButton("Save current display as default") {
+            saveDisplayDefaults()
+            Toast.makeText(this, "Display defaults saved.", Toast.LENGTH_SHORT).show()
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        content.addView(displayCard, panelParams(top = 12))
         val profilePhotoCard = panel()
         profilePhotoCard.addView(sectionHeading("Driver profile photo", "A real photo makes the passenger welcome feel personal."))
         profilePhotoCard.addView(secondaryButton("Choose a driver photo") { chooseDriverPhoto() },
@@ -6075,6 +6174,9 @@ class MainActivity : ComponentActivity() {
 
     private fun showPixelSetup() {
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        if (prefs.getString("tablet_reset_status", null) == "Tablet confirmed it is ready for the next passenger.") {
+            prefs.edit().remove("tablet_reset_status").apply()
+        }
         loadFreshWeather(prefs)
         val pin = prefs.getString("pairing_pin", null)
             ?: (100000 + kotlin.random.Random.nextInt(900000)).toString().also {
@@ -6136,6 +6238,7 @@ class MainActivity : ComponentActivity() {
         val nextPin = (100000 + kotlin.random.Random.nextInt(900000)).toString()
         getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
             .putString("pairing_pin", nextPin)
+            .putString("pixel_bridge_status", "Pairing cleared. Restart the bridge and enter the new code on the tablet.")
             .remove("paired_addresses")
             .apply()
         stopService(Intent(this, PixelBridgeService::class.java))
@@ -6297,12 +6400,12 @@ class MainActivity : ComponentActivity() {
             passengerNotificationStatus = if (enabled) {
                 "Passenger request alerts are available."
             } else {
-                "Passenger request alerts are off. The bridge and BitChord controls can still run."
+                "Comfort requests cannot reach you. Allow request notifications on this phone."
             },
             passengerNotificationLabel = if (enabled) {
                 "Manage request notifications"
             } else {
-                "Allow request notifications (optional)"
+                "Allow request notifications"
             },
         )
     }
@@ -7051,7 +7154,7 @@ class MainActivity : ComponentActivity() {
                 ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) {
                 phoneConsoleState.value = phoneConsoleState.value.copy(
-                    passengerNotificationStatus = "Request alerts remain off. The bridge and BitChord controls are unaffected.",
+                    passengerNotificationStatus = "Comfort requests cannot reach you. Allow request notifications on this phone.",
                 )
             }
             return
@@ -7089,6 +7192,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        dismissPassengerDialogs()
         mediaPopup?.dismiss()
         catalogTimeoutHandler.removeCallbacksAndMessages(null)
         requestTimeoutHandler.removeCallbacksAndMessages(null)
@@ -7117,11 +7221,18 @@ class MainActivity : ComponentActivity() {
         android.R.style.Theme_Material_Dialog_Alert
     } else android.R.style.Theme_Material_Light_Dialog_Alert
 
-    private fun passengerDialogBuilder() = android.app.AlertDialog.Builder(
-        this,
-        if (PassengerDisplaySettings.isNightMode(this)) android.R.style.Theme_Material_Dialog_Alert
-        else android.R.style.Theme_Material_Light_Dialog_Alert,
-    )
+    private fun dismissPassengerDialogs() {
+        val dialogs = passengerDialogs.keys.toList()
+        passengerDialogs.clear()
+        dialogs.forEach { if (it.isShowing) it.dismiss() }
+    }
+
+    private fun passengerDialogBuilder(): android.app.AlertDialog.Builder =
+        object : android.app.AlertDialog.Builder(this@MainActivity, timePickerTheme()) {
+            override fun create(): android.app.AlertDialog = super.create().also {
+                if (isTablet) passengerDialogs[it] = Unit
+            }
+        }
 
     private fun sectionHeading(title: String, subtitle: String): View = column().apply {
         addView(text(title, 19f, INK, bold = true))
@@ -7266,6 +7377,11 @@ class MainActivity : ComponentActivity() {
         private const val PREF_NIGHT_START = "night_start_minute"
         private const val PREF_NIGHT_END = "night_end_minute"
         private const val PREF_NIGHT_BRIGHTNESS = "night_brightness"
+        private const val DISPLAY_DEFAULTS_KEY = "driver_display_defaults_v1"
+        private val DISPLAY_KEYS = listOf(
+            "passenger_brightness", "passenger_text_scale_level", "large_passenger_text",
+            PREF_AUTO_NIGHT_DIM, PREF_APPEARANCE, PREF_NIGHT_START, PREF_NIGHT_END, PREF_NIGHT_BRIGHTNESS,
+        )
         private const val PRESENCE_DETECTION_ENABLED = "presence_detection_enabled"
         private const val PREF_PASSENGER_APP_YOUTUBE_ENABLED = "passenger_app_youtube_enabled"
         private const val PREF_PASSENGER_APP_WEATHER_ENABLED = "passenger_app_weather_enabled"

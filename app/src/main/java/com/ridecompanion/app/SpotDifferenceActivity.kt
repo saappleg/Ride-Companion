@@ -373,6 +373,20 @@ class SpotDifferenceActivity : Activity() {
             drawScene(canvas, right, outer, panelWidth, panelHeight, false)
             drawPanelTag(canvas, outer, outer, "A")
             drawPanelTag(canvas, right, outer, "B")
+            val markerInset = dp(5).toFloat()
+            for (index in found) {
+                val diff = currentVariant.differences.getOrNull(index) ?: continue
+                val cx = right + markerInset + (panelWidth - markerInset * 2) * diff.x
+                val cy = outer + markerInset + (panelHeight - markerInset * 2) * diff.y
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = dp(5).toFloat()
+                paint.color = Color.WHITE
+                canvas.drawCircle(cx, cy, dp(19).toFloat(), paint)
+                paint.strokeWidth = dp(3).toFloat()
+                paint.color = 0xFF145C42.toInt()
+                canvas.drawCircle(cx, cy, dp(19).toFloat(), paint)
+                paint.style = Paint.Style.FILL
+            }
             if (hintIndex >= 0 && hintIndex !in found) {
                 val inset = dp(5).toFloat()
                 val diff = currentVariant.differences[hintIndex]
@@ -520,7 +534,7 @@ class SpotDifferenceActivity : Activity() {
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            if (event.action != MotionEvent.ACTION_UP) return true
+            if (event.action != MotionEvent.ACTION_UP || puzzleCompleted) return true
             val outer = dp(4).toFloat()
             val gap = dp(10).toFloat()
             val inset = dp(5).toFloat()
@@ -533,9 +547,14 @@ class SpotDifferenceActivity : Activity() {
             }
             val x = (event.x - rightX - inset) / (panelWidth - inset * 2)
             val y = (event.y - outer - inset) / (panelHeight - inset * 2)
-            val hit = currentVariant.differences.indices.firstOrNull { index ->
+            val hit = currentVariant.differences.indices.filter { index ->
                 val difference = currentVariant.differences[index]
-                index !in found && kotlin.math.abs(x - difference.x) < .14f && kotlin.math.abs(y - difference.y) < .14f
+                kotlin.math.abs(x - difference.x) < .14f && kotlin.math.abs(y - difference.y) < .14f
+            }.minByOrNull { index ->
+                val difference = currentVariant.differences[index]
+                val dx = x - difference.x
+                val dy = y - difference.y
+                dx * dx + dy * dy
             }
             if (hit != null) markFound(hit) else hintLabel.text = tr("Not there yet. Try another spot or tap Hint.")
             return true

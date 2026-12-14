@@ -4,6 +4,15 @@ import android.content.Context
 
 object PassengerStrings {
     private val spanish = mapOf(
+        "Music is temporarily unavailable" to "La música no está disponible por ahora",
+        "Try games or rest while we reconnect." to "Puedes jugar o descansar mientras recuperamos la conexión.",
+        "Requests are temporarily unavailable" to "Las solicitudes no están disponibles por ahora",
+        "Please ask your driver directly." to "Pregúntale directamente al conductor.",
+        "Resume ads" to "Reanudar anuncios",
+        "Ads are paused for this ride." to "Los anuncios están en pausa durante este viaje.",
+        "Open" to "Abrir",
+        "Unavailable" to "No disponible",
+        "Please wait" to "Espera un momento",
         "A more comfortable ride" to "Un viaje más cómodo",
         "Welcome aboard" to "Bienvenido/a",
         "Welcome" to "Te damos la bienvenida",

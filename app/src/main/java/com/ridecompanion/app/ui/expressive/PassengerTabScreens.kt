@@ -1,9 +1,17 @@
 package com.ridecompanion.app.ui.expressive
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -74,6 +82,8 @@ data class PassengerHomeUiState(
     val quickPicks: List<PassengerQuickPick> = emptyList(),
     val localRecommendations: List<PassengerLocalRecommendation> = emptyList(),
     val weather: PassengerWeatherUi? = null,
+    val phoneConnected: Boolean = true,
+    val wifiAvailable: Boolean = true,
 )
 
 data class PassengerQuickPick(val label: String, val query: String)
@@ -178,6 +188,8 @@ data class PassengerComfortUiState(
     val statusKey: String? = null,
     val statusIsError: Boolean = false,
     val driverReply: String? = null,
+    val phoneConnected: Boolean = true,
+    val wifiAvailable: Boolean = true,
 )
 
 data class PassengerComfortActions(
@@ -257,16 +269,6 @@ fun PassengerHomeScreen(
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.semantics { heading() },
                     )
-                    Text(
-                        copy.text("Please enjoy your ride."),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    Text(
-                        copy.text("If you need anything, please ask."),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
                     if (state.driverName.isNotBlank()) {
                         Text(
                             "${copy.text("You're riding with")} ${state.driverName}",
@@ -277,15 +279,38 @@ fun PassengerHomeScreen(
                     state.welcomeNote.takeIf(String::isNotBlank)?.let {
                         Text(it, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
                     }
-                    Text(
-                        copy.text(if (state.musicConnected) "BITCHORD READY" else "PHONE NOT CONNECTED"),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (state.musicConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
+                    if (state.welcomeNote.isBlank()) {
+                        Text(copy.text("Please enjoy your ride."), style = MaterialTheme.typography.bodyLarge)
+                    }
                 }
             }
         }
-        if (state.quickPicks.isNotEmpty()) {
+        item {
+            val shortcuts = listOf(
+                Triple(PassengerTab.MUSIC, "Music", if (state.phoneConnected) "Pick a song or playlist" else "Music is temporarily unavailable"),
+                Triple(PassengerTab.COMFORT, "Comfort", if (state.phoneConnected) "Share your preferences or request help" else "Please ask your driver directly."),
+                Triple(PassengerTab.FUN, "Games & breaks", "Play a quick game or take a quiet break"),
+                Triple(PassengerTab.INFO, "Local tips and ride information", "A little local context for your trip."),
+            )
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val columns = if (maxWidth >= 760.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)) 2 else 1
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    shortcuts.chunked(columns).forEach { group ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            group.forEach { (tab, title, detail) ->
+                                HomeShortcut(copy, title, detail, Modifier.weight(1f).fillMaxHeight()) {
+                                    actions.onOpenTab(tab)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (state.phoneConnected && state.quickPicks.isNotEmpty()) {
             item { SectionTitle(copy.text("One-tap BitChord picks"), copy.text("Choose a saved search, then tap a result.")) }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
@@ -300,15 +325,7 @@ fun PassengerHomeScreen(
                 }
             }
         }
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                HomeShortcut(copy, "Music", "Pick a song or playlist", onClick = { actions.onOpenTab(PassengerTab.MUSIC) })
-                HomeShortcut(copy, "Comfort", "Share your preferences or request help", onClick = { actions.onOpenTab(PassengerTab.COMFORT) })
-                HomeShortcut(copy, "Games & breaks", "Play a quick game or take a quiet break", onClick = { actions.onOpenTab(PassengerTab.FUN) })
-                HomeShortcut(copy, "Local tips and ride information", "A little local context for your trip.", onClick = { actions.onOpenTab(PassengerTab.INFO) })
-            }
-        }
-        item {
+        if (state.wifiAvailable) item {
             FilledTonalButton(
                 onClick = actions.onOpenWifi,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 66.dp),
@@ -340,13 +357,13 @@ fun PassengerHomeScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(onClick = actions.onToggleQuietMode, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
-                    Text(copy.text(if (state.quietMode) "Quiet mode on" else "Pause ads this ride"))
+                    Text(copy.text(if (state.quietMode) "Resume ads" else "Pause ads this ride"))
                 }
                 Button(onClick = actions.onOpenRestMode, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
                     Text(copy.text("Rest mode"))
                 }
             }
-            if (state.adsPaused) Text(copy.text("Ads are paused for this ride. Your driver can reset for the next passenger from the phone."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (state.adsPaused) Text(copy.text("Ads are paused for this ride."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -356,6 +373,7 @@ private fun HomeShortcut(
     copy: PassengerScreenCopy,
     titleKey: String,
     detailKey: String,
+    modifier: Modifier,
     onClick: () -> Unit,
 ) {
     val imageRes = when (titleKey) {
@@ -366,12 +384,12 @@ private fun HomeShortcut(
     }
     Card(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier,
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 112.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 112.dp).fillMaxHeight(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -379,7 +397,7 @@ private fun HomeShortcut(
                 painter = painterResource(imageRes),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.size(width = 124.dp, height = 112.dp),
+                modifier = Modifier.size(width = 96.dp, height = 112.dp),
             )
             Column(
                 modifier = Modifier.weight(1f).padding(vertical = 14.dp).padding(end = 16.dp),
@@ -404,27 +422,27 @@ fun PassengerMusicScreen(
         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        item {
-            ScreenHeading(copy.text("Music"), copy.text("Search BitChord by song, artist, album, or playlist."))
-        }
-        item {
-            if (!state.phoneConnected && !state.searchDraftOutOfSync) {
-                MessageSection(copy.text("Connect the phone to browse BitChord."), isError = true)
-            } else if (state.phoneConnected && !state.bitChordReady) {
-                MessageSection(copy.text("BitChord session not active"), copy.text("Ask your driver to open BitChord for Ride Companion on the phone."), isError = false)
-            }
-        }
-        state.nowPlaying?.let { nowPlaying ->
+        item { ScreenHeading(copy.text("Music"), copy.text("Search songs, artists, albums, or playlists")) }
+        if (!state.phoneConnected) {
             item {
-                NowPlayingSection(nowPlaying, copy, actions)
+                MessageSection(copy.text("Music is temporarily unavailable"), copy.text("Try games or rest while we reconnect."), announceChanges = true)
             }
+            return@LazyColumn
+        }
+        state.nowPlaying?.errorKey?.let { error ->
+            item { MessageSection(copy.text(error), isError = true, announceChanges = true) }
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val canSubmitSearch = state.phoneConnected && state.query.isNotBlank() &&
                     (!state.isLoading || state.searchDraftOutOfSync)
-                Text(copy.text("Search"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                Text(copy.text("Search songs, artists, albums, or playlists"), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val focus = LocalFocusManager.current
+                val submit: () -> Unit = {
+                    if (canSubmitSearch) {
+                        focus.clearFocus()
+                        actions.onSearch(state.query)
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = state.query,
@@ -433,14 +451,13 @@ fun PassengerMusicScreen(
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(
-                            onSearch = { if (canSubmitSearch) actions.onSearch(state.query) },
+                            onSearch = { submit() },
                         ),
                         label = { Text(copy.text("Search")) },
-                        placeholder = { Text(copy.text("Search songs, artists, albums, or playlists")) },
                         shape = MaterialTheme.shapes.large,
                     )
                     Button(
-                        onClick = { actions.onSearch(state.query) },
+                        onClick = submit,
                         enabled = canSubmitSearch,
                         modifier = Modifier.heightIn(min = 56.dp),
                         colors = readableDisabledButtonColors(),
@@ -450,7 +467,7 @@ fun PassengerMusicScreen(
                 }
             }
         }
-        if (state.quickPicks.isNotEmpty()) {
+        if (state.phoneConnected && state.quickPicks.isNotEmpty()) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(copy.text("One-tap BitChord picks"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
@@ -487,16 +504,7 @@ fun PassengerMusicScreen(
         }
         if (state.searchDraftOutOfSync) {
             item {
-                if (!state.phoneConnected) {
-                    MessageSection(copy.text(state.errorKey ?: "Connect the phone to browse BitChord."), isError = true)
-                } else {
-                    val messageKey = when {
-                        state.query.isNotBlank() -> "Tap Search to load this query."
-                        state.results.isNotEmpty() -> "Enter a search to replace these results."
-                        else -> "Choose an artist, album, playlist, or song."
-                    }
-                    MessageSection(copy.text(messageKey))
-                }
+                MessageSection(copy.text(if (state.query.isNotBlank()) "Tap Search to load this query." else "Choose an artist, album, playlist, or song."))
             }
         } else {
             if (state.isLoading) {
@@ -511,7 +519,7 @@ fun PassengerMusicScreen(
             state.errorKey?.takeIf { state.phoneConnected }?.let { key ->
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MessageSection(copy.text(key), isError = true)
+                        MessageSection(copy.text(key), isError = true, announceChanges = true)
                         if (state.query.isNotBlank()) {
                             OutlinedButton(
                                 onClick = actions.onRetrySearch,
@@ -527,70 +535,31 @@ fun PassengerMusicScreen(
                     }
                 }
             }
+            if (!state.isLoading && state.results.isNotEmpty() && !searchFailed) {
+                state.messageKey?.takeUnless { it == "Choose an artist, album, playlist, or song." }?.let { feedback ->
+                    item { MessageSection(copy.text(feedback), announceChanges = true) }
+                }
+            }
             if (state.results.isNotEmpty()) {
                 item { Text(state.resultCountLabel.ifBlank { copy.text("Choose an artist, album, playlist, or song.") }, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 items(state.results, key = { it.id }) { result ->
                     MusicResultRow(result, copy, onClick = { actions.onSelectItem(result) })
-                }
-                if (state.hasMore) {
-                    item {
-                        FilledTonalButton(
-                            onClick = actions.onLoadMore,
-                            enabled = !state.isLoading,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
-                            colors = readableDisabledTonalButtonColors(),
-                        ) {
-                            Text(copy.text(if (state.isLoadingMore) "Loading more music…" else "More results"))
-                        }
-                    }
                 }
             } else if (!state.isLoading && state.phoneConnected && state.query.isNotBlank() && !searchFailed) {
                 item { MessageSection(copy.text(state.messageKey ?: "No matches. Try another spelling or browse the library.")) }
             } else if (!state.isLoading && state.phoneConnected) {
                 item { MessageSection(copy.text(state.messageKey ?: "Choose an artist, album, playlist, or song.")) }
             }
-        }
-    }
-}
-
-@Composable
-private fun NowPlayingSection(
-    state: PassengerNowPlayingUi,
-    copy: PassengerScreenCopy,
-    actions: PassengerMusicActions,
-) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-        Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Artwork(state.artwork, modifier = Modifier.size(80.dp))
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(state.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(state.artist, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onPrimaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                state.errorKey?.let { Text(copy.text(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                TextButton(
-                    onClick = actions.onPrevious,
-                    enabled = state.controlsEnabled,
-                    modifier = Modifier.semantics { contentDescription = copy.text("Previous track") },
-                    colors = readableDisabledTextButtonColors(),
-                ) {
-                    Text("|◀", style = MaterialTheme.typography.titleMedium)
-                }
-                Button(
-                    onClick = actions.onTogglePlayback,
-                    enabled = state.controlsEnabled,
-                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = copy.text("Play or pause") },
-                    colors = readableDisabledButtonColors(),
-                ) {
-                    Text(if (state.isPlaying) state.pauseLabel else state.playLabel)
-                }
-                TextButton(
-                    onClick = actions.onNext,
-                    enabled = state.controlsEnabled,
-                    modifier = Modifier.semantics { contentDescription = copy.text("Next track") },
-                    colors = readableDisabledTextButtonColors(),
-                ) {
-                    Text("▶|", style = MaterialTheme.typography.titleMedium)
+            if (state.hasMore && !searchFailed) {
+                item {
+                    FilledTonalButton(
+                        onClick = actions.onLoadMore,
+                        enabled = !state.isLoading,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
+                        colors = readableDisabledTonalButtonColors(),
+                    ) {
+                        Text(copy.text(if (state.isLoadingMore) "Loading more music…" else "More results"))
+                    }
                 }
             }
         }
@@ -603,8 +572,8 @@ private fun MusicResultRow(item: PassengerMusicItem, copy: PassengerScreenCopy, 
     val actionLabel = when {
         item.isStarting -> copy.text("Starting")
         item.playsOnTap -> copy.text("Play")
-        item.browsable -> copy.text("Browse BitChord")
-        else -> copy.text("Selected")
+        item.browsable -> copy.text("Open")
+        else -> copy.text("Unavailable")
     }
     val actionColor = when {
         item.isStarting -> MaterialTheme.colorScheme.tertiary
@@ -660,6 +629,7 @@ private fun Artwork(artwork: ImageBitmap?, modifier: Modifier = Modifier) {
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun PassengerComfortScreen(
     state: PassengerComfortUiState,
@@ -667,104 +637,117 @@ fun PassengerComfortScreen(
     actions: PassengerComfortActions,
     modifier: Modifier = Modifier,
 ) {
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        item { ScreenHeading(copy.text("Make yourself comfortable"), copy.text("Choose what works for you")) }
-        item {
-            FilledTonalButton(
-                onClick = actions.onOpenWifi,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 66.dp),
+    Column(modifier = modifier.fillMaxSize()) {
+        val reply = state.driverReply?.takeIf(String::isNotBlank)
+        val status = state.statusKey?.takeUnless {
+            it == "Choose preferences, then send them. Quick requests notify the driver." ||
+                (reply != null && it == "Your driver replied:")
+        }
+        if (state.phoneConnected && (status != null || reply != null)) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp)
+                    .heightIn(max = 164.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(copy.text("Need Wi-Fi? Tap here"), style = MaterialTheme.typography.titleMedium)
-                    Text(copy.text("See the network name, password, and QR code."), style = MaterialTheme.typography.bodyMedium)
+                status?.let { MessageSection(copy.text(it), isError = state.statusIsError, announceChanges = true) }
+                reply?.let { MessageSection(copy.text("Your driver replied:"), it, announceChanges = true) }
+            }
+        }
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item { ScreenHeading(copy.text("Make yourself comfortable"), copy.text("Choose what works for you")) }
+            if (state.wifiAvailable) item {
+                FilledTonalButton(
+                    onClick = actions.onOpenWifi,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 66.dp),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(copy.text("Need Wi-Fi? Tap here"), style = MaterialTheme.typography.titleMedium)
+                        Text(copy.text("See the network name, password, and QR code."), style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
             }
-        }
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(copy.text("Need a hand?"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                Text(copy.text("These requests go to your driver right away."), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (!state.phoneConnected) {
+                item { MessageSection(copy.text("Requests are temporarily unavailable"), copy.text("Please ask your driver directly."), announceChanges = true) }
+                return@LazyColumn
             }
-        }
-        items(state.requests, key = { it.id }) { request ->
-            Card(
-                onClick = { actions.onQuickRequest(request) },
-                enabled = !state.isSending,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 84.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                ),
-            ) {
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 15.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(copy.text(request.labelKey), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        copy.text("Tap to send"),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (state.isSending) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-        }
-        state.statusKey?.let { key -> item { MessageSection(copy.text(key), isError = state.statusIsError, announceChanges = true) } }
-        state.driverReply?.takeIf(String::isNotBlank)?.let { reply ->
             item {
-                InfoSection(copy.text("Your driver replied:")) {
-                    Text(reply, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(copy.text("Need a hand?"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                    Text(copy.text("These requests go to your driver right away."), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-        }
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(copy.text("Ride preferences"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                Text(copy.text("Choose one option in any section, then send your preferences together."), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        items(state.preferenceGroups, key = { it.id }) { group ->
-            InfoSection(group.titleKey.takeIf(String::isNotBlank)?.let(copy::text) ?: copy.text("Choose one")) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                    group.choices.forEach { choice ->
-                        FilterChip(
-                            selected = group.selectedChoiceId == choice.id,
-                            onClick = { actions.onPreferenceSelected(group.id, choice.id) },
-                            enabled = !state.isSending,
-                            label = { Text(copy.text(choice.labelKey)) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                disabledLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                disabledSelectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            ),
+            items(state.requests, key = { it.id }) { request ->
+                Card(
+                    onClick = { actions.onQuickRequest(request) },
+                    enabled = !state.isSending,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 84.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        disabledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    ),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 15.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(copy.text(request.labelKey), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            copy.text(if (state.isSending) "Please wait" else "Tap to send"),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (state.isSending) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
                         )
                     }
                 }
             }
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(
-                    onClick = actions.onSendPreferences,
-                    enabled = !state.isSending && state.preferenceGroups.any { it.selectedChoiceId != null },
-                    modifier = Modifier.weight(1f).heightIn(min = 56.dp),
-                    colors = readableDisabledButtonColors(),
-                ) {
-                    Text(copy.text(if (state.isSending) "Sending request to the driver…" else "Send preferences to driver"))
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(copy.text("Ride preferences"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                    Text(copy.text("Choose one option in any section, then send your preferences together."), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                OutlinedButton(
-                    onClick = actions.onClearChoices,
-                    enabled = !state.isSending,
-                    modifier = Modifier.heightIn(min = 56.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    ),
-                ) {
-                    Text(copy.text("Clear choices"))
+            }
+            items(state.preferenceGroups, key = { it.id }) { group ->
+                InfoSection(group.titleKey.takeIf(String::isNotBlank)?.let(copy::text) ?: copy.text("Choose one")) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        group.choices.forEach { choice ->
+                            FilterChip(
+                                selected = group.selectedChoiceId == choice.id,
+                                onClick = { actions.onPreferenceSelected(group.id, choice.id) },
+                                enabled = !state.isSending,
+                                label = { Text(copy.text(choice.labelKey)) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    disabledLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    disabledSelectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = actions.onSendPreferences,
+                        enabled = !state.isSending && state.preferenceGroups.any { it.selectedChoiceId != null },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                        colors = readableDisabledButtonColors(),
+                    ) {
+                        Text(copy.text(if (state.isSending) "Sending request to the driver…" else "Send preferences to driver"))
+                    }
+                    OutlinedButton(
+                        onClick = actions.onClearChoices,
+                        enabled = !state.isSending,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        ),
+                    ) {
+                        Text(copy.text("Clear choices"))
+                    }
                 }
             }
         }
@@ -840,13 +823,14 @@ fun PassengerInfoScreen(
                         TextButton(onClick = actions.onToggleLanguage) { Text(display.languageLabel) }
                     }
                     HorizontalDivider()
-                    SettingRow(copy.text("Passenger screen brightness"), "${display.brightnessPercent.toInt()}%") {
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(copy.text("Passenger screen brightness") + " · ${display.brightnessPercent.toInt()}%", style = MaterialTheme.typography.titleMedium)
                         Slider(
                             value = display.brightnessPercent.coerceIn(0f, 100f),
                             onValueChange = actions.onBrightnessChanged,
                             onValueChangeFinished = actions.onBrightnessChangeFinished,
-                            valueRange = 0f..100f,
-                            modifier = Modifier.width(220.dp).semantics { contentDescription = copy.text("Screen brightness") },
+                            valueRange = 20f..100f,
+                            modifier = Modifier.fillMaxWidth().semantics { contentDescription = copy.text("Screen brightness") },
                         )
                     }
                     HorizontalDivider()
@@ -935,10 +919,5 @@ private fun readableDisabledButtonColors() = ButtonDefaults.buttonColors(
 @Composable
 private fun readableDisabledTonalButtonColors() = ButtonDefaults.filledTonalButtonColors(
     disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-)
-
-@Composable
-private fun readableDisabledTextButtonColors() = ButtonDefaults.textButtonColors(
     disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
 )

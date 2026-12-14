@@ -199,7 +199,9 @@ class PixelBridgeService : Service() {
                     coalesceKey = "library-request",
                 )
             }
-            Log.w(TAG, "BitChord's native library disconnected; next request will reconnect")
+            if (subscribers.isNotEmpty()) handler.postDelayed({
+                if (!destroyed && subscribers.isNotEmpty() && libraryBrowser == null) refreshTabletPlayback()
+            }, 1500L)
         }
 
         override fun onSearchResultChanged(
@@ -230,7 +232,40 @@ class PixelBridgeService : Service() {
     private var badPairAttempts = 0
     private var blockedUntilMs = 0L
     private var lastCatalogState = JSONObject().put("kind", "idle")
-    private var lastPublishedPlaybackJson: String? = null
+    private val playbackSync = PlaybackSync()
+    private var currentPlayer = JSONObject().put("kind", "player").put("connected", true).put("available", false)
+    private var forcePlayerRefresh = false
+
+    private fun refreshTabletPlayback() {
+        forcePlayerRefresh = true
+        publishPlayback()
+        if (!isBitChordBrowserPlaybackReady(libraryBrowser)) {
+            ensureBrowser(onUnavailable = {}, coalesceKey = "playback-sync") { publishPlayback() }
+        }
+    }
+
+    private fun sendPlayback(json: JSONObject, mediaId: String?, artwork: String?) {
+        val identity = listOf(mediaId.orEmpty(), json.optString("title"), json.optString("artist"))
+        val previous = playbackSync.track
+        val change = playbackSync.update(identity, json.toString(), artwork.orEmpty(), forcePlayerRefresh)
+        forcePlayerRefresh = false
+        if (change.sendState) {
+            currentPlayer = json.put("track", change.track).put("revision", change.revision)
+        }
+        if (!change.sendState && !change.sendCover) return
+        val state = currentPlayer.toString().toByteArray()
+        val cover = if (change.sendCover) JSONObject().put("kind", "playerArtwork")
+            .put("track", change.track).put("artwork", artwork).toString().toByteArray() else null
+        subscribers.toList().forEach { device ->
+            val active = inFlightNotification?.notification
+            notificationQueues[device.address]?.removeAll {
+                it !== active && ((change.sendState && it.kind == "player") ||
+                    ((previous != change.track || change.sendCover) && it.kind == "playerArtwork"))
+            }
+            if (change.sendState) sendStatePayload(device, state)
+            if (cover != null) sendStatePayload(device, cover)
+        }
+    }
     private var playbackArtworkCacheKey: String? = null
     private var playbackArtworkCache: String? = null
     private var playbackArtworkPendingKey: String? = null
@@ -549,6 +584,9 @@ class PixelBridgeService : Service() {
 
     private fun refreshBridgeNotificationForRiderName() {
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        // A manual edit already posted its own feedback. Do not replace it
+        // with a reset confirmation from the preceding passenger.
+        if (!prefs.getString(PREF_CURRENT_RIDER_NAME, null).isNullOrBlank()) return
         val status = prefs.getString(
             "tablet_reset_status",
             prefs.getString("pixel_bridge_status", "Bluetooth controls for BitChord are available to your paired tablet."),
@@ -565,7 +603,7 @@ class PixelBridgeService : Service() {
             .orEmpty()
         val riderName = PassengerName.normalizeFirstName(submittedName)
         if (riderName == null) {
-            publishPixelDriverStatus(
+            publishRiderNameStatus(
                 if (submittedName.isBlank()) "No name entered. The current passenger name was not changed."
                 else "Enter a passenger first name with at least two letters.",
             )
@@ -584,7 +622,8 @@ class PixelBridgeService : Service() {
                 .setPackage(packageName)
                 .putExtra(EXTRA_RIDER_NAME, riderName),
         )
-        publishPixelDriverStatus(
+        pendingNameConfirmation = nameRevision
+        publishRiderNameStatus(
             when {
                 subscribers.isEmpty() -> "Passenger name saved. It will sync when the tablet reconnects."
                 else -> "Passenger name saved. Waiting for the tablet to confirm it received the update."
@@ -595,19 +634,21 @@ class PixelBridgeService : Service() {
     private fun nextRiderNameRevision(current: Long): Long =
         if (current >= Long.MAX_VALUE - 1L) 1L else current + 1L
 
+    private var pendingNameConfirmation: Long? = null
+
+    private fun publishRiderNameStatus(status: String) {
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, bridgeNotification(status))
+    }
+
     private fun handleRiderNameAck(command: JSONObject) {
+        // Profile, weather and reconnect snapshots also include a name revision.
+        // Only a matching reset command result can confirm passenger cleanup.
         val acknowledgedRevision = command.optLong("riderNameRevision", -1L)
-        if (acknowledgedRevision < 0L) return
+        if (acknowledgedRevision != pendingNameConfirmation || !command.optBoolean("riderNamePresent")) return
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
         if (acknowledgedRevision != prefs.getLong(PREF_RIDER_NAME_REVISION, 0L)) return
-        val namePresent = PassengerName.normalizeFirstName(
-            prefs.getString(PREF_CURRENT_RIDER_NAME, "").orEmpty(),
-        ) != null
-        if (command.optBoolean("riderNamePresent") != namePresent) return
-        publishPixelDriverStatus(
-            if (namePresent) "Tablet confirmed the passenger name is ready."
-            else "Tablet confirmed it is ready for the next passenger.",
-        )
+        pendingNameConfirmation = null
+        if (pendingTabletResetId == null) publishRiderNameStatus("Tablet confirmed the passenger name is ready.")
     }
 
     private fun publishPixelDriverStatus(status: String) {
@@ -629,6 +670,7 @@ class PixelBridgeService : Service() {
     private fun requestTabletReset(automatic: Boolean = false) {
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
         if (automatic && !prefs.getBoolean("auto_reset_enabled", false)) return
+        pendingNameConfirmation = null
         if (pendingTabletResetId != null) {
             if (automatic) prefs.edit().putBoolean("auto_reset_pending", true).apply()
             publishPixelDriverStatus("A tablet reset is already waiting for confirmation.")
@@ -824,7 +866,7 @@ class PixelBridgeService : Service() {
                     sendGattResponse(device, requestId, BluetoothGatt.GATT_READ_NOT_PERMITTED, offset, null)
                     return@dispatchGattCallback
                 }
-                val stateBytes = currentStateBytes()
+                val stateBytes = currentPlayer.toString().toByteArray()
                 val bytes = if (stateBytes.size <= MAX_NOTIFICATION_BYTES) stateBytes else JSONObject()
                     .put("kind", "player")
                     .put("statusOnly", true)
@@ -834,13 +876,7 @@ class PixelBridgeService : Service() {
                     .toByteArray(StandardCharsets.UTF_8)
                 if (offset !in 0..bytes.size) sendGattResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null)
                 else sendGattResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, bytes.copyOfRange(offset, bytes.size))
-                if (offset == 0 && stateBytes.size > MAX_NOTIFICATION_BYTES) {
-                    // Covers use fragmented notifications; a short read response must
-                    // not replace the complete track with an empty title and image.
-                    handler.post {
-                        if (isCurrentGattServer(generation) && subscribers.contains(device)) sendState(device)
-                    }
-                }
+
             }
         }
 
@@ -891,7 +927,7 @@ class PixelBridgeService : Service() {
                     } else subscribers.remove(device)
                     if (responseNeeded) sendGattResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, valueCopy)
                     if (enableNotifications) {
-                        sendState(device)
+                        refreshTabletPlayback()
                         if (!wasSubscribed) {
                             handler.postDelayed({
                                 if (isCurrentGattServer(generation) && subscribers.contains(device)) sendPassengerInfo(device)
@@ -1169,16 +1205,19 @@ class PixelBridgeService : Service() {
         val item = browser.currentMediaItem
         val metadata = browser.mediaMetadata
         val itemMetadata = item?.mediaMetadata
-        val title = (metadata.title ?: itemMetadata?.title)?.toString().orEmpty()
-        val artist = (metadata.artist ?: itemMetadata?.artist)?.toString().orEmpty()
+        val title = (itemMetadata?.title ?: metadata.title)?.toString().orEmpty()
+        val artist = (itemMetadata?.artist ?: metadata.artist)?.toString().orEmpty()
         val session = activeSession()?.takeIf { it.packageName in BridgeProtocol.BITCHORD_PACKAGES }
         val sessionMetadata = session?.metadata?.takeIf {
             val sessionTitle = it.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
-            title.isNotBlank() && normalizeCatalogSearchText(sessionTitle) == normalizeCatalogSearchText(title)
+            val sessionArtist = it.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
+            val sessionId = it.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)
+            title.isNotBlank() && sessionTitle == title && artist.isNotBlank() && artist == sessionArtist &&
+                (sessionId.isNullOrBlank() || sessionId == item?.mediaId)
         }
         val artwork = browserPlaybackArtwork(item, browser)
             ?: sessionMetadata?.let(::encodePlaybackArtwork)
-            ?: RideMediaListener.currentMusicArtwork(title, artist, session?.sessionToken)
+            ?: if (artist.isNotBlank() && sessionMetadata != null) RideMediaListener.currentMusicArtwork(title, artist, session?.sessionToken) else null
         val json = JSONObject()
             .put("kind", "player")
             .put("connected", pairedAddresses.isNotEmpty())
@@ -1186,12 +1225,8 @@ class PixelBridgeService : Service() {
             .put("title", title.take(160))
             .put("artist", artist.take(120))
             .put("isPlaying", browser.isPlaying)
-            .put("playbackError", false)
-        if (!artwork.isNullOrBlank()) json.put("artwork", artwork)
-        val encoded = json.toString()
-        if (encoded == lastPublishedPlaybackJson && lastCatalogState.optString("kind") == "player") return
-        lastPublishedPlaybackJson = encoded
-        publish(json)
+            .put("playbackError", browser.playerError != null)
+        sendPlayback(json, item?.mediaId, artwork)
     }
 
     private fun browserPlaybackArtwork(item: Media3Item?, browser: Media3Browser): String? {
@@ -1367,11 +1402,11 @@ class PixelBridgeService : Service() {
     private fun publishPlayback() {
         val controller = currentController?.takeIf { it.packageName in BridgeProtocol.BITCHORD_PACKAGES }
         val browser = libraryBrowser
-        if (controller == null && isBitChordBrowserPlaybackReady(browser)) {
+        if (isBitChordBrowserPlaybackReady(browser) && (browser?.currentMediaItem != null || controller == null)) {
             publishBrowserPlayback(checkNotNull(browser))
             return
         }
-        val metadata = currentMetadata
+        val metadata = controller?.metadata ?: currentMetadata
         val state = controller?.playbackState
         val playbackError = state?.state == android.media.session.PlaybackState.STATE_ERROR
         val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
@@ -1387,11 +1422,7 @@ class PixelBridgeService : Service() {
             .put("isPlaying", state?.state == android.media.session.PlaybackState.STATE_PLAYING)
             .put("playbackError", playbackError)
         if (playbackError) json.put("playbackIssue", "This song couldn't play. Try another selection.")
-        if (!artwork.isNullOrBlank()) json.put("artwork", artwork)
-        val encoded = json.toString()
-        if (encoded == lastPublishedPlaybackJson && lastCatalogState.optString("kind") == "player") return
-        lastPublishedPlaybackJson = encoded
-        publish(json)
+        sendPlayback(json, metadata?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID), artwork)
     }
 
     private fun encodePlaybackArtwork(metadata: MediaMetadata?): String? {
@@ -1885,7 +1916,14 @@ class PixelBridgeService : Service() {
             queue.removeAll { it.kind == "catalog" && it.requestId != activeCatalogRequestId }
         }
         if (queue.size + packets.size > MAX_QUEUED_NOTIFICATION_PACKETS) {
-            if (kind == "requestResult") queue.clear()
+            if (kind == "player") {
+                queue.removeAll { it !== inFlightNotification?.notification && it.kind in setOf("playerArtwork", "catalogArtwork", "driverPhoto") }
+                if (queue.size + packets.size > MAX_QUEUED_NOTIFICATION_PACKETS) {
+                    // Preserve command results and reset traffic. Retry a fresh snapshot after congestion.
+                    handler.postDelayed({ if (!destroyed && subscribers.contains(device)) refreshTabletPlayback() }, 1000L)
+                    return
+                }
+            } else if (kind == "requestResult") queue.clear()
             else {
                 Log.w(TAG, "Dropping Bluetooth state payload over queue limit: kind=$kind, packets=${packets.size}, queued=${queue.size}")
                 return
@@ -1895,7 +1933,13 @@ class PixelBridgeService : Service() {
             Log.w(TAG, "Dropping Bluetooth transfer over queue limit: kind=$kind, packets=${packets.size}")
             return
         }
-        queue.addAll(packets)
+        if (kind == "player") {
+            // Never interrupt a reset or the packet currently owned by GATT.
+            val deferred = queue.filter { it !== inFlightNotification?.notification && it.kind != "driverCommand" }
+            queue.removeAll { it !== inFlightNotification?.notification && it.kind != "driverCommand" }
+            queue.addAll(packets)
+            queue.addAll(deferred)
+        } else queue.addAll(packets)
         drainNotificationQueue(device)
     }
 

@@ -92,6 +92,7 @@ data class PassengerDockState(
     val remoteQr: ImageBitmap? = null,
     val remoteStatus: String = "",
     val remoteHint: String = "",
+    val phoneConnected: Boolean = true,
 )
 
 /** Current state for the always-visible passenger section rail. */
@@ -109,7 +110,6 @@ data class PassengerSideRailCopy(
     val connectedLabel: String,
     val disconnectedLabel: String,
     val currentTimeLabel: String,
-    val connectPhoneLabel: String,
     val appLauncherDescription: String,
     val driverSettingsLabel: String,
     val emptyAppLauncherMessage: String,
@@ -138,6 +138,8 @@ data class PassengerDockCopy(
     val remoteTitle: String = "",
     val remotePrompt: String = "",
     val remoteOfflineHint: String = "",
+    val musicOfflineLabel: String = "Music is temporarily unavailable",
+    val offlineHint: String = "Try games or rest while we reconnect.",
 )
 
 /** Actions are relayed to the existing Activity and do not own playback or display settings. */
@@ -163,7 +165,6 @@ fun PassengerSideRail(
     enabledWebApps: Set<PassengerWebApp>,
     onTabSelected: (PassengerDockTab) -> Unit,
     onWebAppSelected: (PassengerWebApp) -> Unit,
-    onConnectPhoneSelected: () -> Unit,
     onDriverSettingsSelected: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -195,23 +196,11 @@ fun PassengerSideRail(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Surface(
-                onClick = onConnectPhoneSelected,
-                enabled = !state.phoneConnected && state.driverSettingsEnabled,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = if (state.phoneConnected || !state.driverSettingsEnabled) {
-                            "${copy.bluetoothLabel}. $connectionLabel. ${copy.currentTimeLabel} $currentTime"
-                        } else {
-                            "${copy.connectPhoneLabel}. ${copy.currentTimeLabel} $currentTime"
-                        }
-                        role = Role.Button
-                    }
-                    .padding(top = 2.dp, bottom = 8.dp),
+                modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
+                    contentDescription = "${copy.bluetoothLabel}. $connectionLabel. ${copy.currentTimeLabel} $currentTime"
+                }.padding(top = 2.dp, bottom = 8.dp),
                 shape = RoundedCornerShape(12.dp),
-                color = if (state.phoneConnected || !state.driverSettingsEnabled) Color.Transparent else DockColors.Selected,
-                contentColor = DockColors.Text,
-                tonalElevation = 0.dp,
+                color = Color.Transparent,
                 shadowElevation = 0.dp,
             ) {
                 Column(
@@ -243,17 +232,7 @@ fun PassengerSideRail(
                         softWrap = false,
                         fontSize = 14.sp,
                     )
-                    if (!state.phoneConnected && state.driverSettingsEnabled) {
-                        Text(
-                            text = copy.connectPhoneLabel,
-                            color = DockColors.Accent,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontSize = 10.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        )
-                    }
+
                 }
             }
 
@@ -427,115 +406,114 @@ fun PassengerMediaSidePanel(
             tint = DockColors.Bar,
         ) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = panelMaxHeight)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxWidth().heightIn(max = panelMaxHeight).padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val title = state.media.title.ifBlank { copy.emptyTrackTitle }
-                val artist = state.media.artist.ifBlank { copy.emptyTrackArtist }
-                Surface(
-                    onClick = actions.onOpenMediaControls,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .semantics(mergeDescendants = true) {
-                            contentDescription = "$title. $artist. ${copy.openMediaControlsDescription}"
-                            role = Role.Button
-                        },
-                    shape = RoundedCornerShape(20.dp),
-                    color = DockColors.Widget,
-                    contentColor = DockColors.Text,
-                    border = BorderStroke(1.dp, DockColors.Border),
-                    tonalElevation = 0.dp,
-                    shadowElevation = 0.dp,
+                // Only the music area scrolls. Language and Rest stay within reach at larger text sizes.
+                Column(
+                    modifier = Modifier.weight(1f, fill = false).fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = copy.nowPlayingDescription,
-                            modifier = Modifier.fillMaxWidth(),
-                            color = DockColors.Muted,
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (state.compact) {
+                    if (!state.phoneConnected) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(copy.musicOfflineLabel, color = DockColors.Text, style = MaterialTheme.typography.titleSmall)
+                            Text(copy.offlineHint, color = DockColors.Muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                    } else {
+                        val title = state.media.title.ifBlank { copy.emptyTrackTitle }
+                        val artist = state.media.artist.ifBlank { copy.emptyTrackArtist }
+                        Surface(
+                            onClick = actions.onOpenMediaControls,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = "$title. $artist. ${copy.openMediaControlsDescription}"
+                                    role = Role.Button
+                                },
+                            shape = RoundedCornerShape(20.dp),
+                            color = DockColors.Widget,
+                            contentColor = DockColors.Text,
+                            border = BorderStroke(1.dp, DockColors.Border),
+                            tonalElevation = 0.dp,
+                            shadowElevation = 0.dp,
+                        ) {
                             Column(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                NowPlayingArtwork(artwork = state.media.artwork, size = 72.dp)
-                                NowPlayingDetails(
-                                    title = title,
-                                    artist = artist,
-                                    titleMaxLines = 3,
-                                    artistMaxLines = 3,
+                                Text(
+                                    text = copy.nowPlayingDescription,
                                     modifier = Modifier.fillMaxWidth(),
+                                    color = DockColors.Muted,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                            }
-                        } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                NowPlayingArtwork(artwork = state.media.artwork, size = 76.dp)
-                                NowPlayingDetails(
-                                    title = title,
-                                    artist = artist,
-                                    titleMaxLines = 2,
-                                    artistMaxLines = 2,
-                                    modifier = Modifier.weight(1f),
-                                )
+                                if (state.compact || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.15f) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        NowPlayingArtwork(artwork = state.media.artwork, size = 72.dp)
+                                        NowPlayingDetails(
+                                            title = title,
+                                            artist = artist,
+                                            titleMaxLines = 3,
+                                            artistMaxLines = 3,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        NowPlayingArtwork(artwork = state.media.artwork, size = 76.dp)
+                                        NowPlayingDetails(
+                                            title = title,
+                                            artist = artist,
+                                            titleMaxLines = 2,
+                                            artistMaxLines = 2,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    PlaybackButton(
+                                        painter = painterResource(R.drawable.ic_skip_previous),
+                                        description = copy.previousTrackDescription,
+                                        enabled = state.media.controlsEnabled,
+                                        onClick = actions.onPrevious,
+                                    )
+                                    PlaybackButton(
+                                        painter = painterResource(if (state.media.isPlaying) R.drawable.ic_pause else R.drawable.ic_play_arrow),
+                                        description = if (state.media.isPlaying) copy.pauseDescription else copy.playDescription,
+                                        enabled = state.media.controlsEnabled,
+                                        onClick = actions.onTogglePlayback,
+                                        prominent = true,
+                                    )
+                                    PlaybackButton(
+                                        painter = painterResource(R.drawable.ic_skip_next),
+                                        description = copy.nextTrackDescription,
+                                        enabled = state.media.controlsEnabled,
+                                        onClick = actions.onNext,
+                                    )
+                                }
                             }
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            PlaybackButton(
-                                painter = painterResource(R.drawable.ic_skip_previous),
-                                description = copy.previousTrackDescription,
-                                enabled = state.media.controlsEnabled,
-                                onClick = actions.onPrevious,
-                            )
-                            PlaybackButton(
-                                painter = painterResource(if (state.media.isPlaying) R.drawable.ic_pause else R.drawable.ic_play_arrow),
-                                description = if (state.media.isPlaying) copy.pauseDescription else copy.playDescription,
-                                enabled = state.media.controlsEnabled,
-                                onClick = actions.onTogglePlayback,
-                                prominent = true,
-                            )
-                            PlaybackButton(
-                                painter = painterResource(R.drawable.ic_skip_next),
-                                description = copy.nextTrackDescription,
-                                enabled = state.media.controlsEnabled,
-                                onClick = actions.onNext,
-                            )
-                        }
+                        RemoteMusicControlSection(state = state, copy = copy)
                     }
                 }
-
-                RemoteMusicControlSection(state = state, copy = copy)
-
-                Spacer(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(DockColors.Border),
-                )
-                Text(
-                    text = copy.moreControlsDescription,
-                    modifier = Modifier.fillMaxWidth(),
-                    color = DockColors.Muted,
-                    style = MaterialTheme.typography.labelMedium,
-                )
+                Spacer(Modifier.fillMaxWidth().height(1.dp).background(DockColors.Border))
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -670,15 +648,15 @@ private fun RemoteMusicControlSection(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             state.remoteQr?.let { qr ->
                 Surface(
                     modifier = Modifier
-                        .size(if (state.compact) 76.dp else 88.dp)
+                        .size(128.dp)
                         .semantics { contentDescription = copy.remotePrompt },
                     shape = RoundedCornerShape(12.dp),
                     color = Color.White,
@@ -696,7 +674,7 @@ private fun RemoteMusicControlSection(
                 }
             }
             Column(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 if (copy.remotePrompt.isNotBlank()) {
@@ -705,8 +683,6 @@ private fun RemoteMusicControlSection(
                         modifier = Modifier.fillMaxWidth(),
                         color = DockColors.Muted,
                         style = MaterialTheme.typography.bodySmall,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (state.remoteStatus.isNotBlank()) {
@@ -715,8 +691,6 @@ private fun RemoteMusicControlSection(
                         modifier = Modifier.fillMaxWidth(),
                         color = DockColors.Muted,
                         style = MaterialTheme.typography.labelMedium,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (hint.isNotBlank()) {
@@ -725,8 +699,6 @@ private fun RemoteMusicControlSection(
                         modifier = Modifier.fillMaxWidth(),
                         color = DockColors.Muted,
                         style = MaterialTheme.typography.bodySmall,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -785,8 +757,7 @@ private fun SidePanelControlButton(
                 text = label,
                 color = DockColors.Text,
                 style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                softWrap = false,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )

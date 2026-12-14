@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -28,8 +29,10 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -145,12 +148,14 @@ fun PhoneDriverConsole(
             }
         },
     ) { contentPadding ->
+        // A deep scroll on one destination must not hide the next page's status and actions.
+        val sectionScroll = key(selectedSection) { rememberScrollState() }
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(contentPadding)
                 .consumeWindowInsets(contentPadding)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(sectionScroll)
                 .padding(horizontal = 22.dp, vertical = 22.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp),
         ) {
@@ -172,12 +177,19 @@ private fun ColumnScope.OverviewPage(
 ) {
     PageHeading(
         title = copy.text("Driver setup"),
-        description = copy.text("BitChord for Ride Companion is a separate build from the regular BitChord app. Use it for tablet search; the tablet connects over Bluetooth."),
+        description = copy.text("Check the tablet connection and passenger alerts before each ride."),
     )
+
+    StatusWell(
+        label = copy.text("Phone bridge"),
+        message = statusOrFallback(state.bridgeStatus, "The phone bridge has not been started yet."),
+        copy = copy,
+    )
+    RequestAlerts(state, copy, actions)
 
     ConsoleSection(
         title = copy.text("Current passenger"),
-        description = copy.text("This name appears on the tablet welcome screen. Use Next passenger after the rider exits."),
+        description = copy.text("Use Set name or Change name in the Ride Companion notification to update the tablet welcome screen."),
     ) {
         StatusWell(
             label = copy.text("Current passenger"),
@@ -229,32 +241,18 @@ private fun ColumnScope.OverviewPage(
     }
 
     ConsoleSection(
-        title = copy.text("Connection status"),
-        description = copy.text("See what needs attention before a ride."),
-    ) {
-        StatusWell(
-            label = copy.text("Phone bridge"),
-            message = statusOrFallback(state.bridgeStatus, "The phone bridge has not been started yet."),
-            copy = copy,
-        )
-        StatusWell(
-            label = copy.text("Notification access"),
-            message = statusOrFallback(
-                state.accessStatus,
-                "Optional: enable this for BitChord artwork/status sync and ride-end reset. Tablet search and playback work without it.",
-            ),
-            copy = copy,
-        )
-    }
-
-    ConsoleSection(
         title = copy.text("First-time setup"),
-        description = copy.text("Open BitChord for Ride Companion, then pair the passenger tablet."),
+        description = copy.text("Tablet search requires the separate BitChord for Ride Companion app."),
     ) {
         SetupStep(number = "1", text = copy.text("Open BitChord for Ride Companion, connect Android Auto, and start playback."))
-        SetupStep(number = "2", text = copy.text("Optional: enable notification access for BitChord artwork and status sync. Search and song playback work without it."))
-        SetupStep(number = "3", text = copy.text("Start the phone bridge and allow Nearby devices."))
-        SetupStep(number = "4", text = copy.text("Enter the pairing code on the tablet."))
+        SetupStep(number = "2", text = copy.text("Start the phone bridge and allow Nearby devices."))
+        SetupStep(number = "3", text = copy.text("Enter the pairing code on the tablet."))
+        SetupStep(number = "4", text = copy.text("Allow request notifications to receive comfort requests."))
+        StatusWell(
+            label = copy.text("Notification access"),
+            message = statusOrFallback(state.accessStatus, "Optional for BitChord artwork, playback status and ride-end reset."),
+            copy = copy,
+        )
     }
 
     OutlinedButton(
@@ -271,6 +269,25 @@ private fun ColumnScope.ConnectPage(
     copy: PhoneConsoleCopy,
     actions: PhoneDriverConsoleActions,
 ) {
+    var confirmReplacement by rememberSaveable { mutableStateOf(false) }
+    if (confirmReplacement) {
+        AlertDialog(
+            onDismissRequest = { confirmReplacement = false },
+            title = { Text(copy.text("Disconnect the tablet and replace the code?")) },
+            text = {
+                Text(copy.text("This stops the phone bridge and clears all tablet pairings. Restart the bridge and enter the new code on each tablet to reconnect."))
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmReplacement = false
+                    actions.onCreatePairingCode()
+                }) { Text(copy.text("Disconnect and replace")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmReplacement = false }) { Text(copy.text("Cancel")) }
+            },
+        )
+    }
     PageHeading(
         title = copy.text("Connect"),
         description = copy.text("Set up playback, notification access, and tablet pairing."),
@@ -318,10 +335,10 @@ private fun ColumnScope.ConnectPage(
             }
         }
         OutlinedButton(
-            onClick = actions.onCreatePairingCode,
+            onClick = { confirmReplacement = true },
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
         ) {
-            Text(copy.text("Create a new pairing code"))
+            Text(copy.text("Replace pairing code"))
         }
     }
 
@@ -362,15 +379,21 @@ private fun ColumnScope.ConnectPage(
         }
     }
 
-    ConsoleSection(
-        title = copy.text("Request alerts"),
-        description = copy.text("Optional phone notifications when a rider sends a comfort request."),
-    ) {
+    RequestAlerts(state, copy, actions)
+}
+
+@Composable
+private fun RequestAlerts(
+    state: PhoneDriverConsoleState,
+    copy: PhoneConsoleCopy,
+    actions: PhoneDriverConsoleActions,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         StatusWell(
-            label = copy.text("Request notification status"),
+            label = copy.text("Comfort requests"),
             message = statusOrFallback(
                 state.passengerNotificationStatus,
-                "Request alerts are not set up yet. Bluetooth pairing and BitChord controls work without them.",
+                "Allow request notifications to receive comfort requests.",
             ),
             copy = copy,
         )
@@ -378,7 +401,7 @@ private fun ColumnScope.ConnectPage(
             onClick = actions.onRequestNotifications,
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
         ) {
-            Text(copy.text(state.passengerNotificationLabel.ifBlank { "Allow request notifications (optional)" }))
+            Text(copy.text(state.passengerNotificationLabel.ifBlank { "Allow request notifications" }))
         }
     }
 }
@@ -502,7 +525,12 @@ private fun NextPassengerAction(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(copy.text("Next passenger"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(copy.text(status), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                copy.text(status),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
             Button(
                 onClick = onClick,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
