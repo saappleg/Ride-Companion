@@ -874,8 +874,7 @@ class PixelBridgeService : Service() {
                     if (isPaired(device)) publishPixelBridgeStatus("Passenger tablet connected.")
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     subscribers.remove(device)
-                    karaokeSubscribers.remove(device.address)
-                    updateKaraokeClockTicker()
+                    removeKaraokeSubscriber(device.address)
                     mtuByAddress.remove(device.address)
                     clearNotificationDevice(device.address)
                     if (isPaired(device)) publishPixelBridgeStatus("Tablet disconnected. Bluetooth is ready to reconnect.")
@@ -1070,8 +1069,7 @@ class PixelBridgeService : Service() {
                             publishPlayback()
                         }
                     } else {
-                        karaokeSubscribers.remove(device.address)
-                        if (karaokeSubscribers.isEmpty()) stopKaraokeClockTicker()
+                        removeKaraokeSubscriber(device.address)
                     }
                 }
                 "riderRequest" -> {
@@ -1492,6 +1490,19 @@ class PixelBridgeService : Service() {
 
     private fun stopKaraokeClockTicker() {
         handler.removeCallbacks(karaokeClockTick)
+    }
+
+    private fun removeKaraokeSubscriber(address: String) {
+        karaokeSubscribers.remove(address)
+        if (karaokeSubscribers.isEmpty()) {
+            // Invalidate a Media3 request that could otherwise finish while
+            // no tablet is subscribed and leave a stale pending marker behind.
+            pendingKaraokeIdentity = null
+            karaokeRequestGeneration++
+            stopKaraokeClockTicker()
+        } else {
+            updateKaraokeClockTicker()
+        }
     }
 
     private fun browserPlaybackArtwork(item: Media3Item?, browser: Media3Browser): String? {
