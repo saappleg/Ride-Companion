@@ -1,5 +1,9 @@
 # Changelog
 
+## Version 0.5.75
+
+- Keeps Android 17 QPR2 backdrop blur isolated behind the supported API check, with the readable fallback for older Android versions.
+
 ## Version 0.5.74
 
 - Rounds character highlighting at word and syllable midpoint boundaries so timed lyric progression matches the expected partial-word position.
