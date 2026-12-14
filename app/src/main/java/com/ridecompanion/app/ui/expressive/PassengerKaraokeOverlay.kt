@@ -54,11 +54,13 @@ internal data class PassengerKaraokeCopy(
     val closeDescription: String,
     val loading: String,
     val unavailable: String,
+    val setupHint: String,
     val reconnect: String,
     val retryLabel: String,
     val lineSynced: String,
     val wordSynced: String,
     val instrumental: String,
+    val lyricsStartSoon: String,
     val nextUp: String,
     val previousDescription: String,
     val playDescription: String,
@@ -80,6 +82,8 @@ internal fun PassengerKaraokeOverlay(
     artist: String,
     snapshot: KaraokeSnapshot,
     isNightMode: Boolean,
+    controlsEnabled: Boolean,
+    isPlaying: Boolean,
     copy: PassengerKaraokeCopy,
     actions: PassengerKaraokeActions,
     modifier: Modifier = Modifier,
@@ -170,6 +174,14 @@ internal fun PassengerKaraokeOverlay(
                     )
                     if (snapshot.status == "unavailable") {
                         Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = copy.setupHint,
+                            color = secondary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                        )
+                        Spacer(Modifier.height(12.dp))
                         Surface(
                             onClick = actions.onRetry,
                             shape = RoundedCornerShape(16.dp),
@@ -183,7 +195,7 @@ internal fun PassengerKaraokeOverlay(
                     if (previous != null) {
                         Text(
                             text = previous.text,
-                            color = secondary.copy(alpha = 0.52f),
+                            color = secondary,
                             fontSize = 20.sp,
                             lineHeight = 28.sp,
                             textAlign = TextAlign.Center,
@@ -196,7 +208,7 @@ internal fun PassengerKaraokeOverlay(
 
                     if (current == null || current.text.isBlank()) {
                         Text(
-                            text = copy.instrumental,
+                            text = if (next != null) copy.lyricsStartSoon else copy.instrumental,
                             color = secondary,
                             style = MaterialTheme.typography.headlineSmall,
                             textAlign = TextAlign.Center,
@@ -232,7 +244,7 @@ internal fun PassengerKaraokeOverlay(
                         )
                         Text(
                             text = next.text,
-                            color = secondary.copy(alpha = 0.78f),
+                            color = secondary,
                             fontSize = 22.sp,
                             lineHeight = 30.sp,
                             textAlign = TextAlign.Center,
@@ -252,14 +264,14 @@ internal fun PassengerKaraokeOverlay(
                 KaraokeControl(
                     icon = R.drawable.ic_skip_previous,
                     description = copy.previousDescription,
-                    enabled = snapshot.available,
+                    enabled = controlsEnabled,
                     foreground = foreground,
                     onClick = actions.onPrevious,
                 )
                 KaraokeControl(
-                    icon = if (snapshot.isPlaying) R.drawable.ic_pause else R.drawable.ic_play_arrow,
-                    description = if (snapshot.isPlaying) copy.pauseDescription else copy.playDescription,
-                    enabled = snapshot.available,
+                    icon = if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play_arrow,
+                    description = if (isPlaying) copy.pauseDescription else copy.playDescription,
+                    enabled = controlsEnabled,
                     prominent = true,
                     foreground = foreground,
                     accent = accent,
@@ -268,7 +280,7 @@ internal fun PassengerKaraokeOverlay(
                 KaraokeControl(
                     icon = R.drawable.ic_skip_next,
                     description = copy.nextDescription,
-                    enabled = snapshot.available,
+                    enabled = controlsEnabled,
                     foreground = foreground,
                     onClick = actions.onNext,
                 )

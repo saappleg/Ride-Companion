@@ -1,5 +1,11 @@
 # Changelog
 
+## Version 0.5.72
+
+- Keeps tablet playback controls available whenever BitChord playback is ready, even when a song has no synced lyrics.
+- Shows a setup hint for enabling synced lyrics in BitChord on the OnePlus 13 and uses “Lyrics start soon” for song intros instead of “Instrumental break.”
+- Raises the contrast of nearby lyric lines for easier reading in both light and dark modes.
+
 ## Version 0.5.71
 
 - Sends compact, revision-numbered now-playing updates before separately transferring album art. Drops superseded artwork, ignores delayed covers for older tracks, and requests a fresh playback snapshot when the tablet reconnects.
