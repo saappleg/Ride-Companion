@@ -1,5 +1,9 @@
 # Changelog
 
+## Version 0.5.73
+
+- Runs the timed-lyrics parser unit tests against the real JSON implementation on the JVM, so lyric payload parsing is exercised by the release gate.
+
 ## Version 0.5.72
 
 - Keeps tablet playback controls available whenever BitChord playback is ready, even when a song has no synced lyrics.

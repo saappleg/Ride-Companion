@@ -26,8 +26,8 @@ android {
         applicationId = "com.ridecompanion.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 78
-        versionName = "0.5.72"
+        versionCode = 79
+        versionName = "0.5.73"
     }
 
 
@@ -99,4 +99,5 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20261213")
 }
