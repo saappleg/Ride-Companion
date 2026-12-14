@@ -1,5 +1,9 @@
 # Changelog
 
+## Version 0.5.77
+
+- Keeps passenger-game fullscreen APIs scoped to supported Android versions, preserving the older-device fallback.
+
 ## Version 0.5.76
 
 - Keeps Android 11+ immersive system-bar APIs guarded for older Android devices while making the release lint gate pass cleanly.
