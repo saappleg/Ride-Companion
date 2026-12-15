@@ -1,6 +1,17 @@
 package com.ridecompanion.app.ui.expressive
 
 import android.os.SystemClock
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import android.animation.ValueAnimator
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -88,14 +99,25 @@ internal fun PassengerKaraokeOverlay(
     copy: PassengerKaraokeCopy,
     actions: PassengerKaraokeActions,
     modifier: Modifier = Modifier,
+    artwork: ImageBitmap? = null,
 ) {
-    val background = if (isNightMode) Color(0xFF090A10) else Color(0xFFF6F2FA)
-    val foreground = if (isNightMode) Color(0xFFF7F4FF) else Color(0xFF211A2B)
-    val secondary = if (isNightMode) Color(0xFFC3C0CC) else Color(0xFF625B6C)
-    val accent = if (isNightMode) Color(0xFFFFD166) else Color(0xFF5B3AA5)
-    Surface(modifier = modifier.fillMaxSize(), color = background, contentColor = foreground) {
+    val foreground = if (isNightMode) Color(0xFFF9F8FF) else Color(0xFF201733)
+    val secondary = if (isNightMode) Color(0xFFD1CDE6) else Color(0xFF46375E)
+    val accent = if (isNightMode) Color(0xFFFFD77C) else Color(0xFF5621A1)
+    val sky = if (isNightMode) listOf(Color(0xFF30205C), Color(0xFF14142E), Color(0xFF093445))
+        else listOf(Color(0xFFE9DEFF), Color(0xFFFFF4EE), Color(0xFFC5F5F1))
+    val compact = LocalConfiguration.current.screenHeightDp < 520 || LocalDensity.current.fontScale > 1.3f
+    Box(modifier = modifier.fillMaxSize().drawBehind {
+        drawRect(Brush.linearGradient(sky))
+        val glow = if (isNightMode) Color(0xFFBB4DFF) else Color(0xFFA061FF)
+        val rim = if (isNightMode) Color(0xFF10E3BC) else Color(0xFF0DB0BF)
+        drawRect(Brush.radialGradient(listOf(glow.copy(alpha = .32f), Color.Transparent),
+            Offset(size.width * .09f, 0f), size.width * .52f))
+        drawRect(Brush.radialGradient(listOf(rim.copy(alpha = .23f), Color.Transparent),
+            Offset(size.width, size.height), size.width * .48f))
+    }) {
         Column(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 18.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = if (compact) 12.dp else 24.dp, vertical = if (compact) 6.dp else 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Row(
@@ -103,6 +125,16 @@ internal fun PassengerKaraokeOverlay(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
+                val cover = Modifier.size(if (compact) 52.dp else 84.dp).clip(RoundedCornerShape(16.dp))
+                if (artwork != null) {
+                    Image(artwork, null, cover, contentScale = ContentScale.Crop)
+                } else {
+                    Box(cover.background(Brush.linearGradient(listOf(Color(0xFF713DB4), Color(0xFF156582)))),
+                        contentAlignment = Alignment.Center) {
+                        Icon(painterResource(R.drawable.ic_tab_music), null, Modifier.size(32.dp), tint = Color.White)
+                    }
+                }
+                Spacer(Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                     Text(
                         text = copy.heading,
@@ -187,6 +219,7 @@ internal fun PassengerKaraokeOverlay(
                         foreground = foreground,
                         secondary = secondary,
                         accent = accent,
+                        compact = compact,
                     )
                 }
             }
@@ -231,6 +264,7 @@ private fun SyncedKaraokeLines(
     foreground: Color,
     secondary: Color,
     accent: Color,
+    compact: Boolean,
 ) {
     var elapsedRealtimeMs by remember { androidx.compose.runtime.mutableLongStateOf(SystemClock.elapsedRealtime()) }
     val latestSnapshot by rememberUpdatedState(snapshot)
@@ -248,7 +282,7 @@ private fun SyncedKaraokeLines(
     val previous = snapshot.lines.lastOrNull { it.index < activeIndex && it.text.isNotBlank() }
     val next = snapshot.lines.firstOrNull { it.index > activeIndex && it.text.isNotBlank() }
 
-    if (previous != null) {
+    if (previous != null && !compact) {
         Text(
             text = previous.text,
             color = secondary,
@@ -274,12 +308,19 @@ private fun SyncedKaraokeLines(
         Text(
             text = highlightedLine(current, positionMs, foreground, accent),
             color = foreground,
-            fontSize = 38.sp,
-            lineHeight = 48.sp,
+            fontSize = if (compact) 26.sp else 40.sp,
+            lineHeight = if (compact) 32.sp else 50.sp,
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
         )
+        if (current.endMs > current.timeMs) {
+            val progress = ((positionMs - current.timeMs).toFloat() / (current.endMs - current.timeMs)).coerceIn(0f, 1f)
+            Spacer(Modifier.height(12.dp))
+            Box(Modifier.fillMaxWidth(.46f).height(5.dp).clip(CircleShape).background(foreground.copy(alpha = .17f))) {
+                Box(Modifier.fillMaxWidth(progress).height(5.dp).background(accent))
+            }
+        }
         Spacer(Modifier.height(8.dp))
         Text(
             text = if (current.words.isEmpty()) copy.lineSynced else copy.wordSynced,
@@ -299,8 +340,8 @@ private fun SyncedKaraokeLines(
         Text(
             text = next.text,
             color = secondary,
-            fontSize = 22.sp,
-            lineHeight = 30.sp,
+            fontSize = if (compact) 17.sp else 22.sp,
+            lineHeight = if (compact) 22.sp else 30.sp,
             textAlign = TextAlign.Center,
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,

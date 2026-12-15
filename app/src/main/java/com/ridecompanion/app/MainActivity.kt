@@ -795,6 +795,7 @@ class MainActivity : ComponentActivity() {
                     CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, baseDensity.fontScale * textScale)) {
                         RideCompanionExpressiveTheme(isDark = PassengerDisplaySettings.isNightMode(this@MainActivity)) {
                             PassengerKaraokeOverlay(
+                                artwork = currentTrackArtworkBitmap?.takeIf { !it.isRecycled && playerConnected && musicAvailable }?.asImageBitmap(),
                                 title = tr(currentTrackTitle),
                                 artist = tr(currentTrackArtist),
                                 snapshot = karaokeSnapshot,

@@ -1,5 +1,11 @@
 # Changelog
 
+## Version 0.5.82
+
+- Redesign Home with a scenic greeting, adaptive shortcuts and larger music picks.
+- Give track details more room in the narrow playback panel.
+- Add album artwork, layered color and a line progress bar to karaoke.
+
 ## Version 0.5.81
 
 - Group private tablet settings into expandable categories with inline ad timing and a Wi-Fi password visibility control.
