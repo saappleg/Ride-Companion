@@ -5,6 +5,7 @@
 - Adapts the passenger Home shortcuts to medium tablet widths and larger text, with ride comfort actions easier to find.
 - Keeps karaoke active across theme changes, prevents idle-ad interruptions during singing, and updates lyrics without refreshing the full launcher.
 - Wraps long synchronized lyrics and improves the intro and instrumental-break status.
+- Updates Gradle, the Android Gradle Plugin, Core, Media3, TypeScript, and Cloudflare Worker types to current stable releases.
 
 
 ## Version 0.5.78
