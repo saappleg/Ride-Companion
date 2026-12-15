@@ -4,6 +4,14 @@ import android.content.Context
 
 object PassengerStrings {
     private val spanish = mapOf(
+        "Rider score privacy" to "Privacidad de puntuaciones",
+        "Wake the ride screen" to "Activar la pantalla del viaje",
+        "Display defaults" to "Ajustes de pantalla",
+        "Phone music connection" to "Conexión de música del teléfono",
+        "Collapsed" to "Contraído",
+        "Expanded" to "Expandido",
+        "Restore original pick" to "Restaurar selección original",
+        "Start after inactivity" to "Iniciar tras inactividad",
         "Karaoke" to "Karaoke",
         "Karaoke display" to "Pantalla de karaoke",
         "Read along with synced lyrics." to "Sigue la letra sincronizada mientras suena.",

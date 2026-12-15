@@ -340,7 +340,6 @@ class MainActivity : ComponentActivity() {
     private var catalogMoreButton: Button? = null
     private var screensaverStatus: TextView? = null
     private var screensaverDiagnostics: TextView? = null
-    private var screensaverDelayButton: Button? = null
     private var driverNameView: TextView? = null
     private var driverProfileInitial: TextView? = null
     private var driverProfilePhotoView: ImageView? = null
@@ -3943,8 +3942,31 @@ class MainActivity : ComponentActivity() {
             setPadding(0, dp(7), 0, dp(2))
         })
         val idleMinutes = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).getInt("screensaver_idle_minutes", 5)
-        screensaverDelayButton = secondaryButton("Start after $idleMinutes minutes") { chooseScreensaverDelay() }
-        card.addView(screensaverDelayButton, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) })
+        card.addView(text("Start after inactivity", 15f, INK, bold = true).apply {
+            setPadding(0, dp(14), 0, dp(4))
+        })
+        val delays = android.widget.RadioGroup(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        for (minutes in listOf(2, 5, 10)) {
+            val choice = android.widget.RadioButton(this).apply {
+                id = View.generateViewId()
+                text = "$minutes min"
+                textSize = scaled(14f)
+                minHeight = dp(52)
+                setTextColor(color(INK))
+                tag = minutes
+            }
+            delays.addView(choice, LinearLayout.LayoutParams(0, -2, 1f))
+            if (idleMinutes == minutes) delays.check(choice.id)
+        }
+        delays.setOnCheckedChangeListener { group, id ->
+            val minutes = group.findViewById<View>(id)?.tag as? Int ?: return@setOnCheckedChangeListener
+            getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
+                .putInt("screensaver_idle_minutes", minutes).apply()
+            resetIdleTimer()
+        }
+        card.addView(delays)
         return card
     }
 
@@ -4055,22 +4077,6 @@ class MainActivity : ComponentActivity() {
         prefs.edit().putString("ad_media_uris", "[]").apply()
         updateScreensaverStatus()
         Toast.makeText(this, "Ad media cleared.", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun chooseScreensaverDelay() {
-        val choices = arrayOf("2 minutes", "5 minutes", "10 minutes")
-        val values = intArrayOf(2, 5, 10)
-        val current = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).getInt("screensaver_idle_minutes", 5)
-        passengerDialogBuilder()
-            .setTitle("Start screensaver after")
-            .setSingleChoiceItems(choices, values.indexOf(current).coerceAtLeast(0)) { dialog, which ->
-                getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit().putInt("screensaver_idle_minutes", values[which]).apply()
-                screensaverDelayButton?.text = "Start after ${values[which]} minutes"
-                resetIdleTimer()
-                dialog.dismiss()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
     }
 
     private fun resetIdleTimer() {
@@ -5909,7 +5915,6 @@ class MainActivity : ComponentActivity() {
         catalogBackButton = null
         catalogMoreButton = null
         screensaverStatus = null
-        screensaverDelayButton = null
         driverNameView = null
         driverProfileInitial = null
         driverProfileHero = null
@@ -6100,7 +6105,39 @@ class MainActivity : ComponentActivity() {
         if (!isTablet || isFinishing || developerPanelDialog?.isShowing == true) return
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
         val content = column().apply { setPadding(dp(20), dp(8), dp(20), dp(18)) }
-        content.addView(sectionHeading("Private driver setup", "Riders won't see pairing or ad controls in their tabs."))
+        val scroll = ScrollView(this).apply { isFillViewport = true }
+        fun setting(title: String, icon: Int, body: View, onClose: () -> Unit = {}) {
+            val group = column()
+            val header = secondaryButton(title) {}.apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                minimumHeight = dp(60)
+                textSize = scaled(16f)
+                compoundDrawablePadding = dp(12)
+                setPadding(dp(16), dp(10), dp(16), dp(10))
+            }
+            fun showDetails(open: Boolean) {
+                body.visibility = if (open) View.VISIBLE else View.GONE
+                val arrow = if (open) android.R.drawable.arrow_up_float else android.R.drawable.arrow_down_float
+                header.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, arrow, 0)
+                header.compoundDrawableTintList = android.content.res.ColorStateList.valueOf(header.currentTextColor)
+                androidx.core.view.ViewCompat.setStateDescription(header, tr(if (open) "Expanded" else "Collapsed"))
+            }
+            showDetails(false)
+            header.setOnClickListener {
+                val opening = body.visibility != View.VISIBLE
+                if (!opening && body.hasFocus()) {
+                    (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                        .hideSoftInputFromWindow(body.windowToken, 0)
+                    body.clearFocus()
+                }
+                if (!opening) onClose()
+                showDetails(opening)
+                if (opening) scroll.post { scroll.smoothScrollTo(0, group.top) }
+            }
+            group.addView(header, LinearLayout.LayoutParams(-1, -2))
+            group.addView(body, LinearLayout.LayoutParams(-1, -2))
+            content.addView(group, panelParams(top = 8))
+        }
 
         val connectionCard = panel()
         connectionCard.addView(sectionHeading("Phone music connection", "On your phone, open Ride Companion and start its bridge."))
@@ -6117,7 +6154,7 @@ class MainActivity : ComponentActivity() {
         connectionCard.addView(text("If Android asks for Bluetooth access, allow it here. Enter the six-digit code shown on the phone to pair.", 13f, MUTED).apply {
             setPadding(0, dp(9), 0, 0)
         })
-        content.addView(connectionCard, panelParams(top = 12))
+        setting("Phone music connection", R.drawable.ic_tab_music, connectionCard)
 
         val wifiLoad = WifiQrCode.load(this)
         val savedWifi = (wifiLoad as? WifiCredentialLoad.Configured)?.credentials
@@ -6159,6 +6196,19 @@ class MainActivity : ComponentActivity() {
             PassengerDisplaySettings.styleTextInput(this@MainActivity, this, radiusDp = 14)
         }
         wifiCard.addView(wifiPassword, LinearLayout.LayoutParams(-1, dp(54)))
+        wifiSsid.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
+        wifiPassword.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+        val reveal = android.widget.CheckBox(this).apply {
+            text = tr("Show password")
+            setTextColor(color(INK))
+            minHeight = dp(48)
+            setOnCheckedChangeListener { _, visible ->
+                val cursor = wifiPassword.selectionEnd
+                wifiPassword.transformationMethod = if (visible) null else PasswordTransformationMethod.getInstance()
+                wifiPassword.setSelection(cursor.coerceIn(0, wifiPassword.length()))
+            }
+        }
+        wifiCard.addView(reveal)
         wifiCard.addView(primaryButton("Save rider Wi-Fi") {
             val result = runCatching {
                 WifiQrCode.save(this, wifiSsid.text.toString(), wifiPassword.text.toString())
@@ -6174,6 +6224,7 @@ class MainActivity : ComponentActivity() {
                     if (result == null) {
                         Toast.makeText(this, tr("Wi-Fi couldn't be saved on this tablet."), Toast.LENGTH_LONG).show()
                     } else {
+                        reveal.isChecked = false
                         guestWifiAvailable = true
                         updateExpressiveScreens()
                         Toast.makeText(this, tr("Rider Wi-Fi saved."), Toast.LENGTH_SHORT).show()
@@ -6191,6 +6242,7 @@ class MainActivity : ComponentActivity() {
                     guestWifiAvailable = WifiQrCode.load(this) is WifiCredentialLoad.Configured
                     updateExpressiveScreens()
                     wifiSsid.setText("")
+                    reveal.isChecked = false
                     wifiPassword.setText("")
                     Toast.makeText(
                         this,
@@ -6200,7 +6252,7 @@ class MainActivity : ComponentActivity() {
                 }
                 .show()
         }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(7) })
-        content.addView(wifiCard, panelParams(top = 12))
+        setting("Guest Wi-Fi", android.R.drawable.ic_menu_share, wifiCard) { reveal.isChecked = false }
 
         val websiteAppsCard = panel()
         websiteAppsCard.addView(sectionHeading(
@@ -6247,9 +6299,9 @@ class MainActivity : ComponentActivity() {
             12f,
             MUTED,
         ).apply { setPadding(0, 0, 0, 0) })
-        content.addView(websiteAppsCard, panelParams(top = 12))
+        setting("Passenger website apps", android.R.drawable.ic_menu_compass, websiteAppsCard)
 
-        content.addView(buildScreensaverPanel(), panelParams(top = 12))
+        setting("Ad screensaver", android.R.drawable.ic_menu_slideshow, buildScreensaverPanel())
         val displayCard = panel()
         displayCard.addView(sectionHeading(
             "Display defaults",
@@ -6259,7 +6311,7 @@ class MainActivity : ComponentActivity() {
             saveDisplayDefaults()
             Toast.makeText(this, "Display defaults saved.", Toast.LENGTH_SHORT).show()
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
-        content.addView(displayCard, panelParams(top = 12))
+        setting("Display defaults", android.R.drawable.ic_menu_view, displayCard)
         val profilePhotoCard = panel()
         profilePhotoCard.addView(sectionHeading("Driver profile photo", "A real photo makes the passenger welcome feel personal."))
         profilePhotoCard.addView(secondaryButton("Choose a driver photo") { chooseDriverPhoto() },
@@ -6269,7 +6321,7 @@ class MainActivity : ComponentActivity() {
         profilePhotoCard.addView(text("A photo chosen here stays on the tablet. A photo set in About me on the phone takes priority when connected.", 12f, MUTED).apply {
             setPadding(0, dp(7), 0, 0)
         })
-        content.addView(profilePhotoCard, panelParams(top = 12))
+        setting("Driver profile photo", android.R.drawable.ic_menu_camera, profilePhotoCard)
         val presenceCard = panel()
         presenceCard.addView(sectionHeading("Wake the ride screen", "Return from ads when someone is in front of the tablet."))
         val presenceStatus = text(
@@ -6301,7 +6353,7 @@ class MainActivity : ComponentActivity() {
             12f,
             MUTED,
         ).apply { setPadding(0, dp(3), 0, 0) })
-        content.addView(presenceCard, panelParams(top = 12))
+        setting("Wake the ride screen", android.R.drawable.ic_menu_recent_history, presenceCard)
         val scoreCard = panel()
         scoreCard.addView(sectionHeading("Rider score privacy", "High scores stay on the tablet for up to 90 days. Clear them here when you want a fresh board."))
         scoreCard.addView(secondaryButton("Clear all rider high scores") {
@@ -6315,18 +6367,15 @@ class MainActivity : ComponentActivity() {
                 }
                 .show()
         }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(10) })
-        content.addView(scoreCard, panelParams(top = 12))
+        setting("Rider score privacy", R.drawable.ic_tab_fun, scoreCard)
         content.addView(secondaryButton("Change driver PIN") {
             developerPanelDialog?.dismiss()
             showDeveloperPinSetup()
         }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(12) })
 
-        val scroll = ScrollView(this).apply {
-            isFillViewport = true
-            addView(content)
-        }
+        scroll.addView(content)
         val dialog = passengerDialogBuilder()
-            .setTitle("Driver setup")
+            .setTitle(tr("Driver setup"))
             .setView(scroll)
             .setPositiveButton("Done", null)
             .create()
@@ -6338,7 +6387,6 @@ class MainActivity : ComponentActivity() {
             pairButton = null
             screensaverStatus = null
             screensaverDiagnostics = null
-            screensaverDelayButton = null
             presenceDetectionSwitch = null
             presenceDetectionStatus = null
         }
@@ -6964,6 +7012,19 @@ class MainActivity : ComponentActivity() {
         val fields: List<DriverProfileField>,
     )
 
+    private fun bindEditorField(block: LinearLayout, input: EditText, counter: TextView) {
+        input.id = View.generateViewId()
+        block.getChildAt(0).labelFor = input.id
+        val guidance = block.getChildAt(1)
+        fun focusChanged(active: Boolean) {
+            guidance.visibility = if (active) View.VISIBLE else View.GONE
+            counter.visibility = guidance.visibility
+        }
+        focusChanged(input.hasFocus())
+        input.setOnFocusChangeListener { _, focused -> focusChanged(focused) }
+        input.minimumHeight = dp(52)
+    }
+
     private fun editPixelDriverProfile() {
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
         val sections = listOf(
@@ -7018,7 +7079,7 @@ class MainActivity : ComponentActivity() {
                     DriverProfileField(
                         key = "weather_city",
                         label = "Weather city",
-                        help = "Use a city name, such as Bethesda, MD.",
+                        help = "Use a city name, such as Cincinnati, OH.",
                         maxChars = 120,
                         multiline = false,
                         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES,
@@ -7148,7 +7209,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 inputs[field.key] = input
-                fieldBlock.addView(input, LinearLayout.LayoutParams(-1, if (field.multiline) dp(116) else dp(50)))
+                fieldBlock.addView(input, LinearLayout.LayoutParams(-1, -2))
                 val characterCount = text("${input.text.length} / ${field.maxChars}", 13f, MUTED).apply {
                     gravity = Gravity.END
                     contentDescription = "${input.text.length} of ${field.maxChars} characters"
@@ -7162,6 +7223,7 @@ class MainActivity : ComponentActivity() {
                     }
                     override fun afterTextChanged(s: android.text.Editable?) = Unit
                 })
+                bindEditorField(fieldBlock, input, characterCount)
                 fieldBlock.addView(characterCount, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
                 form.addView(fieldBlock, LinearLayout.LayoutParams(-1, -2).apply {
                     if (index > 0) topMargin = dp(10)
@@ -7328,7 +7390,7 @@ class MainActivity : ComponentActivity() {
                     PassengerDisplaySettings.styleTextInput(this@MainActivity, this, radiusDp = 12)
                     setPadding(dp(12), 0, dp(12), 0)
                 }
-                fieldBlock.addView(input, LinearLayout.LayoutParams(-1, dp(50)))
+                fieldBlock.addView(input, LinearLayout.LayoutParams(-1, -2))
                 val characterCount = text("${input.text.length} / $limit", 13f, MUTED).apply { gravity = Gravity.END }
                 input.addTextChangedListener(object : android.text.TextWatcher {
                     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -7337,6 +7399,7 @@ class MainActivity : ComponentActivity() {
                     }
                     override fun afterTextChanged(s: android.text.Editable?) = Unit
                 })
+                bindEditorField(fieldBlock, input, characterCount)
                 fieldBlock.addView(characterCount, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
                 form.addView(fieldBlock)
                 return input
@@ -7344,6 +7407,10 @@ class MainActivity : ComponentActivity() {
 
             val label = field("Button name", "Short text shown to riders.", "music_pick_${index}_label", 18, defaultLabels[index - 1])
             val query = field("BitChord search", "The search Ride Companion sends when a rider taps this pick.", "music_pick_${index}_query", 36, defaultQueries[index - 1])
+            form.addView(secondaryButton("Restore original pick") {
+                label.setText(defaultLabels[index - 1])
+                query.setText(defaultQueries[index - 1])
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
             val editor = passengerDialogBuilder()
                 .setTitle("Edit pick $index")
                 .setMessage("Set the passenger button and the search it opens.")
@@ -7420,7 +7487,7 @@ class MainActivity : ComponentActivity() {
                     PassengerDisplaySettings.styleTextInput(this@MainActivity, this, radiusDp = 12)
                     setPadding(dp(12), 0, dp(12), 0)
                 }
-                fieldBlock.addView(input, LinearLayout.LayoutParams(-1, dp(50)))
+                fieldBlock.addView(input, LinearLayout.LayoutParams(-1, -2))
                 val counter = text("${input.text.length} / $limit", 13f, MUTED).apply { gravity = Gravity.END }
                 input.addTextChangedListener(object : android.text.TextWatcher {
                     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -7429,6 +7496,7 @@ class MainActivity : ComponentActivity() {
                     }
                     override fun afterTextChanged(s: android.text.Editable?) = Unit
                 })
+                bindEditorField(fieldBlock, input, counter)
                 fieldBlock.addView(counter, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
                 form.addView(fieldBlock)
                 return input

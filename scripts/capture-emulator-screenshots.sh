@@ -97,3 +97,4 @@ pull_launcher_shell_capture launcher-shell-800x480-light
 pull_launcher_shell_capture launcher-shell-800x480-large-text
 pull_launcher_shell_capture launcher-shell-1024x600-dark
 pull_launcher_shell_capture launcher-shell-1024x600-large-text
+pull_launcher_shell_capture driver-tablet-settings
