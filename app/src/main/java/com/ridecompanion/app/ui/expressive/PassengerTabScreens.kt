@@ -57,7 +57,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -404,7 +403,7 @@ fun PassengerHomeScreen(
 ) {
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-    val compactHome = screenHeightDp < 520 || (screenHeightDp < 640 && fontScale >= 1.4f)
+    val compactHome = LocalConfiguration.current.screenWidthDp < 600 || screenHeightDp < 520 || (screenHeightDp < 640 && fontScale >= 1.4f)
 
     val tileHeight = if (compactHome) 64.dp else (screenHeightDp * 0.19f).coerceIn(96f, 184f).dp
     LazyColumn(
@@ -419,7 +418,7 @@ fun PassengerHomeScreen(
         item {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val columns = when {
-                    maxWidth < 360.dp -> 1
+                    maxWidth < 312.dp -> 1
                     maxWidth >= (if (compactHome) 660.dp else 600.dp) -> 3
                     else -> 2
                 }
@@ -652,7 +651,7 @@ private fun HomeDashboardCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 14.dp),
         ) {
-            Box(Modifier.size(if (compact) 32.dp else 48.dp).background(tone, CircleShape), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(if (compact) 28.dp else 48.dp).background(tone, CircleShape), contentAlignment = Alignment.Center) {
                 val iconInk = Color(0xFF102132)
                 if (action.iconResource != null) {
                     Icon(painterResource(action.iconResource), null, Modifier.size(24.dp), tint = iconInk)

@@ -8,6 +8,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -115,6 +117,20 @@ internal fun PassengerKaraokeOverlay(
             Offset(size.width * .09f, 0f), size.width * .52f))
         drawRect(Brush.radialGradient(listOf(rim.copy(alpha = .23f), Color.Transparent),
             Offset(size.width, size.height), size.width * .48f))
+        // Keep the middle clear for long lyric lines. The arcs are decorative, not audio levels.
+        val w = size.width
+        val h = size.height
+        repeat(13) { index ->
+            val t = index / 12f
+            val wave = Path().apply {
+                moveTo(0f, h * (.60f + .28f * t))
+                cubicTo(w * .16f, h * (.96f - .27f * t), w * .24f, h * (.82f + .19f * t), w * .45f, h * 1.03f)
+                moveTo(w, h * (.54f + .34f * t))
+                cubicTo(w * .83f, h * (1.04f - .42f * t), w * .75f, h * (.73f + .24f * t), w * .56f, h * 1.03f)
+            }
+            drawPath(wave, Brush.horizontalGradient(listOf(glow, Color.Transparent, rim)),
+                alpha = if (isNightMode) .42f else .30f, style = Stroke(width = 1.2.dp.toPx()))
+        }
     }) {
         Column(
             modifier = Modifier.fillMaxSize().padding(horizontal = if (compact) 12.dp else 24.dp, vertical = if (compact) 6.dp else 18.dp),
