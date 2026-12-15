@@ -29,6 +29,7 @@ reset_display() {
 }
 trap reset_display EXIT
 adb wait-for-device
+adb install -r app/build/outputs/apk/debug/app-debug.apk >/dev/null
 
 capture() {
   local name="$1"
@@ -43,12 +44,17 @@ capture() {
   adb shell wm size "$size"
   adb shell wm density 160
   adb shell am force-stop "$package"
-  adb shell am start -W -n "$activity" \
+  local launch_result
+  launch_result="$(adb shell am start -W -n "$activity" \
     --es preview_screen "$screen" \
     --ez preview_dark "$dark" \
     --ef preview_text_scale "$text_scale" \
     --ez preview_offline "$offline" \
-    --es preview_language "$language" >/dev/null
+    --es preview_language "$language")"
+  if ! grep -q 'Status: ok' <<<"$launch_result"; then
+    echo "Could not launch preview screen '$screen': $launch_result" >&2
+    exit 1
+  fi
   sleep 1
   if [[ "$scroll" == "true" ]]; then
     adb shell input swipe 240 580 240 260 350
@@ -62,7 +68,7 @@ capture() {
 pull_launcher_shell_capture() {
   local name="$1"
   local screenshot="$output/${name}.png"
-  adb exec-out run-as "$package" cat "files/qa/${name}.png" > "$screenshot"
+  adb pull "/sdcard/Pictures/RideCompanionQA/${name}.png" "$screenshot" >/dev/null
   validate_png "$screenshot"
 }
 

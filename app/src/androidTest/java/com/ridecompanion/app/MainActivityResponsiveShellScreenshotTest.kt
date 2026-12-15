@@ -1,11 +1,13 @@
 package com.ridecompanion.app
 
 import android.content.Context
+import android.content.ContentValues
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.provider.MediaStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -161,6 +163,7 @@ class MainActivityResponsiveShellScreenshotTest {
             File(screenshotDirectory, "$name.png").outputStream().use {
                 assertTrue("Could not encode screenshot $name", screenshot.compress(Bitmap.CompressFormat.PNG, 100, it))
             }
+            persistScreenshotForHost(name, screenshot)
             screenshot.recycle()
         } finally {
             instrumentation.runOnMainSync { mainActivity.finish() }
@@ -187,6 +190,24 @@ class MainActivityResponsiveShellScreenshotTest {
             setPrivateField(activity, "currentTrackArtworkBitmap", artwork)
             invokePrivate(activity, "updateExpressiveScreens")
         }
+    }
+
+    private fun persistScreenshotForHost(name: String, screenshot: Bitmap) {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "$name.png")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/RideCompanionQA")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val resolver = appContext.contentResolver
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: error("Could not create shared screenshot for $name")
+        resolver.openOutputStream(uri, "w")?.use { output ->
+            assertTrue("Could not encode shared screenshot $name", screenshot.compress(Bitmap.CompressFormat.PNG, 100, output))
+        } ?: error("Could not open shared screenshot for $name")
+        resolver.update(uri, ContentValues().apply {
+            put(MediaStore.Images.Media.IS_PENDING, 0)
+        }, null, null)
     }
 
     private fun findDescription(description: String) = device.wait(
