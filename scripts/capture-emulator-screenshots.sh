@@ -38,6 +38,7 @@ capture() {
   local text_scale="$5"
   local offline="$6"
   local language="${7:-en}"
+  local scroll="${8:-false}"
 
   adb shell wm size "$size"
   adb shell wm density 160
@@ -48,6 +49,9 @@ capture() {
     --ef preview_text_scale "$text_scale" \
     --ez preview_offline "$offline" \
     --es preview_language "$language" >/dev/null
+  if [[ "$scroll" == "true" ]]; then
+    adb shell input swipe 240 700 240 250 350
+  fi
   sleep 1
   local screenshot="$output/${name}.png"
   adb exec-out screencap -p > "$screenshot"
@@ -78,6 +82,7 @@ capture wifi-1280x800-dark wifi 1280x800 true 1.0 false
 capture rest-mode-1280x800 rest 1280x800 true 1.0 false
 capture driver-console-480x800 driver 480x800 false 1.0 false
 capture driver-karaoke-settings-480x800 driver-connect 480x800 false 1.0 false
+capture driver-karaoke-timing-480x800 driver-connect 480x800 false 1.0 false en true
 
 # These three artifacts come from MainActivityResponsiveShellScreenshotTest, which launches
 # MainActivity and screenshots its integrated tab content, responsive navigation, and media UI.

@@ -87,7 +87,15 @@ class PassengerShowcaseSmokeTest {
 
         launch("driver-connect")
         assertVisible("Karaoke lyric timing")
-        assertVisible("Reset timing")
+        device.swipe(
+            device.displayWidth / 2,
+            device.displayHeight * 4 / 5,
+            device.displayWidth / 2,
+            device.displayHeight / 3,
+            24,
+        )
+        device.waitForIdle()
+        assertFullyVisible("Reset timing")
     }
 
     private fun launch(screen: String, offline: Boolean = false) {

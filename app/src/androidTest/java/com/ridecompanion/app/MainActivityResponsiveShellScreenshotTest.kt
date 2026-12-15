@@ -41,9 +41,21 @@ class MainActivityResponsiveShellScreenshotTest {
 
     @After
     fun restoreDeviceAndAppState() {
-        runCatching { device.unfreezeRotation() }
-        runCatching { device.executeShellCommand("wm size reset") }
-        runCatching { device.executeShellCommand("wm density reset") }
+        try {
+            device.unfreezeRotation()
+        } catch (_: Exception) {
+            // The emulator may already be tearing down after an instrumentation failure.
+        }
+        try {
+            device.executeShellCommand("wm size reset")
+        } catch (_: Exception) {
+            // Best-effort cleanup keeps a failed screenshot test from masking its original error.
+        }
+        try {
+            device.executeShellCommand("wm density reset")
+        } catch (_: Exception) {
+            // Best-effort cleanup keeps a failed screenshot test from masking its original error.
+        }
         if (::preferences.isInitialized) {
             val editor = preferences.edit().clear()
             originalPreferences.forEach { (key, value) ->

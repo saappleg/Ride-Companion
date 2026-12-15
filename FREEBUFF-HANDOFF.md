@@ -8,11 +8,10 @@
 - Base branch: `main`
 - Verified base commit: `54f05bf510b268ee2a8381243d0fc713162f06e6` (`v0.5.79`, build 85)
 - Proposed version: `0.5.80`, build 86
-- Production release: **not published**. Do not tag `v0.5.80` or publish a GitHub Release without Steven's explicit authorization.
-- Implementation commit before the handoff-only update: `27180cf24a52e4a73bc17dcca1f165b281d12706`; check the PR head for the current tip.
+- Production release: **not published**. Steven explicitly authorized v0.5.80 in this conversation; publish only after required CI and both signer checks pass.
+- Current GitHub branch head before the pending test fix: `f6dd8431ee1589f67cb381cf6a2c08cd0e353cd4`; local checkout has the uncommitted instrumentation fix described below. Verify the newest PR head after pushing.
 - Open PR: https://github.com/saappleg/Ride-Companion/pull/2
-- Prior push run 17: https://github.com/saappleg/Ride-Companion/actions/runs/49490731619 (AGP 9.6.0 was unavailable and API 37 emulator provisioning failed). Run 18: https://github.com/saappleg/Ride-Companion/actions/runs/49491659441 (build/unit tests/lint and relay typecheck passed; emulator could not start because Ubuntu has no hardware CPU accelerator). Run 22: https://github.com/saappleg/Ride-Companion/actions/runs/49493667410 (same code checks passed; Ubuntu TCG emulator still failed to boot after 15 minutes). The next run moves emulator instrumentation to GitHub's `macos-15-intel` hosted runner for hardware acceleration. Toolchain: AGP 9.5.3, emulator API 36, compile SDK 37.2.
-- Production release: Steven authorized publishing v0.5.80 in this conversation. Publish only after all required checks and signer verification pass.
+- Prior push runs 17, 18, and 22 surfaced AGP/emulator provisioning and acceleration issues; build/unit tests/lint and relay typecheck passed on runs 18/22, but Ubuntu software emulation did not boot. Run 24 (`49496736730`, macOS Intel) also remained ADB-offline during emulator boot and produced no screenshots. Run 26 (`49500147841`, head `f6dd8431ee1589f67cb381cf6a2c08cd0e353cd4`) passed Android build/unit tests/lint and relay typecheck; Ubuntu 22.04/KVM/API 30 x86 booted and the real MainActivity screenshot test passed, but one showcase test failed because it searched for the off-screen “Reset timing” control without scrolling. The artifact (`16858754118`) contains instrumentation XML/logs only; the screenshot capture script did not run. The pending test/script fix scrolls to and checks the timing control and captures a second scrolled driver settings screenshot. Next push should trigger run 27.
 
 ## Completed in the working tree
 
@@ -30,11 +29,12 @@
 - Bumped app version metadata and changelog to 0.5.80/build 86. Existing two signing certificates remain referenced by the release workflow and are checked against their established fingerprints.
 - Tightened Home density at compact landscape height so 800×480 uses a 3-column × 2-row action grid while retaining 64dp cards.
 - Added an instrumentation test that launches the actual MainActivity passenger shell and captures 800×480 light, 1024×600 dark, and 1024×600 large-text layouts. Fictional playback/artwork is injected only by instrumentation; capture script also validates and pulls PNGs from the emulator.
-- Kept AGP 9.5.3, Gradle 9.9.4, Kotlin Compose plugin 2.5.0, and Build Tools 36.0.0; compile SDK remains Android 17 API 37.2. Emulator screenshot checks use API 36 because the runner couldn't provision a base API 37 image. Kept targetSdk 36 to avoid unvalidated Android 17 target behavior changes.
+- Kept AGP 9.5.3, Gradle 9.9.4, Kotlin Compose plugin 2.5.0, and Build Tools 36.0.0; compile SDK remains Android 17 API 37.2. The UI runner now uses an API 30 x86 image (above minSdk 26) for layout instrumentation; production compilation stays on API 37.2. Kept targetSdk 36 to avoid unvalidated Android 17 target behavior changes.
 
 ## Files changed
 
 - `.github/workflows/android-ci.yml`, `.gitignore`, `CHANGELOG.md`
+- `FREEBUFF-HANDOFF.md`
 - `app/build.gradle.kts`
 - `app/src/main/java/com/ridecompanion/app/BridgeProtocol.kt`
 - `app/src/main/java/com/ridecompanion/app/KaraokeLyrics.kt`
@@ -53,6 +53,7 @@
 - `app/src/debug/java/com/ridecompanion/app/LauncherPreviewActivity.kt`
 - `app/src/debug/AndroidManifest.xml`
 - `app/src/androidTest/java/com/ridecompanion/app/PassengerShowcaseSmokeTest.kt`
+- `app/src/androidTest/java/com/ridecompanion/app/MainActivityResponsiveShellScreenshotTest.kt`
 - `scripts/capture-emulator-screenshots.sh`
 
 ## Verification performed so far
@@ -65,15 +66,14 @@
 - `npm ci` and `npm run typecheck` in `relay/`: passed locally on the implementation commit.
 - Screenshot capture script `bash -n`, workflow YAML parse, signing-job shell `bash -n`, and `git diff --check`: passed on the implementation changes.
 - Required local Gradle command was attempted: `./gradlew --no-daemon --stacktrace :app:build :app:testDebugUnitTest :app:lint`. It could not download Gradle 9.9.4 (`Network is unreachable`), so no local Gradle tasks ran.
-- GitHub CI run 12 caught missing Kotlin imports/constants and nullable FrameLayout access; those compiler issues were fixed. Run 14 then caught an invalid explicit Compose `weight` import in the debug showcase; that import was removed. Run 17 exposed AGP/emulator SDK mismatches, now fixed. Runs 18 and 22 passed build, unit tests, lint, and relay typecheck, but Ubuntu's emulator failed before boot (hardware acceleration unavailable; software TCG did not boot within 15 minutes). The next branch update uses the macOS Intel hosted emulator; CI still needs to validate it.
-- Current push run 24 (`49496736730`, head `20b694baa0b714399732e1a27aba5ec1205d9ca2`) passed Android build/unit tests/lint and relay typecheck. The macOS Intel emulator job remains stuck during boot with repeated `adb: device offline` / `getprop sys.boot_completed` retries, so it has not captured screenshots or started instrumentation. A follow-up CI adjustment now pins the emulator job to Ubuntu 22.04, enables KVM, and uses an API 30 x86 image supported by minSdk 26; this exercises responsive layouts while release compilation remains on API 37.2. `git diff --check` passed for this workflow adjustment; push it and inspect the next run before treating emulator checks as passed.
-- CI workflow jobs for the current head have not yet completed. Do not treat earlier run failures as current-head results, and do not claim the candidate builds or signer checks passed until run 16 (or a newer run) says so.
+- GitHub CI run 12 caught missing Kotlin imports/constants and nullable FrameLayout access; those compiler issues were fixed. Run 14 caught an invalid Compose `weight` import in the debug showcase; that import was removed. Run 17 exposed AGP/emulator SDK mismatches, now fixed. Run 24 failed before instrumentation because the macOS emulator stayed ADB-offline. Run 26 confirmed the Ubuntu 22.04/KVM/API 30 emulator boots: Android build/unit tests/lint and relay typecheck passed, the MainActivity screenshot test passed, and 4 of 5 passenger showcase tests passed; the last test did not scroll before checking “Reset timing.”
+- The local test fix now swipes the driver Connect page before asserting that “Reset timing” is fully visible. The capture script records both the initial driver setup screen and a scrolled timing settings screen. `git diff --check` and `bash -n scripts/capture-emulator-screenshots.sh` passed on this update. Run 27 and its screenshot artifact are pending; no signed candidate APKs or signer verification have passed yet.
 - No local Android SDK, `adb`, or emulator is available. Emulator instrumentation/screenshots and physical-device results have not yet been reviewed. No physical OnePlus 13, tablet, Bluetooth, or Android Auto test has been performed.
 
 ## Remaining work
 
-1. Push the local Android CI adjustment (currently uncommitted) and finish the newest GitHub Actions run using the Ubuntu 22.04/KVM/API 30 x86 emulator. Fix any build, unit-test, lint, emulator, screenshot, relay, or signing-candidate failure; update the PR and handoff, then inspect the newest run.
-2. Download and visually inspect all emulator screenshots, especially the MainActivity shell at 800×480, 1024×600 dark, and 1024×600 large text, plus isolated Home, Music, Now Playing, Karaoke, Comfort, Games, Info, Wi-Fi, Rest Mode, offline, and driver console/settings previews. Correct verified layout issues and rerun CI.
+1. Commit/push the instrumentation and screenshot capture fix with this handoff, then inspect the newest GitHub Actions run on Ubuntu 22.04/KVM/API 30 x86. Fix any build, unit-test, lint, emulator, screenshot, relay, or signing-candidate failure; inspect the exact failing test/report before editing.
+2. Download and visually inspect all emulator screenshots, especially the actual MainActivity shell at 800×480 light, 1024×600 dark, and 1024×600 large text, plus Home, Music, Now Playing, Karaoke, Comfort, Games, Info, Wi-Fi, Rest Mode, offline, driver console, and the scrolled karaoke timing settings.
 3. Verify both signed candidate APKs match the two preserved certificate fingerprints, are version 0.5.80/build 86, and can update installations signed by the corresponding existing certificate.
 4. Review remaining requested scope against actual implementation: passenger request/reply states and reset edge cases, web browsing/session clearing, Now Playing full-screen behavior, and Info/local-guide QR behavior. Avoid fabricating unsupported BitChord queue/playback state or current local-business/weather facts.
 5. Physical validation remains outstanding on the OnePlus 13 (Android 17, BitChord, Android Auto/head unit) and passenger tablet: rapid skips, duplicate titles/different recordings, delayed/interrupted covers, reconnects, karaoke seeking/pausing/playback speed/timing adjustment, passenger request/reply states, and next-passenger reset. State this limitation in the PR/release notes.
@@ -82,5 +82,5 @@
 ## Exact continuation instructions
 
 ```text
-Continue Ride Companion from `/workspace/scratch/51b288bfe2d2/ride-companion` on branch `codex/ride-companion-v0.5.80`, targeting 0.5.80 build 86. Push the pending `.github/workflows/android-ci.yml` change, then inspect the newest GitHub Actions run. The previous push run passed Android build/unit tests/lint and relay typecheck, but the macOS Intel emulator remained offline during boot; the new run uses Ubuntu 22.04 with KVM and API 30 x86 for layout screenshots. Continue fixing failures, visually review uploaded emulator screenshots, and verify both signed candidate APKs against their preserved fingerprints. Steven has authorized the production release; after every required CI and signer check passes, merge PR #2, tag `v0.5.80`, and confirm the release workflow publishes both APKs. If any required check fails, fix it and rerun first. Do not claim OnePlus 13, Android Auto, BLE, or passenger-tablet testing unless actually performed.
+Continue Ride Companion from `/workspace/scratch/51b288bfe2d2/ride-companion` on branch `codex/ride-companion-v0.5.80`, targeting 0.5.80 build 86. Commit and push the pending instrumentation/screenshot fix plus this handoff, then inspect the latest GitHub Actions run. Run 26 passed Android build/unit tests/lint, relay typecheck, and the real MainActivity screenshot test; the Ubuntu 22.04/KVM/API 30 x86 emulator booted, but one showcase test failed because it checked an off-screen “Reset timing” control before scrolling. The fix scrolls before the assertion and captures an extra scrolled driver timing screen. Continue fixing failures, visually inspect uploaded emulator screenshots, and verify both signed candidate APKs against the preserved fingerprints. Steven has authorized the production release; after every required CI and signer check passes, merge PR #2, tag `v0.5.80`, and confirm the release workflow publishes both APKs. If any required check fails, fix it and rerun first. Do not claim OnePlus 13, Android Auto, BLE, or passenger-tablet testing unless actually performed.
 ```
