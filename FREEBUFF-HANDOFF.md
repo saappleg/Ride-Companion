@@ -9,9 +9,9 @@
 - Verified base commit: `54f05bf510b268ee2a8381243d0fc713162f06e6` (`v0.5.79`, build 85)
 - Proposed version: `0.5.80`, build 86
 - Production release: **not published**. Do not tag `v0.5.80` or publish a GitHub Release without Steven's explicit authorization.
-- GitHub branch head: `27180cf24a52e4a73bc17dcca1f165b281d12706`.
+- Implementation commit before the handoff-only update: `27180cf24a52e4a73bc17dcca1f165b281d12706`; check the PR head for the current tip.
 - Open PR: https://github.com/saappleg/Ride-Companion/pull/2
-- Latest workflow for that head: Android CI run 16, queued/in progress: https://github.com/saappleg/Ride-Companion/actions/runs/49490329147
+- Prior push run 17: https://github.com/saappleg/Ride-Companion/actions/runs/49490731619 (failed before useful validation: Android plugin 9.6.0 could not be resolved and the API 37 emulator setup could not find `platforms;android-37`). The next branch update restores AGP 9.5.3 and runs emulator instrumentation on API 36 while compiling against API 37.2.
 - Production release: Steven authorized publishing v0.5.80 in this conversation. Publish only after all required checks and signer verification pass.
 
 ## Completed in the working tree
@@ -30,7 +30,7 @@
 - Bumped app version metadata and changelog to 0.5.80/build 86. Existing two signing certificates remain referenced by the release workflow and are checked against their established fingerprints.
 - Tightened Home density at compact landscape height so 800×480 uses a 3-column × 2-row action grid while retaining 64dp cards.
 - Added an instrumentation test that launches the actual MainActivity passenger shell and captures 800×480 light, 1024×600 dark, and 1024×600 large-text layouts. Fictional playback/artwork is injected only by instrumentation; capture script also validates and pulls PNGs from the emulator.
-- Aligned the Android 17 toolchain to stable AGP 9.6.0 and Build Tools 37.0.0, and set the emulator to API 37. Gradle 9.9.4 and Kotlin Compose plugin 2.5.0 already meet the AGP requirements. Kept targetSdk 36 to avoid unvalidated Android 17 target behavior changes.
+- Kept AGP 9.5.3, Gradle 9.9.4, Kotlin Compose plugin 2.5.0, and Build Tools 36.0.0; compile SDK remains Android 17 API 37.2. Emulator screenshot checks use API 36 because the runner couldn't provision a base API 37 image. Kept targetSdk 36 to avoid unvalidated Android 17 target behavior changes.
 
 ## Files changed
 
@@ -65,13 +65,13 @@
 - `npm ci` and `npm run typecheck` in `relay/`: passed locally on the implementation commit.
 - Screenshot capture script `bash -n`, workflow YAML parse, signing-job shell `bash -n`, and `git diff --check`: passed on the implementation changes.
 - Required local Gradle command was attempted: `./gradlew --no-daemon --stacktrace :app:build :app:testDebugUnitTest :app:lint`. It could not download Gradle 9.9.4 (`Network is unreachable`), so no local Gradle tasks ran.
-- GitHub CI run 12 caught missing Kotlin imports/constants and nullable FrameLayout access; those compiler issues were fixed. Run 14 then caught an invalid explicit Compose `weight` import in the debug showcase; that import was removed. Run 16 is the current head's validation after those fixes and the AGP 9.6/toolchain, Home layout, and full-shell screenshot updates.
+- GitHub CI run 12 caught missing Kotlin imports/constants and nullable FrameLayout access; those compiler issues were fixed. Run 14 then caught an invalid explicit Compose `weight` import in the debug showcase; that import was removed. Run 17 then failed to resolve AGP 9.6.0 and failed to start API 37 emulator setup. These configuration issues are reverted/fixed in the next branch update; its CI result is pending.
 - CI workflow jobs for the current head have not yet completed. Do not treat earlier run failures as current-head results, and do not claim the candidate builds or signer checks passed until run 16 (or a newer run) says so.
 - No local Android SDK, `adb`, or emulator is available. Emulator instrumentation/screenshots and physical-device results have not yet been reviewed. No physical OnePlus 13, tablet, Bluetooth, or Android Auto test has been performed.
 
 ## Remaining work
 
-1. Finish current GitHub Actions run 16. Fix any build, unit-test, lint, emulator, screenshot, relay, or signing-candidate failure; update the PR and handoff, then inspect the newest run.
+1. Finish the newest GitHub Actions run after restoring AGP 9.5.3 and moving UI instrumentation to emulator API 36. Fix any build, unit-test, lint, emulator, screenshot, relay, or signing-candidate failure; update the PR and handoff, then inspect the newest run.
 2. Download and visually inspect all emulator screenshots, especially the MainActivity shell at 800×480, 1024×600 dark, and 1024×600 large text, plus isolated Home, Music, Now Playing, Karaoke, Comfort, Games, Info, Wi-Fi, Rest Mode, offline, and driver console/settings previews. Correct verified layout issues and rerun CI.
 3. Verify both signed candidate APKs match the two preserved certificate fingerprints, are version 0.5.80/build 86, and can update installations signed by the corresponding existing certificate.
 4. Review remaining requested scope against actual implementation: passenger request/reply states and reset edge cases, web browsing/session clearing, Now Playing full-screen behavior, and Info/local-guide QR behavior. Avoid fabricating unsupported BitChord queue/playback state or current local-business/weather facts.
