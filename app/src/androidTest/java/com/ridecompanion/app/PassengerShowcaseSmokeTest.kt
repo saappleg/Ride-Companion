@@ -83,7 +83,7 @@ class PassengerShowcaseSmokeTest {
 
         launch("driver")
         assertVisible("Driver setup")
-        assertVisible("Next passenger")
+        assertVisible("Next passenger · reset tablet")
 
         launch("driver-connect")
         assertVisible("Karaoke lyric timing")

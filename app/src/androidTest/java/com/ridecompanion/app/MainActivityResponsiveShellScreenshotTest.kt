@@ -183,6 +183,16 @@ class MainActivityResponsiveShellScreenshotTest {
             }
             persistScreenshotForHost(name, screenshot)
             screenshot.recycle()
+            if (width == 1024 && appearance == "dark") {
+                instrumentation.runOnMainSync { invokePrivate(mainActivity, "showDeveloperPanel") }
+                val wifi = requireNotNull(device.wait(Until.findObject(By.text("Guest Wi-Fi").clickable(true)), 5000))
+                device.waitForIdle()
+                val settings = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                persistScreenshotForHost("driver-tablet-settings", settings)
+                settings.recycle()
+                wifi.click()
+                assertTrue("Wi-Fi editor did not open", device.wait(Until.hasObject(By.desc("Wi-Fi network name")), 5000))
+            }
         } finally {
             instrumentation.runOnMainSync { mainActivity.finish() }
             device.waitForIdle()
