@@ -25,9 +25,9 @@ android {
     defaultConfig {
         applicationId = "com.ridecompanion.app"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 84
-        versionName = "0.5.78"
+        targetSdk = 36
+        versionCode = 85
+        versionName = "0.5.79"
     }
 
 
@@ -84,11 +84,11 @@ android {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.17.0")
+    implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.work:work-runtime:2.12.0")
     // Media3 provides the Android Auto library and playback interface used by BitChord.
-    implementation("androidx.media3:media3-session:1.10.1")
+    implementation("androidx.media3:media3-session:1.11.1")
     implementation("com.google.zxing:core:3.5.4")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
 
