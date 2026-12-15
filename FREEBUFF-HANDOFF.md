@@ -9,7 +9,10 @@
 - Verified base commit: `54f05bf510b268ee2a8381243d0fc713162f06e6` (`v0.5.79`, build 85)
 - Proposed version: `0.5.80`, build 86
 - Production release: **not published**. Do not tag `v0.5.80` or publish a GitHub Release without Steven's explicit authorization.
-- Source commit and PR: pending push.
+- GitHub branch head: `27180cf24a52e4a73bc17dcca1f165b281d12706`.
+- Open PR: https://github.com/saappleg/Ride-Companion/pull/2
+- Latest workflow for that head: Android CI run 16, queued/in progress: https://github.com/saappleg/Ride-Companion/actions/runs/49490329147
+- Production release: Steven authorized publishing v0.5.80 in this conversation. Publish only after all required checks and signer verification pass.
 
 ## Completed in the working tree
 
@@ -25,6 +28,9 @@
 - Added debug-only fictional preview screens and emulator instrumentation/screenshot automation for Home, music, offline, Now Playing, karaoke, comfort, games, Info, Wi-Fi, Rest Mode, and driver console/settings. These preview fixtures are excluded from production sources.
 - Added a push-branch CI job that, after Android tests, relay typecheck, emulator tests, and screenshot capture pass, builds both APK signing candidates and verifies their certificate fingerprints. It uploads workflow artifacts only; it does not publish a release.
 - Bumped app version metadata and changelog to 0.5.80/build 86. Existing two signing certificates remain referenced by the release workflow and are checked against their established fingerprints.
+- Tightened Home density at compact landscape height so 800×480 uses a 3-column × 2-row action grid while retaining 64dp cards.
+- Added an instrumentation test that launches the actual MainActivity passenger shell and captures 800×480 light, 1024×600 dark, and 1024×600 large-text layouts. Fictional playback/artwork is injected only by instrumentation; capture script also validates and pulls PNGs from the emulator.
+- Aligned the Android 17 toolchain to stable AGP 9.6.0 and Build Tools 37.0.0, and set the emulator to API 37. Gradle 9.9.4 and Kotlin Compose plugin 2.5.0 already meet the AGP requirements. Kept targetSdk 36 to avoid unvalidated Android 17 target behavior changes.
 
 ## Files changed
 
@@ -56,23 +62,24 @@
 - Screenshot script `bash -n`: passed.
 - Android CI workflow YAML parse: passed.
 - Signed-candidate workflow shell `bash -n`: passed.
-- `git diff --check`: passed on the current tree before commit.
-- Required Gradle command was attempted: `./gradlew --no-daemon --stacktrace :app:build :app:testDebugUnitTest :app:lint`. It did not reach Gradle tasks because the environment could not download Gradle 9.9.4 (`Network is unreachable`).
-- No local Android SDK, `adb`, or emulator is available. No emulator or physical-device result has been claimed.
-- GitHub Actions, emulator screenshots, and signed-candidate artifact: pending branch push.
+- `npm ci` and `npm run typecheck` in `relay/`: passed locally on the implementation commit.
+- Screenshot capture script `bash -n`, workflow YAML parse, signing-job shell `bash -n`, and `git diff --check`: passed on the implementation changes.
+- Required local Gradle command was attempted: `./gradlew --no-daemon --stacktrace :app:build :app:testDebugUnitTest :app:lint`. It could not download Gradle 9.9.4 (`Network is unreachable`), so no local Gradle tasks ran.
+- GitHub CI run 12 caught missing Kotlin imports/constants and nullable FrameLayout access; those compiler issues were fixed. Run 14 then caught an invalid explicit Compose `weight` import in the debug showcase; that import was removed. Run 16 is the current head's validation after those fixes and the AGP 9.6/toolchain, Home layout, and full-shell screenshot updates.
+- CI workflow jobs for the current head have not yet completed. Do not treat earlier run failures as current-head results, and do not claim the candidate builds or signer checks passed until run 16 (or a newer run) says so.
+- No local Android SDK, `adb`, or emulator is available. Emulator instrumentation/screenshots and physical-device results have not yet been reviewed. No physical OnePlus 13, tablet, Bluetooth, or Android Auto test has been performed.
 
 ## Remaining work
 
-1. Finish static review, run `git diff --check`, and commit the implementation.
-2. Push `codex/ride-companion-v0.5.80` and open a PR to `main`.
-3. Inspect all GitHub Actions results. Download and visually review the emulator screenshot artifact at compact, large-text, Spanish, dark, offline, Wi-Fi, Rest Mode, and driver-settings sizes. Fix any compile, layout, or test failures and push updates.
-4. Confirm both candidate APKs pass the existing SHA-256 signer checks and can update their corresponding existing installations. Do not publish them as a production release.
-5. Review remaining scope against the request: capture a full screen Now Playing surface if the existing responsive player is insufficient; assess passenger request-state feedback and reset edge cases in emulator; review kiosk/website browsing reset; check Info/local-guide QR behavior. Avoid fabricating unsupported BitChord queue/playback state or current local-business/weather facts.
-6. Physical validation remains required on the OnePlus 13 (Android 17, BitChord, Android Auto/head unit) and passenger tablet: rapid skips, repeated titles/different recordings, delayed and interrupted covers, reconnects, karaoke seeking/pausing/playback speed/adjustment, passenger request/reply states, and next-passenger reset.
-7. After the source PR and candidate APK review, ask Steven before creating tag `v0.5.80` or publishing the production GitHub release.
+1. Finish current GitHub Actions run 16. Fix any build, unit-test, lint, emulator, screenshot, relay, or signing-candidate failure; update the PR and handoff, then inspect the newest run.
+2. Download and visually inspect all emulator screenshots, especially the MainActivity shell at 800×480, 1024×600 dark, and 1024×600 large text, plus isolated Home, Music, Now Playing, Karaoke, Comfort, Games, Info, Wi-Fi, Rest Mode, offline, and driver console/settings previews. Correct verified layout issues and rerun CI.
+3. Verify both signed candidate APKs match the two preserved certificate fingerprints, are version 0.5.80/build 86, and can update installations signed by the corresponding existing certificate.
+4. Review remaining requested scope against actual implementation: passenger request/reply states and reset edge cases, web browsing/session clearing, Now Playing full-screen behavior, and Info/local-guide QR behavior. Avoid fabricating unsupported BitChord queue/playback state or current local-business/weather facts.
+5. Physical validation remains outstanding on the OnePlus 13 (Android 17, BitChord, Android Auto/head unit) and passenger tablet: rapid skips, duplicate titles/different recordings, delayed/interrupted covers, reconnects, karaoke seeking/pausing/playback speed/timing adjustment, passenger request/reply states, and next-passenger reset. State this limitation in the PR/release notes.
+6. Steven authorized the v0.5.80 production release in this conversation. After all CI and both signer checks pass, merge PR #2, create tag `v0.5.80`, verify the release workflow publishes both APKs, and report the release URL. Do not tag or release if any required check fails.
 
 ## Exact continuation instructions
 
 ```text
-Continue Ride Companion from `/workspace/scratch/51b288bfe2d2/ride-companion` on branch `codex/ride-companion-v0.5.80`, based on `54f05bf510b268ee2a8381243d0fc713162f06e6`. Read `FREEBUFF-HANDOFF.md` and the current GitHub Actions results first. The target is 0.5.80 build 86. Finish review, push the source branch, open/update the PR, and inspect the emulator screenshots and both signer-verified APK candidate artifacts. Fix failures and update this handoff. Do not create `v0.5.80` or publish a production release until Steven explicitly authorizes it. Do not claim OnePlus 13, Android Auto, BLE, or passenger-tablet testing unless it was actually performed.
+Continue Ride Companion from `/workspace/scratch/51b288bfe2d2/ride-companion` on branch `codex/ride-companion-v0.5.80`, targeting 0.5.80 build 86. Read this handoff and inspect the current PR #2 head and newest GitHub Actions run first. Continue fixing failures, visually review uploaded emulator screenshots, and verify both signed candidate APKs against their preserved fingerprints. Steven has authorized the production release; after every required CI and signer check passes, merge PR #2, tag `v0.5.80`, and confirm the release workflow publishes both APKs. If any required check fails, fix it and rerun first. Do not claim OnePlus 13, Android Auto, BLE, or passenger-tablet testing unless actually performed.
 ```
