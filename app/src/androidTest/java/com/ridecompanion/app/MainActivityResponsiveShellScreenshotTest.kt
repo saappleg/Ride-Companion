@@ -233,6 +233,15 @@ class MainActivityResponsiveShellScreenshotTest {
         5_000,
     ) ?: error("Expected launcher accessibility node: $description")
 
+    private fun assertFullyVisible(text: String) {
+        assertTrue("Expected visible text: $text", device.wait(Until.hasObject(By.text(text)), 5_000))
+        val bounds = device.findObject(By.text(text)).visibleBounds
+        assertTrue("$text is clipped at $bounds on ${device.displayWidth}x${device.displayHeight}", bounds.top >= 0)
+        assertTrue("$text is clipped at $bounds on ${device.displayWidth}x${device.displayHeight}", bounds.left >= 0)
+        assertTrue("$text is clipped at $bounds on ${device.displayWidth}x${device.displayHeight}", bounds.bottom <= device.displayHeight)
+        assertTrue("$text is clipped at $bounds on ${device.displayWidth}x${device.displayHeight}", bounds.right <= device.displayWidth)
+    }
+
     private fun invokePrivate(target: Any, methodName: String) {
         target.javaClass.getDeclaredMethod(methodName).apply {
             isAccessible = true
