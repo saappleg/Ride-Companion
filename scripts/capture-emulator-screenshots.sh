@@ -49,10 +49,11 @@ capture() {
     --ef preview_text_scale "$text_scale" \
     --ez preview_offline "$offline" \
     --es preview_language "$language" >/dev/null
-  if [[ "$scroll" == "true" ]]; then
-    adb shell input swipe 240 700 240 250 350
-  fi
   sleep 1
+  if [[ "$scroll" == "true" ]]; then
+    adb shell input swipe 240 580 240 260 350
+    sleep 1
+  fi
   local screenshot="$output/${name}.png"
   adb exec-out screencap -p > "$screenshot"
   validate_png "$screenshot"
