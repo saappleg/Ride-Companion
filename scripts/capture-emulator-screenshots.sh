@@ -6,6 +6,23 @@ activity="${package}/.LauncherPreviewActivity"
 output="artifacts/emulator-screenshots"
 mkdir -p "$output"
 
+validate_png() {
+  local screenshot="$1"
+  python - "$screenshot" <<'PY'
+import struct
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+data = path.read_bytes()
+if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n":
+    raise SystemExit(f"Invalid PNG screenshot: {path}")
+width, height = struct.unpack(">II", data[16:24])
+if width < 1 or height < 1:
+    raise SystemExit(f"Empty screenshot dimensions: {path}")
+PY
+}
+
 reset_display() {
   adb shell wm size reset >/dev/null 2>&1 || true
   adb shell wm density reset >/dev/null 2>&1 || true
@@ -34,18 +51,14 @@ capture() {
   sleep 1
   local screenshot="$output/${name}.png"
   adb exec-out screencap -p > "$screenshot"
-  python - "$screenshot" <<'PY'
-import struct
-import sys
-from pathlib import Path
+  validate_png "$screenshot"
+}
 
-data = Path(sys.argv[1]).read_bytes()
-if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n":
-    raise SystemExit(f"Invalid PNG screenshot: {sys.argv[1]}")
-width, height = struct.unpack(">II", data[16:24])
-if width < 1 or height < 1:
-    raise SystemExit(f"Empty screenshot dimensions: {sys.argv[1]}")
-PY
+pull_launcher_shell_capture() {
+  local name="$1"
+  local screenshot="$output/${name}.png"
+  adb exec-out run-as "$package" cat "files/qa/${name}.png" > "$screenshot"
+  validate_png "$screenshot"
 }
 
 capture home-800x480-light home 800x480 false 1.0 false
@@ -65,3 +78,9 @@ capture wifi-1280x800-dark wifi 1280x800 true 1.0 false
 capture rest-mode-1280x800 rest 1280x800 true 1.0 false
 capture driver-console-480x800 driver 480x800 false 1.0 false
 capture driver-karaoke-settings-480x800 driver-connect 480x800 false 1.0 false
+
+# These three artifacts come from MainActivityResponsiveShellScreenshotTest, which launches
+# MainActivity and screenshots its integrated tab content, responsive navigation, and media UI.
+pull_launcher_shell_capture launcher-shell-800x480-light
+pull_launcher_shell_capture launcher-shell-1024x600-dark
+pull_launcher_shell_capture launcher-shell-1024x600-large-text

@@ -61,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -397,18 +398,24 @@ fun PassengerHomeScreen(
     actions: PassengerHomeActions,
     modifier: Modifier = Modifier,
 ) {
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val compactHome = screenHeightDp < 520 || (screenHeightDp < 640 && fontScale >= 1.4f)
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(
+            horizontal = if (compactHome) 12.dp else 16.dp,
+            vertical = if (compactHome) 8.dp else 12.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(if (compactHome) 8.dp else 10.dp),
     ) {
-        item { PassengerHomeHeader(state = state, copy = copy) }
+        item { PassengerHomeHeader(state = state, copy = copy, compactHeight = compactHome) }
         item {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
                 val columns = when {
                     maxWidth < 360.dp * fontScale -> 1
-                    maxWidth >= 740.dp * fontScale -> 3
+                    maxWidth >= (if (compactHome) 660.dp else 740.dp) * fontScale -> 3
                     else -> 2
                 }
                 val dashboardActions = buildList {
@@ -427,7 +434,7 @@ fun PassengerHomeScreen(
                     }
                     add(HomeDashboardAction("Rest mode", glyph = "☾", onClick = actions.onOpenRestMode))
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(if (compactHome) 6.dp else 8.dp)) {
                     dashboardActions.chunked(columns).forEach { group ->
                         Row(
                             modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
@@ -437,6 +444,7 @@ fun PassengerHomeScreen(
                                 HomeDashboardCard(
                                     action = action,
                                     copy = copy,
+                                    compactHeight = compactHome,
                                     modifier = Modifier.weight(1f).fillMaxHeight(),
                                 )
                             }
@@ -517,6 +525,7 @@ fun PassengerHomeScreen(
 private fun PassengerHomeHeader(
     state: PassengerHomeUiState,
     copy: PassengerScreenCopy,
+    compactHeight: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val timeFormat = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
@@ -559,7 +568,7 @@ private fun PassengerHomeHeader(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = if (compactHeight) 6.dp else 10.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Row(
@@ -615,11 +624,12 @@ private data class HomeDashboardAction(
 private fun HomeDashboardCard(
     action: HomeDashboardAction,
     copy: PassengerScreenCopy,
+    compactHeight: Boolean,
     modifier: Modifier,
 ) {
     Card(
         onClick = action.onClick,
-        modifier = modifier.heightIn(min = 68.dp),
+        modifier = modifier.heightIn(min = if (compactHeight) 64.dp else 68.dp),
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
