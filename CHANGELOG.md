@@ -6,6 +6,7 @@
 - Keeps karaoke active across theme changes, prevents idle-ad interruptions during singing, and updates lyrics without refreshing the full launcher.
 - Wraps long synchronized lyrics and improves the intro and instrumental-break status.
 - Updates Gradle, the Android Gradle Plugin, Core, Media3, TypeScript, and Cloudflare Worker types to current stable releases.
+- Targets Android 16 (API 36) while compiling against API 37.2; keeps the runtime target on the current stable Android release.
 
 
 ## Version 0.5.78
