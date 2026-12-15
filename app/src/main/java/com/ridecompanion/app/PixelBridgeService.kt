@@ -3592,6 +3592,8 @@ class PixelBridgeService : Service() {
         private const val MAX_NOTIFICATION_RETRIES = 3
         private val NOTIFICATION_RETRY_DELAYS_MS = longArrayOf(150L, 450L, 1_000L)
         private const val MAX_QUEUED_NOTIFICATION_PACKETS = 2_048
+        private const val PLAYBACK_RECOVERY_COOLDOWN_MS = 3_000L
+        private const val PLAYBACK_RECOVERY_DELAY_MS = 400L
         private const val MAX_PENDING_SELECTION_ACKS = 4
         private const val MAX_SELECTION_ACK_ATTEMPTS = 5
         private const val SELECTION_ACK_RETRY_MS = 1_500L

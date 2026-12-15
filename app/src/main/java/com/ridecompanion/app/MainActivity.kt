@@ -67,6 +67,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
@@ -660,10 +661,11 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(8), dp(8), dp(8), dp(8))
             setBackgroundColor(backgroundColor(PAGE))
         }
-        tabContentHost = FrameLayout(this).apply {
+        val contentHost = FrameLayout(this).apply {
             setBackgroundColor(backgroundColor(PAGE))
             clipToPadding = false
         }
+        tabContentHost = contentHost
 
         val compact = !phoneTabletPreviewMode && (
             resources.configuration.screenWidthDp < 900 ||
@@ -768,7 +770,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        contentFrame.addView(tabContentHost, FrameLayout.LayoutParams(-1, -1).apply {
+        contentFrame.addView(contentHost, FrameLayout.LayoutParams(-1, -1).apply {
             marginStart = if (compact) 0 else dp(112)
             marginEnd = if (compact) 0 else dp(sidePanelWidthDp + 16)
         })
@@ -914,13 +916,13 @@ class MainActivity : ComponentActivity() {
                 compactMediaBar.visibility = View.GONE
                 compactNavigation.visibility = View.GONE
             }
-            (tabContentHost.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
+            (contentHost.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
                 val sideMargin = if (compact || imeVisible) 0 else dp(112)
                 val mediaMargin = if (compact || imeVisible) 0 else dp(sidePanelWidthDp + 16)
                 if (params.marginStart != sideMargin || params.marginEnd != mediaMargin) {
                     params.marginStart = sideMargin
                     params.marginEnd = mediaMargin
-                    tabContentHost.layoutParams = params
+                    contentHost.layoutParams = params
                 }
             }
             insets
