@@ -4,7 +4,6 @@ import android.content.Intent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
-import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import org.junit.Assert.assertTrue
@@ -91,7 +90,15 @@ class PassengerShowcaseSmokeTest {
         val connectPage = requireNotNull(device.findObject(By.scrollable(true))) {
             "Driver Connect content should expose a scrollable region"
         }
-        assertTrue("Driver Connect content should scroll", connectPage.scroll(Direction.DOWN, 0.8f))
+        val bounds = connectPage.visibleBounds
+        assertTrue("Driver Connect scroll region should be large enough to gesture: $bounds", bounds.height() > 300)
+        device.swipe(
+            bounds.centerX(),
+            bounds.bottom - bounds.height() / 5,
+            bounds.centerX(),
+            bounds.top + bounds.height() / 5,
+            24,
+        )
         device.waitForIdle()
         assertFullyVisible("Reset timing")
     }
