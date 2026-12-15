@@ -144,7 +144,7 @@ class MainActivityResponsiveShellScreenshotTest {
             if (mainActivity.resources.configuration.smallestScreenWidthDp < 600) {
                 // 800x480 dp is intentionally below the app's tablet-width qualifier. Invoke the
                 // existing launcher entry point so the test still exercises its real shell/layout.
-                invokePrivate(mainActivity, "showPassengerLauncher")
+                instrumentation.runOnMainSync { invokePrivate(mainActivity, "showPassengerLauncher") }
             }
             setFictionalPlaybackState(mainActivity)
             device.waitForIdle()
