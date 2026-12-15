@@ -1,5 +1,10 @@
 # Changelog
 
+## Version 0.5.81
+
+- Group private tablet settings into expandable categories with inline ad timing and a Wi-Fi password visibility control.
+- Simplify driver settings, show editing hints on focus and offer original music pick defaults.
+
 ## Version 0.5.80
 
 - Confirms Play Now requests with a request ID and BitChord's verified Media3 item identity, replacing title-prefix matching that could confirm another recording.

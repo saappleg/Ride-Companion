@@ -1,6 +1,9 @@
 package com.ridecompanion.app.ui.expressive
 
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -247,21 +250,27 @@ private fun ColumnScope.OverviewPage(
         }
     }
 
-    ConsoleSection(
-        title = copy.text("First-time setup"),
-        description = copy.text("Tablet search requires the separate BitChord for Ride Companion app."),
-    ) {
-        SetupStep(number = "1", text = copy.text("Open BitChord for Ride Companion, connect Android Auto, and start playback."))
-        SetupStep(number = "2", text = copy.text("Start the phone bridge and allow Nearby devices."))
-        SetupStep(number = "3", text = copy.text("Enter the pairing code on the tablet."))
-        SetupStep(number = "4", text = copy.text("Allow request notifications to receive comfort requests."))
-        StatusWell(
-            label = copy.text("Notification access"),
-            message = statusOrFallback(state.accessStatus, "Optional for BitChord artwork, playback status and ride-end reset."),
-            copy = copy,
-        )
+    var showGuide by rememberSaveable { mutableStateOf(false) }
+    TextButton(onClick = { showGuide = !showGuide }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        Text(copy.text("First-time setup") + if (showGuide) "  −" else "  +")
     }
+    if (showGuide) {
+        ConsoleSection(
+            title = copy.text("First-time setup"),
+            description = copy.text("Tablet search requires the separate BitChord for Ride Companion app."),
+        ) {
+            SetupStep(number = "1", text = copy.text("Open BitChord for Ride Companion, connect Android Auto, and start playback."))
+            SetupStep(number = "2", text = copy.text("Start the phone bridge and allow Nearby devices."))
+            SetupStep(number = "3", text = copy.text("Enter the pairing code on the tablet."))
+            SetupStep(number = "4", text = copy.text("Allow request notifications to receive comfort requests."))
+            StatusWell(
+                label = copy.text("Notification access"),
+                message = statusOrFallback(state.accessStatus, "Optional for BitChord artwork, playback status and ride-end reset."),
+                copy = copy,
+            )
+        }
 
+    }
     OutlinedButton(
         onClick = actions.onPreviewTablet,
         modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
@@ -343,8 +352,16 @@ private fun ColumnScope.ConnectPage(
             },
         )
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(copy.text("Earlier"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(copy.text("Later"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(
+                onClick = { actions.onKaraokeSyncAdjustmentChanged((adjustment - 100).coerceAtLeast(-1500)) },
+                enabled = adjustment > -1500,
+                modifier = Modifier.weight(1f),
+            ) { Text("−  " + copy.text("Earlier")) }
+            TextButton(
+                onClick = { actions.onKaraokeSyncAdjustmentChanged((adjustment + 100).coerceAtMost(1500)) },
+                enabled = adjustment < 1500,
+                modifier = Modifier.weight(1f),
+            ) { Text(copy.text("Later") + "  +") }
         }
         TextButton(
             onClick = actions.onResetKaraokeSyncAdjustment,
@@ -467,7 +484,11 @@ private fun ColumnScope.RidePage(
         description = copy.text("Ride-end notices may not appear on every trip, so this option is best-effort."),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp).toggleable(
+                value = state.automaticResetEnabled,
+                role = Role.Switch,
+                onValueChange = actions.onAutomaticResetChanged,
+            ),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -481,10 +502,7 @@ private fun ColumnScope.RidePage(
             }
             Switch(
                 checked = state.automaticResetEnabled,
-                onCheckedChange = actions.onAutomaticResetChanged,
-                modifier = Modifier.semantics {
-                    contentDescription = copy.text("Reset on a ride-end notice")
-                },
+                onCheckedChange = null,
             )
         }
     }
@@ -512,27 +530,11 @@ private fun ColumnScope.ProfilePage(
         description = copy.text("Update the details, music picks, and local information riders see."),
     )
 
-    ConsoleSection(
-        title = copy.text("Profile and music"),
-        description = copy.text("These details are shown on the passenger tablet."),
-    ) {
-        OutlinedButton(
-            onClick = actions.onEditProfile,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-        ) {
-            Text(copy.text("Edit passenger-facing profile"))
-        }
-        OutlinedButton(
-            onClick = actions.onEditMusicPicks,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-        ) {
-            Text(copy.text("Set quick BitChord picks"))
-        }
-        OutlinedButton(
-            onClick = actions.onEditLocalGuide,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-        ) {
-            Text(copy.text("Edit local recommendations"))
+    Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Column {
+            EditorRow(R.drawable.ic_tab_info, copy.text("Edit passenger-facing profile"), actions.onEditProfile)
+            EditorRow(R.drawable.ic_tab_music, copy.text("Set quick BitChord picks"), actions.onEditMusicPicks)
+            EditorRow(R.drawable.ic_tab_home, copy.text("Edit local recommendations"), actions.onEditLocalGuide)
         }
     }
 
@@ -555,6 +557,20 @@ private fun ColumnScope.ProfilePage(
 }
 
 @Composable
+private fun EditorRow(@DrawableRes icon: Int, label: String, edit: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = edit)
+            .heightIn(min = 68.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(painterResource(icon), null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+        Icon(painterResource(R.drawable.ic_play_arrow), null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
 private fun NextPassengerAction(
     status: String,
     copy: PhoneConsoleCopy,
@@ -569,7 +585,6 @@ private fun NextPassengerAction(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(copy.text("Next passenger"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
                 copy.text(status),
                 style = MaterialTheme.typography.bodyMedium,
