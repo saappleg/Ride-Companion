@@ -1,5 +1,12 @@
 package com.ridecompanion.app.ui.expressive
 
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
@@ -50,7 +57,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,9 +79,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
-import java.text.DateFormat
-import java.util.Date
 
 /** Resolves passenger-facing copy through the app's existing English/Spanish string table. */
 fun interface PassengerScreenCopy {
@@ -400,8 +403,9 @@ fun PassengerHomeScreen(
 ) {
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-    val compactHome = screenHeightDp < 520 || (screenHeightDp < 640 && fontScale >= 1.4f)
+    val compactHome = LocalConfiguration.current.screenWidthDp < 600 || screenHeightDp < 520 || (screenHeightDp < 640 && fontScale >= 1.4f)
 
+    val tileHeight = if (compactHome) 64.dp else (screenHeightDp * 0.19f).coerceIn(96f, 184f).dp
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -414,8 +418,8 @@ fun PassengerHomeScreen(
         item {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val columns = when {
-                    maxWidth < 360.dp -> 1
-                    maxWidth >= (if (compactHome) 660.dp else 740.dp) -> 3
+                    maxWidth < 312.dp -> 1
+                    maxWidth >= (if (compactHome) 660.dp else 600.dp) -> 3
                     else -> 2
                 }
                 val dashboardActions = buildList {
@@ -437,19 +441,16 @@ fun PassengerHomeScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(if (compactHome) 6.dp else 8.dp)) {
                     dashboardActions.chunked(columns).forEach { group ->
                         Row(
-                            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = tileHeight).height(IntrinsicSize.Min),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             group.forEach { action ->
                                 HomeDashboardCard(
                                     action = action,
                                     copy = copy,
-                                    compactHeight = compactHome,
+                                    tileHeight = tileHeight,
                                     modifier = Modifier.weight(1f).fillMaxHeight(),
                                 )
-                            }
-                            repeat(columns - group.size) {
-                                Spacer(Modifier.weight(1f))
                             }
                         }
                     }
@@ -486,14 +487,35 @@ fun PassengerHomeScreen(
             }
         }
         if (state.phoneConnected && state.quickPicks.isNotEmpty()) {
-            item { SectionTitle(copy.text("One-tap BitChord picks"), copy.text("Choose a saved search, then tap a result.")) }
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                    state.quickPicks.forEach { pick ->
-                        FilledTonalButton(onClick = { actions.onSearchQuickPick(pick) }) {
-                            Column {
-                                Text(pick.label, style = MaterialTheme.typography.labelLarge)
-                                Text(pick.query, style = MaterialTheme.typography.bodySmall)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(copy.text("Music picks"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val count = when {
+                            maxWidth >= 580.dp -> 3
+                            maxWidth >= 350.dp -> 2
+                            else -> 1
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            state.quickPicks.chunked(count).forEach { picks ->
+                                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    picks.forEach { pick ->
+                                        Card(
+                                            onClick = { actions.onSearchQuickPick(pick) },
+                                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                                            shape = RoundedCornerShape(18.dp),
+                                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                                        ) {
+                                            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(pick.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                                    Text(pick.query, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                                }
+                                                Text("↗", style = MaterialTheme.typography.titleLarge)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -528,16 +550,6 @@ private fun PassengerHomeHeader(
     compactHeight: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val timeFormat = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
-    var currentTime by remember { mutableStateOf(timeFormat.format(Date())) }
-    LaunchedEffect(timeFormat) {
-        while (true) {
-            val now = System.currentTimeMillis()
-            currentTime = timeFormat.format(Date(now))
-            delay(60_000L - now % 60_000L)
-        }
-    }
-
     val greeting = if (state.riderName.isBlank()) {
         copy.text("Welcome aboard")
     } else {
@@ -562,53 +574,41 @@ private fun PassengerHomeHeader(
             .joinToString(" · ")
     }.orEmpty()
 
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+    val night = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val sky = if (night) listOf(Color(0xFF142B41), Color(0xFF215265), Color(0xFF955C68))
+        else listOf(Color(0xFF124555), Color(0xFF15696F), Color(0xFFE79C73))
+    Column(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+            .background(Brush.horizontalGradient(sky))
+            .drawBehind {
+                val w = size.width
+                val h = size.height
+                drawCircle(Color(0xFFFFDEA5), minOf(h * .23f, w * .048f), Offset(w * .87f, h * .42f))
+                fun ridge(y: Float, tone: Color) {
+                    val path = Path().apply {
+                        moveTo(w * .54f, h)
+                        cubicTo(w * .70f, h * .91f, w * .73f, h * y, w * .85f, h * (y + .19f))
+                        quadraticTo(w * .93f, h * (y + .3f), w, h * y)
+                        lineTo(w, h)
+                        close()
+                    }
+                    drawPath(path, tone)
+                }
+                ridge(.38f, Color(0xFF336178))
+                ridge(.57f, Color(0xFF173E52))
+                ridge(.71f, Color(0xFF102E40))
+            }
+            .padding(horizontal = if (compactHeight) 14.dp else 22.dp, vertical = if (compactHeight) 6.dp else 20.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = if (compactHeight) 6.dp else 10.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = greeting,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.weight(1f).semantics { heading() },
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = currentTime,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-            Text(
-                text = welcomeDetail,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (weatherLine.isNotBlank()) {
-                Text(
-                    text = weatherLine,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+        Text(greeting, Modifier.fillMaxWidth(.77f).semantics { heading() }, color = Color.White,
+            style = if (compactHeight) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(welcomeDetail, Modifier.fillMaxWidth(.73f), color = Color.White,
+            style = MaterialTheme.typography.bodyMedium, maxLines = if (compactHeight) 1 else 2, overflow = TextOverflow.Ellipsis)
+        if (weatherLine.isNotBlank()) {
+            Text(weatherLine, Modifier.fillMaxWidth(.73f), color = Color.White, style = MaterialTheme.typography.labelMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -624,45 +624,47 @@ private data class HomeDashboardAction(
 private fun HomeDashboardCard(
     action: HomeDashboardAction,
     copy: PassengerScreenCopy,
-    compactHeight: Boolean,
+    tileHeight: Dp,
     modifier: Modifier,
 ) {
+    val (tone, hint) = when (action.labelKey) {
+        "Music" -> Color(0xFF38CEB4) to "Find a song"
+        "Comfort" -> Color(0xFFFFA661) to "Temperature & more"
+        "Karaoke" -> Color(0xFFBE96FF) to "Sing along"
+        "Games & breaks" -> Color(0xFF7AB7FF) to "Pick a game"
+        "Guest Wi-Fi" -> Color(0xFF59CADB) to "Connect your phone"
+        else -> Color(0xFF989FFF) to "Dim the screen"
+    }
+    val night = MaterialTheme.colorScheme.surface.luminance() < .5f
+    val ink = MaterialTheme.colorScheme.onSurface
+    val compact = tileHeight < 90.dp
     Card(
         onClick = action.onClick,
-        modifier = modifier.heightIn(min = if (compactHeight) 64.dp else 68.dp),
-        shape = MaterialTheme.shapes.large,
+        modifier = modifier.heightIn(min = tileHeight),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxSize().background(Brush.horizontalGradient(
+                listOf(tone.copy(alpha = if (night) .21f else .28f), tone.copy(alpha = .06f))
+            )).padding(horizontal = if (compact) 10.dp else 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 14.dp),
         ) {
-            if (action.iconResource != null) {
-                Icon(
-                    painter = painterResource(action.iconResource),
-                    contentDescription = null,
-                    modifier = Modifier.size(24.dp),
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-            } else if (action.glyph != null) {
-                Text(
-                    text = action.glyph,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                )
+            Box(Modifier.size(if (compact) 28.dp else 48.dp).background(tone, CircleShape), contentAlignment = Alignment.Center) {
+                val iconInk = Color(0xFF102132)
+                if (action.iconResource != null) {
+                    Icon(painterResource(action.iconResource), null, Modifier.size(24.dp), tint = iconInk)
+                } else {
+                    Text(action.glyph.orEmpty(), color = iconInk, fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                }
             }
-            Column(
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(
-                    text = copy.text(action.labelKey),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(copy.text(action.labelKey), color = ink,
+                    style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (!compact) Text(copy.text(hint), color = ink.copy(alpha = .82f), style = MaterialTheme.typography.bodyMedium)
             }
         }
     }

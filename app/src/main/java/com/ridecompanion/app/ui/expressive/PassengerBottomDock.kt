@@ -646,6 +646,7 @@ fun PassengerMediaSidePanel(
         contentAlignment = Alignment.CenterEnd,
     ) {
         val panelMaxHeight = (maxHeight - 16.dp).coerceAtLeast(0.dp)
+        val narrowPanel = maxWidth < 252.dp
         FrostedGlassSurface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -701,17 +702,21 @@ fun PassengerMediaSidePanel(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (state.compact || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.15f) {
+                                if (state.compact || narrowPanel || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.15f) {
                                     Column(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        NowPlayingArtwork(artwork = state.media.artwork, size = 72.dp)
+                                        state.media.artwork?.let { cover ->
+                                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                                NowPlayingArtwork(artwork = cover, size = 84.dp)
+                                            }
+                                        }
                                         NowPlayingDetails(
                                             title = title,
                                             artist = artist,
-                                            titleMaxLines = 3,
-                                            artistMaxLines = 3,
+                                            titleMaxLines = 2,
+                                            artistMaxLines = 2,
                                             modifier = Modifier.fillMaxWidth(),
                                         )
                                     }
