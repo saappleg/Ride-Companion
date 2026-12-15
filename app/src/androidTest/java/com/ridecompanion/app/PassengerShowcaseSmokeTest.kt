@@ -33,7 +33,7 @@ class PassengerShowcaseSmokeTest {
         device.executeShellCommand("wm density 160")
         device.setOrientationLeft()
         try {
-            launch("home")
+            launch("home", textScale = 1.45f)
             listOf("Music", "Comfort", "Karaoke", "Games & breaks", "Guest Wi-Fi", "Rest mode")
                 .forEach(::assertFullyVisible)
         } finally {
@@ -103,13 +103,13 @@ class PassengerShowcaseSmokeTest {
         assertFullyVisible("Reset timing")
     }
 
-    private fun launch(screen: String, offline: Boolean = false) {
+    private fun launch(screen: String, offline: Boolean = false, textScale: Float = 1f) {
         val context = instrumentation.targetContext
         val intent = Intent(context, LauncherPreviewActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             .putExtra(LauncherPreviewActivity.EXTRA_SCREEN, screen)
             .putExtra(LauncherPreviewActivity.EXTRA_DARK, false)
-            .putExtra(LauncherPreviewActivity.EXTRA_TEXT_SCALE, 1f)
+            .putExtra(LauncherPreviewActivity.EXTRA_TEXT_SCALE, textScale)
             .putExtra(LauncherPreviewActivity.EXTRA_OFFLINE, offline)
             .putExtra(LauncherPreviewActivity.EXTRA_LANGUAGE, "en")
         context.startActivity(intent)

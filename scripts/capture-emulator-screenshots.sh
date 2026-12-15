@@ -74,7 +74,7 @@ pull_launcher_shell_capture() {
 
 capture home-800x480-light home 800x480 false 1.0 false
 capture home-1024x600-large-text home 1024x600 false 1.4 false
-capture home-800x480-max-text home 800x480 false 1.8 false
+capture home-800x480-max-text home 800x480 false 1.45 false
 capture home-1280x800-dark home 1280x800 true 1.0 false
 capture home-1280x800-spanish home 1280x800 false 1.0 false es
 capture music-search-1280x800 music 1280x800 false 1.0 false
@@ -91,8 +91,9 @@ capture driver-console-480x800 driver 480x800 false 1.0 false
 capture driver-karaoke-settings-480x800 driver-connect 480x800 false 1.0 false
 capture driver-karaoke-timing-480x800 driver-connect 480x800 false 1.0 false en true
 
-# These three artifacts come from MainActivityResponsiveShellScreenshotTest, which launches
+# These captures come from MainActivityResponsiveShellScreenshotTest, which launches
 # MainActivity and screenshots its integrated tab content, responsive navigation, and media UI.
 pull_launcher_shell_capture launcher-shell-800x480-light
+pull_launcher_shell_capture launcher-shell-800x480-large-text
 pull_launcher_shell_capture launcher-shell-1024x600-dark
 pull_launcher_shell_capture launcher-shell-1024x600-large-text

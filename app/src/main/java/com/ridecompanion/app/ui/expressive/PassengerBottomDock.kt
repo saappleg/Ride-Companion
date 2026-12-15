@@ -464,13 +464,15 @@ fun PassengerCompactNowPlayingBar(
     actions: PassengerDockActions,
     modifier: Modifier = Modifier,
 ) {
-    val fontScale = LocalDensity.current.fontScale
     val title = if (state.phoneConnected) state.media.title.ifBlank { copy.emptyTrackTitle } else copy.musicOfflineLabel
     val artist = if (state.phoneConnected) state.media.artist.ifBlank { copy.emptyTrackArtist } else copy.offlineHint
     val artwork = state.media.artwork.takeIf { state.phoneConnected }
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val stacked = fontScale > 1.3f || maxWidth < 480.dp
+        // Landscape tablets have enough horizontal room for the compact controls even when
+        // passenger text is enlarged. Stacking them here steals the vertical space needed by
+        // the Home dashboard; only narrow portrait windows need the taller arrangement.
+        val stacked = maxWidth < 480.dp
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
@@ -582,6 +584,7 @@ private fun CompactNowPlayingControls(
             description = copy.previousTrackDescription,
             enabled = state.media.controlsEnabled,
             onClick = actions.onPrevious,
+            iconTint = MaterialTheme.colorScheme.onSurface,
         )
         PlaybackButton(
             painter = painterResource(if (state.media.isPlaying) R.drawable.ic_pause else R.drawable.ic_play_arrow),
@@ -595,6 +598,7 @@ private fun CompactNowPlayingControls(
             description = copy.nextTrackDescription,
             enabled = state.media.controlsEnabled,
             onClick = actions.onNext,
+            iconTint = MaterialTheme.colorScheme.onSurface,
         )
         Surface(
             onClick = actions.onOpenKaraoke,
@@ -1093,7 +1097,10 @@ private fun PlaybackButton(
     enabled: Boolean,
     onClick: () -> Unit,
     prominent: Boolean = false,
+    iconTint: Color? = null,
 ) {
+    val enabledTint = iconTint ?: DockColors.Text
+    val disabledTint = iconTint?.copy(alpha = 0.38f) ?: DockColors.Muted
     Surface(
         onClick = onClick,
         modifier = Modifier
@@ -1109,7 +1116,7 @@ private fun PlaybackButton(
             prominent -> DockColors.DisabledPlayButton
             else -> Color.Transparent
         },
-        contentColor = if (enabled) DockColors.Text else DockColors.Muted,
+        contentColor = if (enabled) enabledTint else disabledTint,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
     ) {
@@ -1118,7 +1125,7 @@ private fun PlaybackButton(
                 painter = painter,
                 contentDescription = null,
                 modifier = Modifier.size(if (prominent) 23.dp else 20.dp),
-                tint = if (enabled) DockColors.Text else DockColors.Muted,
+                tint = if (enabled) enabledTint else disabledTint,
             )
         }
     }

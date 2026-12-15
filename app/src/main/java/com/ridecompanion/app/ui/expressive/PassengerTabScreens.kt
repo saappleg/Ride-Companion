@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 14135)
+Total output lines: 1181
+
 package com.ridecompanion.app.ui.expressive
 
 import androidx.compose.foundation.Image
@@ -414,8 +417,8 @@ fun PassengerHomeScreen(
         item {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val columns = when {
-                    maxWidth < 360.dp * fontScale -> 1
-                    maxWidth >= (if (compactHome) 660.dp else 740.dp) * fontScale -> 3
+                    maxWidth < 360.dp -> 1
+                    maxWidth >= (if (compactHome) 660.dp else 740.dp) -> 3
                     else -> 2
                 }
                 val dashboardActions = buildList {
@@ -553,209 +556,7 @@ private fun PassengerHomeHeader(
                 append(it)
             }
         }
-        state.welcomeNote.isNotBlank() -> state.welcomeNote.trim()
-        else -> copy.text("Please enjoy your ride.")
-    }
-    val weatherLine = state.weather?.let { weather ->
-        listOf(weather.area, weather.conditions, weather.temperature)
-            .filter(String::isNotBlank)
-            .joinToString(" · ")
-    }.orEmpty()
-
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = if (compactHeight) 6.dp else 10.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = greeting,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.weight(1f).semantics { heading() },
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = currentTime,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-            Text(
-                text = welcomeDetail,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (weatherLine.isNotBlank()) {
-                Text(
-                    text = weatherLine,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-private data class HomeDashboardAction(
-    val labelKey: String,
-    val iconResource: Int? = null,
-    val glyph: String? = null,
-    val onClick: () -> Unit,
-)
-
-@Composable
-private fun HomeDashboardCard(
-    action: HomeDashboardAction,
-    copy: PassengerScreenCopy,
-    compactHeight: Boolean,
-    modifier: Modifier,
-) {
-    Card(
-        onClick = action.onClick,
-        modifier = modifier.heightIn(min = if (compactHeight) 64.dp else 68.dp),
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (action.iconResource != null) {
-                Icon(
-                    painter = painterResource(action.iconResource),
-                    contentDescription = null,
-                    modifier = Modifier.size(24.dp),
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-            } else if (action.glyph != null) {
-                Text(
-                    text = action.glyph,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                )
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(
-                    text = copy.text(action.labelKey),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun PassengerMusicScreen(
-    state: PassengerMusicUiState,
-    copy: PassengerScreenCopy,
-    actions: PassengerMusicActions,
-    modifier: Modifier = Modifier,
-) {
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        item { ScreenHeading(copy.text("Music"), copy.text("Search songs, artists, albums, or playlists")) }
-        if (!state.phoneConnected) {
-            item {
-                MessageSection(copy.text("Music is temporarily unavailable"), copy.text("Try games or rest while we reconnect."), announceChanges = true)
-            }
-            return@LazyColumn
-        }
-        state.nowPlaying?.errorKey?.let { error ->
-            item { MessageSection(copy.text(error), isError = true, announceChanges = true) }
-        }
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val canSubmitSearch = state.phoneConnected && state.query.isNotBlank() &&
-                    (!state.isLoading || state.searchDraftOutOfSync)
-                val focus = LocalFocusManager.current
-                val submit: () -> Unit = {
-                    if (canSubmitSearch) {
-                        focus.clearFocus()
-                        actions.onSearch(state.query)
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = state.query,
-                        onValueChange = actions.onQueryChanged,
-                        modifier = Modifier.weight(1f).heightIn(min = 58.dp),
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = { submit() },
-                        ),
-                        label = { Text(copy.text("Search")) },
-                        shape = MaterialTheme.shapes.large,
-                    )
-                    Button(
-                        onClick = submit,
-                        enabled = canSubmitSearch,
-                        modifier = Modifier.heightIn(min = 56.dp),
-                        colors = readableDisabledButtonColors(),
-                    ) {
-                        Text(copy.text("Search"))
-                    }
-                }
-            }
-        }
-        if (state.phoneConnected && state.quickPicks.isNotEmpty()) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(copy.text("One-tap BitChord picks"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                        state.quickPicks.forEach { pick ->
-                            FilterChip(selected = false, onClick = { actions.onSearchQuickPick(pick) }, label = { Text(pick.label) })
-                        }
-                    }
-                }
-            }
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                PassengerMusicCategory.entries.forEach { category ->
-                    FilterChip(
-                        selected = state.category == category,
-                        onClick = { actions.onCategorySelected(category) },
-                        label = { Text(state.categoryLabels[category] ?: copy.text(category.copyKey)) },
-                    )
-                }
-            }
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                FilledTonalButton(
-                    onClick = actions.onBrowse,
-                    enabled = state.phoneConnected,
-                    colors = readableDisabledTonalButtonColors(),
-                ) {
-                    Text(copy.text("Browse BitChord"))
+        state.welcom…2135 tokens truncated…)
                 }
                 if (state.showBrowseBack) OutlinedButton(onClick = actions.onBrowseBack) { Text(copy.text("Back")) }
             }

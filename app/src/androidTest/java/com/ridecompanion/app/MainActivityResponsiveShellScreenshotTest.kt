@@ -85,6 +85,14 @@ class MainActivityResponsiveShellScreenshotTest {
             expectCompactNavigation = true,
         )
         captureShell(
+            name = "launcher-shell-800x480-large-text",
+            width = 800,
+            height = 480,
+            appearance = "light",
+            textScaleLevel = 2,
+            expectCompactNavigation = true,
+        )
+        captureShell(
             name = "launcher-shell-1024x600-dark",
             width = 1024,
             height = 600,
@@ -146,7 +154,12 @@ class MainActivityResponsiveShellScreenshotTest {
             val nowPlaying = findDescription("Golden Hour. JVKE. Open playback controls")
             val mediaBounds = nowPlaying.visibleBounds
             assertTrue("Now-playing media surface is clipped: $mediaBounds", mediaBounds.width() > 0 && mediaBounds.height() > 0)
-            assertTrue("Playback control is absent from the media surface", device.wait(Until.hasObject(By.desc("Pause music")), 5_000))
+            listOf("Previous track", "Pause music", "Next track").forEach { description ->
+                val control = device.wait(Until.findObject(By.desc(description)), 5_000)
+                assertNotNull("Playback control is absent from the media surface: $description", control)
+                val bounds = requireNotNull(control).visibleBounds
+                assertTrue("Playback target is too small for $description: $bounds", bounds.width() >= 48 && bounds.height() >= 48)
+            }
 
             if (expectCompactNavigation) {
                 assertTrue("Expected bottom navigation in compact layout: $navBounds", navBounds.top > height * 0.70f)
@@ -156,6 +169,11 @@ class MainActivityResponsiveShellScreenshotTest {
                 assertTrue("Expected the media panel on the right: $mediaBounds", mediaBounds.left > width * 0.65f)
             }
             assertTrue("Navigation destination is outside the screen: $navBounds", navBounds.left >= 0 && navBounds.right <= width && navBounds.top >= 0 && navBounds.bottom <= height)
+
+            if (width == 800 && textScaleLevel == 2) {
+                listOf("Music", "Comfort", "Karaoke", "Games & breaks", "Rest mode")
+                    .forEach(::assertFullyVisible)
+            }
 
             val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot()) {
                 "Android could not capture $name"
