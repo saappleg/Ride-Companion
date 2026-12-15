@@ -25,7 +25,7 @@ android {
     defaultConfig {
         applicationId = "com.ridecompanion.app"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 85
         versionName = "0.5.79"
     }
