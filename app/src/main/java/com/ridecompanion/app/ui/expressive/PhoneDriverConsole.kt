@@ -24,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Surface
@@ -61,6 +62,7 @@ data class PhoneDriverConsoleState(
     val currentRiderName: String = "",
     val liveUpdateStatus: String = "",
     val liveUpdateLabel: String = "",
+    val karaokeSyncAdjustmentMs: Int = 0,
 )
 
 data class PhoneDriverConsoleActions(
@@ -76,6 +78,8 @@ data class PhoneDriverConsoleActions(
     val onEditMusicPicks: () -> Unit,
     val onEditLocalGuide: () -> Unit,
     val onRefreshWeather: () -> Unit,
+    val onKaraokeSyncAdjustmentChanged: (Int) -> Unit,
+    val onResetKaraokeSyncAdjustment: () -> Unit,
 )
 
 fun interface PhoneConsoleCopy {
@@ -98,8 +102,11 @@ fun PhoneDriverConsole(
     copy: PhoneConsoleCopy,
     actions: PhoneDriverConsoleActions,
     modifier: Modifier = Modifier,
+    initialSection: String = "OVERVIEW",
 ) {
-    var selectedSection by rememberSaveable { mutableStateOf(PhoneConsoleSection.OVERVIEW) }
+    var selectedSection by rememberSaveable(initialSection) {
+        mutableStateOf(PhoneConsoleSection.entries.firstOrNull { it.name == initialSection.uppercase() } ?: PhoneConsoleSection.OVERVIEW)
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -307,6 +314,44 @@ private fun ColumnScope.ConnectPage(
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
         ) {
             Text(copy.text("Start / retry phone bridge"))
+        }
+    }
+
+    ConsoleSection(
+        title = copy.text("Karaoke lyric timing"),
+        description = copy.text("Adjust when tablet lyrics appear to match the audio heard through the head unit."),
+    ) {
+        Text(
+            copy.text("For timed lyrics, enable synced lyrics in BitChord on the OnePlus 13. Audio continues through Android Auto."),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        val adjustment = state.karaokeSyncAdjustmentMs.coerceIn(-1_500, 1_500)
+        val amount = when {
+            adjustment > 0 -> "+${adjustment} ms · ${copy.text("Later")}"
+            adjustment < 0 -> "${adjustment} ms · ${copy.text("Earlier")}"
+            else -> "0 ms · ${copy.text("Default")}"
+        }
+        Text(amount, style = MaterialTheme.typography.titleMedium)
+        Slider(
+            value = adjustment.toFloat(),
+            onValueChange = { actions.onKaraokeSyncAdjustmentChanged(it.toInt()) },
+            valueRange = -1_500f..1_500f,
+            steps = 29,
+            modifier = Modifier.fillMaxWidth().semantics {
+                contentDescription = copy.text("Karaoke lyric timing")
+            },
+        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(copy.text("Earlier"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(copy.text("Later"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        TextButton(
+            onClick = actions.onResetKaraokeSyncAdjustment,
+            enabled = adjustment != 0,
+            modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+            Text(copy.text("Reset timing"))
         }
     }
 

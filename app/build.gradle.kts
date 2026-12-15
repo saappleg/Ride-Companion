@@ -26,8 +26,9 @@ android {
         applicationId = "com.ridecompanion.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 85
-        versionName = "0.5.79"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        versionCode = 86
+        versionName = "0.5.80"
     }
 
 
@@ -100,4 +101,7 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20261213")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
 }

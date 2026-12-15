@@ -8,6 +8,7 @@ import android.app.TimePickerDialog
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
+import android.content.res.Configuration
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
@@ -56,6 +57,8 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.compose.runtime.getValue
@@ -64,6 +67,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
@@ -71,6 +75,8 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Density
 import com.ridecompanion.app.ui.expressive.PassengerMediaSidePanel
+import com.ridecompanion.app.ui.expressive.PassengerCompactNavigationBar
+import com.ridecompanion.app.ui.expressive.PassengerCompactNowPlayingBar
 import com.ridecompanion.app.ui.expressive.PassengerKaraokeActions
 import com.ridecompanion.app.ui.expressive.PassengerKaraokeCopy
 import com.ridecompanion.app.ui.expressive.PassengerKaraokeOverlay
@@ -111,6 +117,8 @@ import com.ridecompanion.app.ui.expressive.PassengerScreenCopy
 import com.ridecompanion.app.ui.expressive.PassengerTab
 import com.ridecompanion.app.ui.expressive.PassengerWeatherDetail
 import com.ridecompanion.app.ui.expressive.PassengerWeatherUi
+import com.ridecompanion.app.ui.expressive.PassengerWifiScreen
+import com.ridecompanion.app.ui.expressive.PassengerWifiUiState
 import com.ridecompanion.app.ui.expressive.PhoneConsoleCopy
 import com.ridecompanion.app.ui.expressive.PhoneDriverConsole
 import com.ridecompanion.app.ui.expressive.PhoneDriverConsoleActions
@@ -171,7 +179,12 @@ class MainActivity : ComponentActivity() {
     private var catalogHasMore = false
     private var musicSearchDraft = ""
     private var pendingMusicSelectionTitle: String? = null
-    private var pendingMusicSelectionWasCurrentTrack = false
+    private var pendingMusicSelectionRequestId: String? = null
+    private var pendingMusicSelectionMediaId: String? = null
+    private val pendingPlaybackSelection = PendingPlaybackSelection()
+    private var lastBleConnectionGeneration = -1L
+    private var lastArtworkRecoveryAtMs = 0L
+    private var lastKaraokeRecoveryAtMs = 0L
     private var musicSelectionMessage: String? = null
     private val pendingQueueRequests = linkedMapOf<String, Runnable>()
     private val musicSelectionTimeout = Runnable {
@@ -364,7 +377,7 @@ class MainActivity : ComponentActivity() {
     private var quietButton: Button? = null
     private var homeQuietButton: Button? = null
     private var quietStatusView: TextView? = null
-    private var quietForRide = false
+    private var adsPausedForRide = false
     private val legacyPixelWord = Regex("\\bPixel\\b", RegexOption.IGNORE_CASE)
     private var musicAvailable = false
     private var weatherAreaValue = ""
@@ -413,6 +426,20 @@ class MainActivity : ComponentActivity() {
         },
         ThreadPoolExecutor.AbortPolicy(),
     )
+    private val trackArtworkExecutor = ThreadPoolExecutor(
+        1,
+        1,
+        0L,
+        TimeUnit.MILLISECONDS,
+        ArrayBlockingQueue<Runnable>(1),
+        ThreadFactory { task ->
+            Thread(task, "RideCompanion-Now-Playing-Artwork").apply {
+                priority = Thread.NORM_PRIORITY
+                isDaemon = true
+            }
+        },
+        ThreadPoolExecutor.DiscardOldestPolicy(),
+    )
     @Volatile
     private var catalogArtworkGeneration = 0
     private val pixelResetStatusReceiver = object : BroadcastReceiver() {
@@ -453,7 +480,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     private val idleScreensaver = Runnable {
-        if (isTablet && !isFinishing && !karaokeMode && !quietForRide && loadAdUris().isNotEmpty()) {
+        if (isTablet && !isFinishing && !karaokeMode && !adsPausedForRide && loadAdUris().isNotEmpty()) {
             startActivity(Intent(this, AdScreensaverActivity::class.java))
         }
     }
@@ -548,7 +575,7 @@ class MainActivity : ComponentActivity() {
             if (prefs.getBoolean("large_passenger_text", false)) 1 else 0,
         ).coerceIn(0, 2)
         driverProfileValues = DRIVER_PROFILE_KEYS.associateWith { key -> prefs.getString(key, "").orEmpty() }
-        quietForRide = prefs.getBoolean("quiet_for_ride", false)
+        adsPausedForRide = prefs.getBoolean("ads_paused_for_ride", prefs.getBoolean("quiet_for_ride", false))
         expressiveDriverReply = prefs.getString(PREF_LAST_DRIVER_REPLY_TEXT, "").orEmpty()
         loadFreshWeather(prefs)
         loadExpressiveProfilePhoto()
@@ -557,7 +584,10 @@ class MainActivity : ComponentActivity() {
         passengerRoot = previewRoot
         setContentView(buildPhoneTabletPreviewShell(previewRoot))
         applyTabletFullscreen()
-        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+        window.setSoftInputMode(
+            android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+        )
         previewRoot.isFocusableInTouchMode = true
         previewRoot.requestFocus()
     }
@@ -601,13 +631,16 @@ class MainActivity : ComponentActivity() {
             if (prefs.getBoolean("large_passenger_text", false)) 1 else 0,
         ).coerceIn(0, 2)
         loadFreshWeather(prefs)
-        quietForRide = prefs.getBoolean("quiet_for_ride", false)
+        adsPausedForRide = prefs.getBoolean("ads_paused_for_ride", prefs.getBoolean("quiet_for_ride", false))
         expressiveDriverReply = prefs.getString(PREF_LAST_DRIVER_REPLY_TEXT, "").orEmpty()
         loadExpressiveProfilePhoto()
         passengerRoot = buildPassengerScreen()
         setContentView(passengerRoot)
         applyTabletFullscreen()
-        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+        window.setSoftInputMode(
+            android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+        )
         passengerRoot?.isFocusableInTouchMode = true
         passengerRoot?.requestFocus()
         applySavedBrightness()
@@ -628,12 +661,17 @@ class MainActivity : ComponentActivity() {
             setPadding(dp(8), dp(8), dp(8), dp(8))
             setBackgroundColor(backgroundColor(PAGE))
         }
-        tabContentHost = FrameLayout(this).apply {
+        val contentHost = FrameLayout(this).apply {
             setBackgroundColor(backgroundColor(PAGE))
             clipToPadding = false
         }
+        tabContentHost = contentHost
 
-        val compact = !phoneTabletPreviewMode && resources.configuration.screenWidthDp < 900
+        val compact = !phoneTabletPreviewMode && (
+            resources.configuration.screenWidthDp < 900 ||
+                resources.configuration.screenHeightDp < 520 ||
+                (resources.configuration.screenWidthDp < 1120 && PassengerDisplaySettings.textScale(this) >= 1.4f)
+            )
         compactPassengerTabs = compact
         val sidePanelWidthDp = when {
             phoneTabletPreviewMode -> 216
@@ -677,7 +715,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        contentFrame.addView(sideRail, FrameLayout.LayoutParams(dp(72), -1, Gravity.START or Gravity.TOP))
+        if (!compact) {
+            contentFrame.addView(sideRail, FrameLayout.LayoutParams(dp(104), -1, Gravity.START or Gravity.TOP))
+        }
         val mediaPanel = ComposeView(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
@@ -720,10 +760,7 @@ class MainActivity : ComponentActivity() {
                                     onTextSize = { if (!phoneTabletPreviewMode) cyclePassengerTextScale() },
                                     onLanguage = { if (!phoneTabletPreviewMode) choosePassengerLanguage() },
                                     onRestMode = {
-                                        if (!phoneTabletPreviewMode) {
-                                            setQuietForRide(true)
-                                            startActivity(Intent(this@MainActivity, RestModeActivity::class.java))
-                                        }
+                                        if (!phoneTabletPreviewMode) startActivity(Intent(this@MainActivity, RestModeActivity::class.java))
                                     },
                                 ),
                                 modifier = Modifier.fillMaxSize(),
@@ -733,17 +770,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        contentFrame.addView(tabContentHost, FrameLayout.LayoutParams(-1, -1).apply {
-            marginStart = dp(80)
-            marginEnd = dp(sidePanelWidthDp + 16)
+        contentFrame.addView(contentHost, FrameLayout.LayoutParams(-1, -1).apply {
+            marginStart = if (compact) 0 else dp(112)
+            marginEnd = if (compact) 0 else dp(sidePanelWidthDp + 16)
         })
-        contentFrame.addView(mediaPanel, FrameLayout.LayoutParams(
-            dp(sidePanelWidthDp),
-            -1,
-            Gravity.END or Gravity.TOP,
-        ).apply {
-            marginEnd = dp(8)
-        })
+        if (!compact) {
+            contentFrame.addView(mediaPanel, FrameLayout.LayoutParams(
+                dp(sidePanelWidthDp),
+                -1,
+                Gravity.END or Gravity.TOP,
+            ).apply {
+                marginEnd = dp(8)
+            })
+        }
         karaokeOverlayView = ComposeView(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
             visibility = if (karaokeMode) View.VISIBLE else View.GONE
@@ -780,7 +819,115 @@ class MainActivity : ComponentActivity() {
         }
         contentFrame.addView(karaokeOverlayView, FrameLayout.LayoutParams(-1, -1))
         shell.addView(contentFrame, LinearLayout.LayoutParams(-1, 0, 1f))
-        tabNavigationBar = null
+        val compactMediaBar = ComposeView(this).apply {
+            visibility = if (compact) View.VISIBLE else View.GONE
+            setBackgroundColor(Color.TRANSPARENT)
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            contentDescription = tr("Now playing and playback controls")
+            setContent {
+                val revision = expressiveRevision.intValue
+                if (revision >= 0) {
+                    val media = PassengerDockMediaState(
+                        title = tr(currentTrackTitle),
+                        artist = tr(currentTrackArtist),
+                        artwork = currentTrackArtworkBitmap?.takeIf { !it.isRecycled }?.asImageBitmap(),
+                        isPlaying = currentTrackPlaying,
+                        controlsEnabled = playerConnected && musicAvailable && !phoneTabletPreviewMode,
+                    )
+                    val baseDensity = LocalDensity.current
+                    val textScale = PassengerDisplaySettings.textScale(this@MainActivity)
+                    CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, baseDensity.fontScale * textScale)) {
+                        RideCompanionExpressiveTheme(isDark = PassengerDisplaySettings.isNightMode(this@MainActivity)) {
+                            PassengerCompactNowPlayingBar(
+                                state = PassengerDockState(
+                                    media = media,
+                                    isNightMode = PassengerDisplaySettings.isNightMode(this@MainActivity),
+                                    languageCode = currentLanguageCode(),
+                                    compact = true,
+                                    phoneConnected = playerConnected,
+                                ),
+                                copy = expressiveDockCopy(),
+                                actions = PassengerDockActions(
+                                    onOpenMediaControls = { if (!phoneTabletPreviewMode) showMediaPopup() },
+                                    onOpenKaraoke = { if (!phoneTabletPreviewMode) setKaraokeMode(true) },
+                                    onPrevious = { if (!phoneTabletPreviewMode) sendControl("previous") },
+                                    onTogglePlayback = { if (!phoneTabletPreviewMode) sendControl("toggle") },
+                                    onNext = { if (!phoneTabletPreviewMode) sendControl("next") },
+                                    onBrightnessNight = { if (!phoneTabletPreviewMode) showBrightnessPicker() },
+                                    onTextSize = { if (!phoneTabletPreviewMode) cyclePassengerTextScale() },
+                                    onLanguage = { if (!phoneTabletPreviewMode) choosePassengerLanguage() },
+                                    onRestMode = { if (!phoneTabletPreviewMode) startActivity(Intent(this@MainActivity, RestModeActivity::class.java)) },
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        shell.addView(compactMediaBar, LinearLayout.LayoutParams(-1, -2).apply {
+            marginStart = dp(8)
+            marginEnd = dp(8)
+            bottomMargin = dp(4)
+        })
+
+        val compactNavigation = ComposeView(this).apply {
+            visibility = if (compact) View.VISIBLE else View.GONE
+            setBackgroundColor(Color.TRANSPARENT)
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val revision = expressiveRevision.intValue
+                if (revision >= 0) {
+                    val baseDensity = LocalDensity.current
+                    val textScale = PassengerDisplaySettings.textScale(this@MainActivity)
+                    CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, baseDensity.fontScale * textScale)) {
+                        RideCompanionExpressiveTheme(isDark = PassengerDisplaySettings.isNightMode(this@MainActivity)) {
+                            PassengerCompactNavigationBar(
+                                state = PassengerSideRailState(
+                                    selectedTab = dockTabFor(activePassengerTab),
+                                    phoneConnected = playerConnected,
+                                    driverSettingsEnabled = !phoneTabletPreviewMode,
+                                ),
+                                copy = expressiveSideRailCopy(),
+                                onTabSelected = { selected -> showPassengerTab(passengerTabName(selected)) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        tabNavigationBar = compactNavigation
+        tabItemsContainer = null
+        shell.addView(compactNavigation, LinearLayout.LayoutParams(-1, -2).apply {
+            marginStart = dp(8)
+            marginEnd = dp(8)
+            bottomMargin = dp(8)
+        })
+
+        ViewCompat.setOnApplyWindowInsetsListener(shell) { _, insets ->
+            val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
+            if (compact) {
+                compactMediaBar.visibility = if (imeVisible) View.GONE else View.VISIBLE
+                compactNavigation.visibility = if (imeVisible) View.GONE else View.VISIBLE
+            } else {
+                sideRail.visibility = if (imeVisible) View.GONE else View.VISIBLE
+                mediaPanel.visibility = if (imeVisible) View.GONE else View.VISIBLE
+                compactMediaBar.visibility = View.GONE
+                compactNavigation.visibility = View.GONE
+            }
+            (contentHost.layoutParams as? FrameLayout.LayoutParams)?.let { params ->
+                val sideMargin = if (compact || imeVisible) 0 else dp(112)
+                val mediaMargin = if (compact || imeVisible) 0 else dp(sidePanelWidthDp + 16)
+                if (params.marginStart != sideMargin || params.marginEnd != mediaMargin) {
+                    params.marginStart = sideMargin
+                    params.marginEnd = mediaMargin
+                    contentHost.layoutParams = params
+                }
+            }
+            insets
+        }
+        ViewCompat.requestApplyInsets(shell)
 
         tabPageBuilders["Home"] = { listOf(buildExpressivePage("Home")) }
         tabPageBuilders["Music"] = { listOf(buildExpressivePage("Music")) }
@@ -1093,15 +1240,23 @@ class MainActivity : ComponentActivity() {
                                         searchMusic(pick.query)
                                     }
                                 },
-                                onToggleQuietMode = {
-                                    if (!phoneTabletPreviewMode) setQuietForRide(!quietForRide)
+                                onToggleAdsPaused = {
+                                    if (!phoneTabletPreviewMode) setAdsPausedForRide(!adsPausedForRide)
                                 },
-                                onOpenRestMode = {
-                                    if (!phoneTabletPreviewMode) {
-                                        setQuietForRide(true)
-                                        startActivity(Intent(this@MainActivity, RestModeActivity::class.java))
+                                onQuickComfortRequest = { request ->
+                                    if (!phoneTabletPreviewMode && pendingRequestId == null) {
+                                        val message = when (request) {
+                                            "Cooler", "Warmer" -> "Cabin temperature: $request"
+                                            else -> request
+                                        }
+                                        sendRiderRequest(message, isPreferences = false)
+                                        updateExpressiveScreens()
                                     }
                                 },
+                                onOpenRestMode = {
+                                    if (!phoneTabletPreviewMode) startActivity(Intent(this@MainActivity, RestModeActivity::class.java))
+                                },
+                                onOpenKaraoke = { if (!phoneTabletPreviewMode) setKaraokeMode(true) },
                                 onOpenWifi = { if (!phoneTabletPreviewMode) showWifiShareDialog() },
                             ),
                             modifier = Modifier.fillMaxSize(),
@@ -1721,7 +1876,7 @@ class MainActivity : ComponentActivity() {
         closeDescription = tr("Close karaoke"),
         loading = tr("Looking for synced lyrics…"),
         unavailable = tr("Synced lyrics are not available for this song."),
-        setupHint = tr("Enable synced lyrics in BitChord on the OnePlus 13."),
+        setupHint = tr("Your driver can check the synced lyrics setup."),
         reconnect = tr("Reconnect the phone to resume lyrics."),
         retryLabel = tr("Try again"),
         lineSynced = tr("Line synced"),
@@ -1785,8 +1940,9 @@ class MainActivity : ComponentActivity() {
             ).orEmpty(),
             welcomeNote = prefs.getString("driver_note", "").orEmpty(),
             musicConnected = playerConnected && musicAvailable,
-            quietMode = quietForRide,
-            adsPaused = quietForRide,
+            quietMode = false,
+            adsPaused = adsPausedForRide,
+            quickRequestsSending = pendingRequestId != null,
             quickPicks = picks,
             localRecommendations = recommendations,
             weather = weather,
@@ -2346,7 +2502,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         try {
-            catalogArtworkExecutor.execute {
+            trackArtworkExecutor.execute {
                 if (generation != trackArtworkGeneration) return@execute
                 val bitmap = decodeCatalogArtwork(encoded, targetSizeDp = 160) ?: run {
                     runOnUiThread { if (generation == trackArtworkGeneration) currentTrackArtwork = "" }
@@ -2468,14 +2624,13 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        homeQuietButton = secondaryButton(if (quietForRide) "Quiet mode on" else "Pause ads this ride") {
-            setQuietForRide(!quietForRide)
+        homeQuietButton = secondaryButton(if (adsPausedForRide) "Ads paused" else "Pause ads this ride") {
+            setAdsPausedForRide(!adsPausedForRide)
         }.apply {
-            contentDescription = tr(if (quietForRide) "Quiet mode on" else "Pause ads this ride")
+            contentDescription = tr(if (adsPausedForRide) "Ads paused" else "Pause ads this ride")
         }
         rideActions.addView(homeQuietButton, LinearLayout.LayoutParams(0, dp(50), 1f))
         rideActions.addView(secondaryButton("Rest mode") {
-            setQuietForRide(true)
             startActivity(Intent(this, RestModeActivity::class.java))
         }, LinearLayout.LayoutParams(0, dp(50), 1f).apply { marginStart = dp(10) })
         content.addView(rideActions, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(12) })
@@ -3448,14 +3603,13 @@ class MainActivity : ComponentActivity() {
     private fun buildRestPanel(): View {
         val card = panel()
         card.addView(sectionHeading("Need a quiet moment?", "Dim the screen for a break. Tap it to come back."))
-        quietButton = secondaryButton(if (quietForRide) "Quiet mode on" else "Pause ads this ride") {
-            setQuietForRide(!quietForRide)
+        quietButton = secondaryButton(if (adsPausedForRide) "Ads paused" else "Pause ads this ride") {
+            setAdsPausedForRide(!adsPausedForRide)
         }
         card.addView(quietButton, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(11) })
-        quietStatusView = text(quietStatusText(), 12f, MUTED).apply { setPadding(0, dp(5), 0, dp(2)) }
+        quietStatusView = text(adsPauseStatusText(), 12f, MUTED).apply { setPadding(0, dp(5), 0, dp(2)) }
         card.addView(quietStatusView)
         card.addView(secondaryButton("Rest mode") {
-            setQuietForRide(true)
             startActivity(Intent(this, RestModeActivity::class.java))
         },
             LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(8) })
@@ -3921,7 +4075,7 @@ class MainActivity : ComponentActivity() {
 
     private fun resetIdleTimer() {
         idleHandler.removeCallbacks(idleScreensaver)
-        if (!isTablet || passengerRoot == null || isFinishing || karaokeMode || quietForRide) return
+        if (!isTablet || passengerRoot == null || isFinishing || karaokeMode || adsPausedForRide) return
         val minutes = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).getInt("screensaver_idle_minutes", 5).coerceIn(1, 60)
         idleHandler.postDelayed(idleScreensaver, minutes * 60_000L)
     }
@@ -4009,6 +4163,24 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!isTablet || phoneTabletPreviewMode || passengerRoot == null) return
+        val imeWasVisible = ViewCompat.getRootWindowInsets(passengerRoot!!)
+            ?.isVisible(WindowInsetsCompat.Type.ime()) == true
+        mediaPopup?.dismiss()
+        passengerRoot?.let(::disposePassengerCompositions)
+        passengerRoot = buildPassengerScreen()
+        setContentView(passengerRoot)
+        applyTabletFullscreen()
+        window.setSoftInputMode(
+            android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+        )
+        if (!imeWasVisible) passengerRoot?.clearFocus()
+        applySavedBrightness()
+        ViewCompat.requestApplyInsets(passengerRoot!!)
     }
 
     override fun onStart() {
@@ -4321,8 +4493,35 @@ class MainActivity : ComponentActivity() {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             val data = try { JSONObject(raw) } catch (_: Exception) { return@runOnUiThread }
+            val bleGeneration = data.optLong("bleGeneration", -1L)
+            if (bleGeneration >= 0L) {
+                if (bleGeneration < lastBleConnectionGeneration) return@runOnUiThread
+                if (bleGeneration > lastBleConnectionGeneration) {
+                    val wasConnectedGeneration = lastBleConnectionGeneration >= 0L
+                    lastBleConnectionGeneration = bleGeneration
+                    playbackCursor.reset()
+                    karaokeSnapshot = KaraokeSnapshot()
+                    if (wasConnectedGeneration && pendingMusicSelectionTitle != null) {
+                        finishMusicSelection("The phone reconnected before confirming that song. Please try again.")
+                    }
+                }
+            }
             when (data.optString("kind")) {
                 "driverCommand" -> if (isTablet) handleDriverCommand(data)
+                "transferRecoveryNeeded" -> {
+                    if (!playerConnected) return@runOnUiThread
+                    val now = SystemClock.elapsedRealtime()
+                    when (data.optString("transferKind")) {
+                        "playerArtwork" -> if (now - lastArtworkRecoveryAtMs >= 5_000L) {
+                            lastArtworkRecoveryAtMs = now
+                            tabletBleClient?.send(BridgeProtocol.command("refreshPlayback"))
+                        }
+                        "karaoke" -> if (karaokeMode && karaokeSubscribed && now - lastKaraokeRecoveryAtMs >= 5_000L) {
+                            lastKaraokeRecoveryAtMs = now
+                            tabletBleClient?.send(BridgeProtocol.command("refreshKaraoke"))
+                        }
+                    }
+                }
                 "musicPicks" -> if (isTablet) renderMusicPicks(data)
                 "localGuide" -> if (isTablet) renderLocalGuide(data)
                 "driverReply" -> if (isTablet) {
@@ -4350,7 +4549,9 @@ class MainActivity : ComponentActivity() {
                     val riderMessage = if (isBluetoothConnectionError(message)) {
                         "Music is unavailable right now. Please let your driver know."
                     } else passengerMusicError(message)
-                    if (pendingMusicSelectionTitle != null) finishMusicSelection(riderMessage)
+                    if (pendingMusicSelectionTitle != null && isBluetoothConnectionError(message)) {
+                        finishMusicSelection(riderMessage)
+                    }
                     if (isTablet && isBluetoothConnectionError(message)) {
                         getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
                             .putString("tablet_pixel_last_error", message)
@@ -4391,6 +4592,37 @@ class MainActivity : ComponentActivity() {
                         "That song couldn't be added to the queue. Ask your driver if it keeps happening."
                     }
                     showQueueFeedback(resultMessage, notify = true)
+                }
+                "selectionResult" -> {
+                    val requestId = data.optString("requestId")
+                    val mediaId = data.optString("selectionMediaId")
+                    if (data.optBoolean("succeeded") &&
+                        requestId == pendingMusicSelectionRequestId &&
+                        mediaId == pendingMusicSelectionMediaId
+                    ) {
+                        val snapshot = data.optJSONObject("playbackSnapshot")
+                        if (snapshot != null) {
+                            renderPlayerState(
+                                JSONObject(snapshot.toString())
+                                    .put("kind", "player")
+                                    .toString(),
+                            )
+                        } else {
+                            tabletBleClient?.send(BridgeProtocol.command("refreshPlayback"))
+                        }
+                    } else if (!data.optBoolean("succeeded") &&
+                        requestId == pendingMusicSelectionRequestId &&
+                        mediaId == pendingMusicSelectionMediaId
+                    ) {
+                        finishMusicSelection(data.optString("message").ifBlank {
+                            "That song couldn't start. Try another selection or ask your driver."
+                        })
+                    } else if (data.optBoolean("succeeded")) {
+                        // A retry may arrive after the matching player snapshot already
+                        // completed and cleared its pending UI state. Acknowledge it without
+                        // allowing an older selection snapshot to replace newer playback.
+                        acknowledgeMusicSelection(requestId, mediaId)
+                    }
                 }
                 "passengerInfo" -> {
                     val name = data.optString("driverName").ifBlank { "Your driver" }
@@ -4475,11 +4707,27 @@ class MainActivity : ComponentActivity() {
                         positionMs = data.optLong("positionMs", karaokeSnapshot.positionMs).coerceAtLeast(0L),
                         sampledAtElapsedRealtimeMs = SystemClock.elapsedRealtime(),
                         isPlaying = data.optBoolean("isPlaying"),
+                        playbackSpeed = data.optDouble("playbackSpeed", karaokeSnapshot.playbackSpeed.toDouble())
+                            .toFloat().takeIf { it.isFinite() }?.coerceIn(0.1f, 8f) ?: 1f,
+                        syncAdjustmentMs = data.optInt("syncAdjustmentMs", karaokeSnapshot.syncAdjustmentMs)
+                            .coerceIn(-1_500, 1_500),
                     )
                 }
                 "player" -> {
                     val connected = data.optBoolean("connected")
                     val statusMessage = data.optString("message").takeIf(String::isNotBlank)
+                    val versioned = data.has("revision") && data.has("track") && data.has("available")
+                    val hasPlaybackSnapshot = connected && data.has("available") && !data.optBoolean("statusOnly")
+                    val track = data.optLong("track", -1L)
+                    val revision = data.optLong("revision", -1L)
+                    val sameTrack = playbackCursor.acceptsCover(track)
+
+                    // Validate a versioned playback snapshot before touching link status,
+                    // persisted health, artwork, or the current passenger-visible state.
+                    if (versioned && !playbackCursor.accept(track, revision)) {
+                        return@runOnUiThread
+                    }
+
                     if (isTablet) {
                         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
                         val editor = prefs.edit().putString(
@@ -4495,13 +4743,9 @@ class MainActivity : ComponentActivity() {
                     }
                     updateConnection(connected)
                     statusMessage?.let { connectionLabel?.text = normalizeLegacyDeviceCopy(it).uppercase() }
-                    if (!data.optBoolean("connected")) return@runOnUiThread
+                    if (!connected) return@runOnUiThread
                     // Pairing/reconnect messages describe the link, not a new song.
-                    if (!data.has("available") || data.optBoolean("statusOnly")) return@runOnUiThread
-                    val versioned = data.has("revision")
-                    val track = data.optLong("track", -1L)
-                    val sameTrack = playbackCursor.acceptsCover(track)
-                    if (versioned && !playbackCursor.accept(track, data.optLong("revision", -1L))) return@runOnUiThread
+                    if (!hasPlaybackSnapshot) return@runOnUiThread
                     if (!versioned) playbackCursor.reset()
                     if (!sameTrack || !versioned) {
                         karaokeSnapshot = KaraokeSnapshot(
@@ -4528,10 +4772,15 @@ class MainActivity : ComponentActivity() {
                         if (!versioned || !sameTrack) updateTrackArtwork(data.optString("artwork"))
                     }
                     if (!musicAvailable) updateTrackArtwork("")
+                    val selectionRequestId = data.optString("selectionRequestId")
+                    val selectionMediaId = data.optString("selectionMediaId")
                     pendingMusicSelectionTitle?.let { selectedTitle ->
-                        if (currentTrackTitle.startsWith(selectedTitle, ignoreCase = true) &&
-                            (currentTrackPlaying || !pendingMusicSelectionWasCurrentTrack)
+                        if (pendingPlaybackSelection.confirms(selectionRequestId, selectionMediaId, revision) &&
+                            (currentTrackPlaying || currentTrackPlaybackError)
                         ) {
+                            if (currentTrackPlaying && !currentTrackPlaybackError) {
+                                acknowledgeMusicSelection(selectionRequestId, selectionMediaId)
+                            }
                             finishMusicSelection(if (currentTrackPlaybackError) {
                                 "This song couldn't play. Try another selection."
                             } else "${tr("Selected")} $selectedTitle")
@@ -4586,7 +4835,6 @@ class MainActivity : ComponentActivity() {
         pairButton?.isSelected = connected
         if (!connected) {
             musicAvailable = false
-            playbackCursor.reset()
             karaokeSubscribed = false
             karaokeSnapshot = KaraokeSnapshot(status = "disconnected")
         }
@@ -4848,17 +5096,28 @@ class MainActivity : ComponentActivity() {
 
     private fun finishMusicSelection(message: String) {
         catalogTimeoutHandler.removeCallbacks(musicSelectionTimeout)
+        pendingMusicSelectionRequestId?.let(pendingPlaybackSelection::clear)
         pendingMusicSelectionTitle = null
-        pendingMusicSelectionWasCurrentTrack = false
+        pendingMusicSelectionRequestId = null
+        pendingMusicSelectionMediaId = null
         musicSelectionMessage = tr(message)
         catalogMessage?.text = musicSelectionMessage
         renderPlaybackUi()
     }
 
+    private fun acknowledgeMusicSelection(requestId: String, mediaId: String) {
+        if (requestId.isBlank() || mediaId.isBlank()) return
+        tabletBleClient?.send(
+            BridgeProtocol.command("selectionAck", mediaId, requestId = requestId),
+        )
+    }
+
     private fun clearMusicSelectionFeedback() {
         catalogTimeoutHandler.removeCallbacks(musicSelectionTimeout)
+        pendingMusicSelectionRequestId?.let(pendingPlaybackSelection::clear)
         pendingMusicSelectionTitle = null
-        pendingMusicSelectionWasCurrentTrack = false
+        pendingMusicSelectionRequestId = null
+        pendingMusicSelectionMediaId = null
         musicSelectionMessage = null
     }
 
@@ -4891,12 +5150,15 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, tr("Music is unavailable right now."), Toast.LENGTH_SHORT).show()
             return false
         }
+        val requestId = UUID.randomUUID().toString()
+        if (!pendingPlaybackSelection.begin(requestId, mediaId, playbackCursor.currentRevision())) return false
         pendingMusicSelectionTitle = title
-        pendingMusicSelectionWasCurrentTrack = currentTrackTitle.startsWith(title, ignoreCase = true)
+        pendingMusicSelectionRequestId = requestId
+        pendingMusicSelectionMediaId = mediaId
         musicSelectionMessage = "${tr("Starting")} $title…"
         catalogTimeoutHandler.removeCallbacks(musicSelectionTimeout)
         catalogTimeoutHandler.postDelayed(musicSelectionTimeout, 30_000)
-        if (!client.send(BridgeProtocol.command("playItem", mediaId))) {
+        if (!client.send(BridgeProtocol.command("playItem", mediaId, requestId = requestId))) {
             clearMusicSelectionFeedback()
             updateExpressiveScreens()
             return false
@@ -5593,7 +5855,7 @@ class MainActivity : ComponentActivity() {
         expressiveMusicMessage = null
         expressiveDriverReply = ""
         setExpressiveComfortStatus("Choose preferences, then send them. Quick requests notify the driver.")
-        setQuietForRide(false)
+        setAdsPausedForRide(false)
         activePassengerTab = "Home"
         renewPassengerMusicRemoteSession()
         rebuildPassengerLauncher()
@@ -5672,7 +5934,10 @@ class MainActivity : ComponentActivity() {
         preferenceSummaryView = null
         passengerRoot = buildPassengerScreen()
         setContentView(passengerRoot)
-        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+        window.setSoftInputMode(
+            android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+        )
         passengerRoot?.isFocusableInTouchMode = true
         passengerRoot?.requestFocus()
         applySavedBrightness()
@@ -5699,28 +5964,31 @@ class MainActivity : ComponentActivity() {
         editor.apply()
     }
 
-    private fun quietStatusText() = if (quietForRide) {
+    private fun adsPauseStatusText() = if (adsPausedForRide) {
         "Ads are paused for this ride. Your driver will reset the tablet for the next passenger."
     } else {
         "Pause the ad screensaver until your driver resets for the next passenger."
     }
 
-    private fun setQuietForRide(enabled: Boolean) {
-        quietForRide = enabled
-        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit().putBoolean("quiet_for_ride", enabled).apply()
-        quietButton?.text = tr(if (enabled) "Quiet mode on" else "Pause ads this ride")
+    private fun setAdsPausedForRide(enabled: Boolean) {
+        adsPausedForRide = enabled
+        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
+            .putBoolean("ads_paused_for_ride", enabled)
+            .remove("quiet_for_ride")
+            .apply()
+        quietButton?.text = tr(if (enabled) "Ads paused" else "Pause ads this ride")
         quietButton?.isSelected = enabled
-        homeQuietButton?.text = tr(if (enabled) "Quiet mode on" else "Pause ads this ride")
-        homeQuietButton?.contentDescription = tr(if (enabled) "Quiet mode on" else "Pause ads this ride")
+        homeQuietButton?.text = tr(if (enabled) "Ads paused" else "Pause ads this ride")
+        homeQuietButton?.contentDescription = tr(if (enabled) "Ads paused" else "Pause ads this ride")
         homeQuietButton?.isSelected = enabled
-        quietStatusView?.text = tr(quietStatusText())
+        quietStatusView?.text = tr(adsPauseStatusText())
         updateScreensaverStatus()
         if (enabled) idleHandler.removeCallbacks(idleScreensaver) else resetIdleTimer()
         updateExpressiveScreens()
     }
 
     private fun updateScreensaverStatus() {
-        screensaverStatus?.text = if (quietForRide) {
+        screensaverStatus?.text = if (adsPausedForRide) {
             tr("Ad screensaver paused for this ride")
         } else {
             tr("${loadAdUris().size} ad files selected")
@@ -6111,54 +6379,38 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        val details = column().apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(18), dp(4), dp(18), dp(10))
-            addView(text("Scan to join this network", 16f, INK, bold = true).apply {
-                gravity = Gravity.CENTER
-                setPadding(0, dp(5), 0, dp(10))
-            })
-            addView(ImageView(this@MainActivity).apply {
-                contentDescription = tr("Wi-Fi QR code to join this network")
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                setImageBitmap(qrBitmap)
-                background = roundedBackground(Color.WHITE, 14, LINE)
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-            }, LinearLayout.LayoutParams(dp(260), dp(260)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-            })
-            addView(text("Network name", 13f, MUTED, bold = true).apply {
-                setPadding(0, dp(12), 0, dp(2))
-            })
-            addView(text(credentials.ssid, 19f, INK, bold = true).apply {
-                setTextIsSelectable(true)
-                setPadding(0, 0, 0, dp(7))
-            })
-            if (credentials.password.isNotEmpty()) {
-                addView(text("Password", 13f, MUTED, bold = true).apply {
-                    setPadding(0, dp(4), 0, dp(2))
-                })
-                addView(text(credentials.password, 18f, INK).apply {
-                    setTextIsSelectable(true)
-                    setPadding(0, 0, 0, dp(6))
-                })
-            } else {
-                addView(text("This is an open network. No password is required.", 14f, MUTED).apply {
-                    setPadding(0, dp(6), 0, 0)
-                })
+        val dialog = android.app.Dialog(this)
+        val wifiScreen = ComposeView(this).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            setContent {
+                RideCompanionExpressiveTheme(isDark = PassengerDisplaySettings.isNightMode(this@MainActivity)) {
+                    PassengerWifiScreen(
+                        state = PassengerWifiUiState(
+                            networkName = credentials.ssid,
+                            password = credentials.password,
+                            qrCode = qrBitmap.asImageBitmap(),
+                        ),
+                        copy = PassengerScreenCopy(::tr),
+                        onClose = dialog::dismiss,
+                    )
+                }
             }
         }
-        val scroll = ScrollView(this).apply {
-            isFillViewport = true
-            addView(details)
+        dialog.setContentView(wifiScreen)
+        dialog.setOnDismissListener {
+            wifiScreen.disposeComposition()
+            if (!qrBitmap.isRecycled) qrBitmap.recycle()
         }
-        val dialog = passengerDialogBuilder()
-            .setTitle(tr("Guest Wi-Fi"))
-            .setView(scroll)
-            .setPositiveButton(tr("Done"), null)
-            .create()
-        dialog.setOnDismissListener { if (!qrBitmap.isRecycled) qrBitmap.recycle() }
         dialog.show()
+        dialog.window?.let { wifiWindow ->
+            wifiWindow.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            wifiWindow.setLayout(
+                android.view.WindowManager.LayoutParams.MATCH_PARENT,
+                android.view.WindowManager.LayoutParams.MATCH_PARENT,
+            )
+            WindowCompat.setDecorFitsSystemWindows(wifiWindow, false)
+            WindowInsetsControllerCompat(wifiWindow, wifiWindow.decorView).hide(WindowInsetsCompat.Type.systemBars())
+        }
     }
 
     private fun requestPresenceDetection(control: Switch) {
@@ -6330,6 +6582,7 @@ class MainActivity : ComponentActivity() {
             ).orEmpty(),
             automaticResetEnabled = prefs.getBoolean("auto_reset_enabled", false),
             weatherStatus = phoneWeatherStatusText(prefs),
+            karaokeSyncAdjustmentMs = prefs.getInt(BridgeProtocol.KARAOKE_SYNC_ADJUSTMENT_MS, 0).coerceIn(-1_500, 1_500),
         )
         updateNotificationAccessUi()
         updateCurrentRiderNameUi()
@@ -6358,6 +6611,8 @@ class MainActivity : ComponentActivity() {
                             onEditMusicPicks = ::editPixelMusicPicks,
                             onEditLocalGuide = ::editPixelLocalGuide,
                             onRefreshWeather = ::refreshLocalWeather,
+                            onKaraokeSyncAdjustmentChanged = ::setKaraokeSyncAdjustment,
+                            onResetKaraokeSyncAdjustment = { setKaraokeSyncAdjustment(0) },
                         ),
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -6379,6 +6634,14 @@ class MainActivity : ComponentActivity() {
             pairingCode = nextPin,
             bridgeStatus = "The previous tablet pairing was cleared. Start the bridge again, then enter the new code on the tablet.",
         )
+    }
+
+    private fun setKaraokeSyncAdjustment(value: Int) {
+        val adjustment = (value / 100 * 100).coerceIn(-1_500, 1_500)
+        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
+            .putInt(BridgeProtocol.KARAOKE_SYNC_ADJUSTMENT_MS, adjustment)
+            .apply()
+        phoneConsoleState.value = phoneConsoleState.value.copy(karaokeSyncAdjustmentMs = adjustment)
     }
 
     private fun requestBluetoothPermissions(advertise: Boolean) {
@@ -7327,6 +7590,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         dismissPassengerDialogs()
         mediaPopup?.dismiss()
+        resetCompletionHandler.removeCallbacksAndMessages(null)
         catalogTimeoutHandler.removeCallbacksAndMessages(null)
         requestTimeoutHandler.removeCallbacksAndMessages(null)
         idleHandler.removeCallbacksAndMessages(null)
@@ -7342,6 +7606,7 @@ class MainActivity : ComponentActivity() {
         if (!weatherExecutor.isShutdown) weatherExecutor.shutdownNow()
         if (!profileImageExecutor.isShutdown) profileImageExecutor.shutdownNow()
         if (!catalogArtworkExecutor.isShutdown) catalogArtworkExecutor.shutdownNow()
+        if (!trackArtworkExecutor.isShutdown) trackArtworkExecutor.shutdownNow()
         currentTrackArtworkBitmap?.let {
             currentTrackArtworkBitmap = null
             renderTrackArtworkViews()

@@ -53,9 +53,30 @@ internal data class KaraokeSnapshot(
     val positionMs: Long = 0L,
     val sampledAtElapsedRealtimeMs: Long = 0L,
     val isPlaying: Boolean = false,
+    val playbackSpeed: Float = 1f,
+    val syncAdjustmentMs: Int = 0,
     val available: Boolean = false,
     val status: String = "",
 )
+
+/** Replays a small active lyric window after loss without resending the full timeline. */
+internal class KaraokeWindowReplayGate(private val replayIntervalMs: Long) {
+    private var lastLineIndex = Int.MIN_VALUE
+    private var lastSentAtMs = -1L
+
+    fun shouldSend(lineIndex: Int, nowMs: Long): Boolean =
+        lineIndex != lastLineIndex || lastSentAtMs < 0L || nowMs - lastSentAtMs >= replayIntervalMs
+
+    fun recordSent(lineIndex: Int, nowMs: Long) {
+        lastLineIndex = lineIndex
+        lastSentAtMs = nowMs
+    }
+
+    fun reset() {
+        lastLineIndex = Int.MIN_VALUE
+        lastSentAtMs = -1L
+    }
+}
 
 internal object KaraokeLyrics {
     fun parseSegment(json: JSONObject, sampledAtElapsedRealtimeMs: Long): KaraokeSnapshot? {
@@ -87,6 +108,8 @@ internal object KaraokeLyrics {
             positionMs = json.optLong("positionMs").coerceAtLeast(0L),
             sampledAtElapsedRealtimeMs = sampledAtElapsedRealtimeMs,
             isPlaying = json.optBoolean("isPlaying"),
+            playbackSpeed = json.optDouble("playbackSpeed", 1.0).toFloat().takeIf { it.isFinite() }?.coerceIn(0.1f, 8f) ?: 1f,
+            syncAdjustmentMs = json.optInt("syncAdjustmentMs", 0).coerceIn(-1_500, 1_500),
             available = available,
             status = json.optString("status").take(MAX_STATUS_CHARS),
         )
@@ -94,13 +117,22 @@ internal object KaraokeLyrics {
 
     fun estimatePositionMs(snapshot: KaraokeSnapshot, nowElapsedRealtimeMs: Long): Long {
         val elapsed = if (snapshot.isPlaying) {
-            (nowElapsedRealtimeMs - snapshot.sampledAtElapsedRealtimeMs).coerceAtLeast(0L)
+            (nowElapsedRealtimeMs - snapshot.sampledAtElapsedRealtimeMs)
+                .coerceAtLeast(0L)
+                .coerceAtMost(MAX_PREDICTION_HORIZON_MS)
         } else 0L
-        return (snapshot.positionMs + elapsed).coerceAtLeast(0L)
+        return (snapshot.positionMs + (elapsed * snapshot.playbackSpeed).toLong() - snapshot.syncAdjustmentMs)
+            .coerceAtLeast(0L)
     }
 
     fun activeLine(lines: List<KaraokeLine>, activeIndex: Int): KaraokeLine? =
         lines.firstOrNull { it.index == activeIndex }
+
+    /** Uses local timestamps between BLE clock updates when the received window has real timing. */
+    fun activeLineIndexAt(lines: List<KaraokeLine>, positionMs: Long, fallbackIndex: Int): Int {
+        if (lines.size < 2 || lines.map(KaraokeLine::timeMs).distinct().size < 2) return fallbackIndex
+        return lines.lastOrNull { it.timeMs <= positionMs }?.index ?: fallbackIndex
+    }
 
     private fun parseWords(wordsJson: JSONArray?): List<KaraokeWord> {
         if (wordsJson == null) return emptyList()
@@ -139,4 +171,5 @@ internal object KaraokeLyrics {
     private const val MAX_WORD_CHARS = 80
     private const val MAX_WORDS_PER_LINE = 64
     private const val MAX_STATUS_CHARS = 180
+    private const val MAX_PREDICTION_HORIZON_MS = 1_200L
 }

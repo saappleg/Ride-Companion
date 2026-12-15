@@ -1,5 +1,21 @@
 # Changelog
 
+## Version 0.5.80
+
+- Confirms Play Now requests with a request ID and BitChord's verified Media3 item identity, replacing title-prefix matching that could confirm another recording.
+- Retries selection confirmations with the exact playback revision and snapshot until the tablet acknowledges it, so a dropped one-shot response cannot leave the passenger waiting.
+- Matches notification artwork only by the active media ID; missing or uncorrelated covers now remain on the safe placeholder instead of reusing a previous song's cover.
+- Adds a driver-side lyric timing adjustment from 1.5 seconds earlier to 1.5 seconds later, with a reset-to-default control; the phone sends only the current adjustment alongside karaoke clock updates.
+- Rejects stale versioned playback before changing connection state and fences notifications to the active BLE connection generation.
+- Separates Now Playing artwork decoding from catalog thumbnails, retries interrupted artwork transfers with bounded refresh, and replays a small active lyric window after packet loss.
+- Bounds local karaoke clock prediction, accounts for playback speed, and reduces lyric-only updates while respecting Android's reduced-animation setting.
+- Replaces the compact tablet's fixed side rail and media panel with a labeled navigation bar and responsive player; hides nonessential controls while the keyboard is open.
+- Redesigns Home around Music, Comfort, Karaoke, Games, configured Wi-Fi, and Rest Mode, with weather and welcome details kept compact.
+- Presents Guest Wi-Fi in a full-screen, responsive card with a large QR code and password reveal/hide control.
+- Keeps Pause Ads, Quiet Ride preferences, and Rest Mode as separate passenger choices.
+- Adds debug-only passenger and driver showcase screens, emulator regression checks, responsive screenshots, and cloud-built APK candidates for both existing signing certificates without publishing a release.
+- Preserves the current stable dependency set after checking official release information; no dependency upgrade was needed.
+
 ## Version 0.5.79
 
 - Adapts the passenger Home shortcuts to medium tablet widths and larger text, with ride comfort actions easier to find.
