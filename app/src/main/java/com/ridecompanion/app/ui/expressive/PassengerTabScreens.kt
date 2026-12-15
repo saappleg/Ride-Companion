@@ -293,7 +293,9 @@ fun PassengerHomeScreen(
                 Triple(PassengerTab.INFO, "Local tips and ride information", "A little local context for your trip."),
             )
             BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val columns = if (maxWidth >= 760.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)) 2 else 1
+                val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+                val columns = if (maxWidth >= 652.dp * fontScale) 2 else 1
+                val showImages = maxWidth >= 380.dp * fontScale * columns.toFloat()
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     shortcuts.chunked(columns).forEach { group ->
                         Row(
@@ -301,7 +303,13 @@ fun PassengerHomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             group.forEach { (tab, title, detail) ->
-                                HomeShortcut(copy, title, detail, Modifier.weight(1f).fillMaxHeight()) {
+                                HomeShortcut(
+                                    copy = copy,
+                                    titleKey = title,
+                                    detailKey = detail,
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    showImage = showImages,
+                                ) {
                                     actions.onOpenTab(tab)
                                 }
                             }
@@ -309,6 +317,17 @@ fun PassengerHomeScreen(
                     }
                 }
             }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = actions.onToggleQuietMode, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+                    Text(copy.text(if (state.quietMode) "Resume ads" else "Pause ads this ride"))
+                }
+                Button(onClick = actions.onOpenRestMode, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+                    Text(copy.text("Rest mode"))
+                }
+            }
+            if (state.adsPaused) Text(copy.text("Ads are paused for this ride."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (state.phoneConnected && state.quickPicks.isNotEmpty()) {
             item { SectionTitle(copy.text("One-tap BitChord picks"), copy.text("Choose a saved search, then tap a result.")) }
@@ -354,22 +373,12 @@ fun PassengerHomeScreen(
                 InfoSection(title = recommendation.title) { Text(recommendation.detail, style = MaterialTheme.typography.bodyLarge) }
             }
         }
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(onClick = actions.onToggleQuietMode, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
-                    Text(copy.text(if (state.quietMode) "Resume ads" else "Pause ads this ride"))
-                }
-                Button(onClick = actions.onOpenRestMode, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
-                    Text(copy.text("Rest mode"))
-                }
-            }
-            if (state.adsPaused) Text(copy.text("Ads are paused for this ride."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
     }
 }
 
 @Composable
 private fun HomeShortcut(
+    showImage: Boolean,
     copy: PassengerScreenCopy,
     titleKey: String,
     detailKey: String,
@@ -393,14 +402,18 @@ private fun HomeShortcut(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Image(
-                painter = painterResource(imageRes),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.size(width = 96.dp, height = 112.dp),
-            )
+            if (showImage) {
+                Image(
+                    painter = painterResource(imageRes),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(width = 96.dp, height = 112.dp),
+                )
+            }
             Column(
-                modifier = Modifier.weight(1f).padding(vertical = 14.dp).padding(end = 16.dp),
+                modifier = Modifier.weight(1f)
+                    .padding(vertical = 14.dp)
+                    .padding(start = if (showImage) 0.dp else 16.dp, end = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(copy.text(titleKey), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)

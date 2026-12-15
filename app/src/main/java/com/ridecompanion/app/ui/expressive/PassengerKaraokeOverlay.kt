@@ -93,10 +93,11 @@ internal fun PassengerKaraokeOverlay(
     val secondary = if (isNightMode) Color(0xFFC3C0CC) else Color(0xFF625B6C)
     val accent = if (isNightMode) Color(0xFFFFD166) else Color(0xFF5B3AA5)
     var elapsedRealtimeMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(snapshot.sampledAtElapsedRealtimeMs, snapshot.isPlaying) {
-        while (true) {
+    LaunchedEffect(snapshot.sampledAtElapsedRealtimeMs, snapshot.isPlaying, snapshot.available) {
+        elapsedRealtimeMs = SystemClock.elapsedRealtime()
+        while (snapshot.isPlaying && snapshot.available) {
+            delay(45L)
             elapsedRealtimeMs = SystemClock.elapsedRealtime()
-            delay(if (snapshot.isPlaying) 45L else 250L)
         }
     }
     val positionMs = KaraokeLyrics.estimatePositionMs(snapshot, elapsedRealtimeMs)
@@ -208,7 +209,7 @@ internal fun PassengerKaraokeOverlay(
 
                     if (current == null || current.text.isBlank()) {
                         Text(
-                            text = if (next != null) copy.lyricsStartSoon else copy.instrumental,
+                            text = if (previous == null && next != null) copy.lyricsStartSoon else copy.instrumental,
                             color = secondary,
                             style = MaterialTheme.typography.headlineSmall,
                             textAlign = TextAlign.Center,
@@ -222,8 +223,6 @@ internal fun PassengerKaraokeOverlay(
                             lineHeight = 48.sp,
                             fontWeight = FontWeight.SemiBold,
                             textAlign = TextAlign.Center,
-                            maxLines = 6,
-                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                         )
                         Spacer(Modifier.height(8.dp))

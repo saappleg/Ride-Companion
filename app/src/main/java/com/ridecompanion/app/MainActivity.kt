@@ -58,6 +58,8 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.CompositionLocalProvider
@@ -291,7 +293,7 @@ class MainActivity : ComponentActivity() {
     private val playbackCursor = PlaybackCursor()
     private var karaokeMode = false
     private var karaokeSubscribed = false
-    private var karaokeSnapshot = KaraokeSnapshot()
+    private var karaokeSnapshot by mutableStateOf(KaraokeSnapshot())
     private var karaokeOverlayView: ComposeView? = null
     private var guestWifiAvailable = false
     private var currentTrackArtwork = ""
@@ -451,7 +453,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     private val idleScreensaver = Runnable {
-        if (isTablet && !isFinishing && !quietForRide && loadAdUris().isNotEmpty()) {
+        if (isTablet && !isFinishing && !karaokeMode && !quietForRide && loadAdUris().isNotEmpty()) {
             startActivity(Intent(this, AdScreensaverActivity::class.java))
         }
     }
@@ -564,7 +566,7 @@ class MainActivity : ComponentActivity() {
         if (!phoneTabletPreviewMode) return
         phoneTabletPreviewMode = false
         phoneTabletPreviewBackCallback.isEnabled = false
-        passengerRoot?.let(::disposePreviewCompositions)
+        passengerRoot?.let(::disposePassengerCompositions)
         passengerRoot = null
         phoneTabletPreviewCanvas = null
         phoneTabletPreviewZoomLabel = null
@@ -577,13 +579,13 @@ class MainActivity : ComponentActivity() {
         showPixelSetup()
     }
 
-    private fun disposePreviewCompositions(view: View) {
+    private fun disposePassengerCompositions(view: View) {
         if (view is ComposeView) {
             view.disposeComposition()
             return
         }
         if (view is ViewGroup) {
-            for (index in 0 until view.childCount) disposePreviewCompositions(view.getChildAt(index))
+            for (index in 0 until view.childCount) disposePassengerCompositions(view.getChildAt(index))
         }
     }
 
@@ -744,7 +746,7 @@ class MainActivity : ComponentActivity() {
         })
         karaokeOverlayView = ComposeView(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
-            visibility = View.GONE
+            visibility = if (karaokeMode) View.VISIBLE else View.GONE
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             contentDescription = tr("Karaoke display")
             setContent {
@@ -3919,7 +3921,7 @@ class MainActivity : ComponentActivity() {
 
     private fun resetIdleTimer() {
         idleHandler.removeCallbacks(idleScreensaver)
-        if (!isTablet || passengerRoot == null || isFinishing || quietForRide || loadAdUris().isEmpty()) return
+        if (!isTablet || passengerRoot == null || isFinishing || karaokeMode || quietForRide) return
         val minutes = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).getInt("screensaver_idle_minutes", 5).coerceIn(1, 60)
         idleHandler.postDelayed(idleScreensaver, minutes * 60_000L)
     }
@@ -4463,7 +4465,6 @@ class MainActivity : ComponentActivity() {
                     val snapshot = KaraokeLyrics.parseSegment(data, SystemClock.elapsedRealtime()) ?: return@runOnUiThread
                     if (!isTablet || !karaokeMode || !playbackCursor.acceptsCover(snapshot.track)) return@runOnUiThread
                     karaokeSnapshot = snapshot
-                    updateExpressiveScreens()
                 }
                 "karaokeClock" -> {
                     val track = data.optLong("track", -1L)
@@ -4475,7 +4476,6 @@ class MainActivity : ComponentActivity() {
                         sampledAtElapsedRealtimeMs = SystemClock.elapsedRealtime(),
                         isPlaying = data.optBoolean("isPlaying"),
                     )
-                    updateExpressiveScreens()
                 }
                 "player" -> {
                     val connected = data.optBoolean("connected")
@@ -5258,6 +5258,7 @@ class MainActivity : ComponentActivity() {
     private fun setKaraokeMode(enabled: Boolean) {
         if (!isTablet || phoneTabletPreviewMode || karaokeMode == enabled) return
         karaokeMode = enabled
+        resetIdleTimer()
         karaokeBackCallback.isEnabled = enabled
         if (enabled) {
             karaokeSnapshot = KaraokeSnapshot(
@@ -5551,6 +5552,7 @@ class MainActivity : ComponentActivity() {
             .putString(PREF_APPLIED_TABLET_RESET_COMMAND_ID, commandId)
             .commit()
         if (!resetSaved) return false
+        setKaraokeMode(false)
         passengerGeneration++
         dismissPassengerDialogs()
         expressiveBrightnessPreview = null
@@ -5601,6 +5603,7 @@ class MainActivity : ComponentActivity() {
 
     private fun rebuildPassengerLauncher() {
         mediaPopup?.dismiss()
+        passengerRoot?.let(::disposePassengerCompositions)
         passengerRoot = null
         tabContentHost = null
         tabNavigationBar = null
