@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,6 +39,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -48,10 +50,16 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -64,6 +72,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import java.text.DateFormat
+import java.util.Date
 
 /** Resolves passenger-facing copy through the app's existing English/Spanish string table. */
 fun interface PassengerScreenCopy {
@@ -84,6 +95,7 @@ data class PassengerHomeUiState(
     val weather: PassengerWeatherUi? = null,
     val phoneConnected: Boolean = true,
     val wifiAvailable: Boolean = true,
+    val quickRequestsSending: Boolean = false,
 )
 
 data class PassengerQuickPick(val label: String, val query: String)
@@ -103,9 +115,11 @@ data class PassengerWeatherUi(
 data class PassengerHomeActions(
     val onOpenTab: (PassengerTab) -> Unit,
     val onSearchQuickPick: (PassengerQuickPick) -> Unit,
-    val onToggleQuietMode: () -> Unit,
     val onOpenRestMode: () -> Unit,
     val onOpenWifi: () -> Unit,
+    val onOpenKaraoke: () -> Unit = {},
+    val onToggleAdsPaused: () -> Unit = {},
+    val onQuickComfortRequest: (String) -> Unit = {},
 )
 
 data class PassengerNowPlayingUi(
@@ -238,7 +252,145 @@ data class PassengerInfoActions(
     val onChangeTextSize: () -> Unit,
 )
 
+data class PassengerWifiUiState(
+    val networkName: String,
+    val password: String,
+    val qrCode: ImageBitmap,
+)
+
 @Composable
+fun PassengerWifiScreen(
+    state: PassengerWifiUiState,
+    copy: PassengerScreenCopy,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var passwordVisible by remember { mutableStateOf(false) }
+    Surface(
+        modifier = modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    copy.text("Guest Wi-Fi"),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.semantics { heading() },
+                )
+                TextButton(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(copy.text("Done"))
+                }
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                val compactHeight = maxHeight < 560.dp
+                val qrSize = if (compactHeight) 220.dp else 280.dp
+                val wide = maxWidth >= 700.dp
+                val content: @Composable () -> Unit = {
+                    Surface(
+                        shape = MaterialTheme.shapes.extraLarge,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ) {
+                        if (wide) {
+                            Row(
+                                modifier = Modifier.fillMaxSize().padding(16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(22.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                WifiQrImage(state.qrCode, qrSize, copy)
+                                WifiDetails(state, passwordVisible, { passwordVisible = !passwordVisible }, copy, Modifier.weight(1f))
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                WifiQrImage(state.qrCode, qrSize, copy)
+                                WifiDetails(state, passwordVisible, { passwordVisible = !passwordVisible }, copy, Modifier.fillMaxWidth())
+                            }
+                        }
+                    }
+                }
+                if (wide) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.Center,
+                    ) { content() }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WifiQrImage(bitmap: ImageBitmap, size: androidx.compose.ui.unit.Dp, copy: PassengerScreenCopy) {
+    Surface(
+        modifier = Modifier.size(size),
+        color = Color.White,
+        shape = MaterialTheme.shapes.large,
+        tonalElevation = 1.dp,
+    ) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = copy.text("Wi-Fi QR code to join this network"),
+            modifier = Modifier.fillMaxSize().padding(10.dp),
+            contentScale = ContentScale.Fit,
+        )
+    }
+}
+
+@Composable
+private fun WifiDetails(
+    state: PassengerWifiUiState,
+    passwordVisible: Boolean,
+    onTogglePassword: () -> Unit,
+    copy: PassengerScreenCopy,
+    modifier: Modifier,
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(copy.text("Scan this QR code to join. Or use the network name and password below."), style = MaterialTheme.typography.bodyLarge)
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(copy.text("Network name"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(state.networkName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+        }
+        if (state.password.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(copy.text("Password"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        if (passwordVisible) state.password else "••••••••••••",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.semantics {
+                            stateDescription = copy.text(if (passwordVisible) "Password revealed" else "Password hidden")
+                        },
+                    )
+                }
+                TextButton(onClick = onTogglePassword, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(copy.text(if (passwordVisible) "Hide password" else "Show password"))
+                }
+            }
+        } else {
+            Text(copy.text("This is an open network. No password is required."), style = MaterialTheme.typography.bodyLarge)
+        }
+    }
+}
+
+@Composable
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 fun PassengerHomeScreen(
     state: PassengerHomeUiState,
     copy: PassengerScreenCopy,
@@ -247,71 +399,49 @@ fun PassengerHomeScreen(
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        item { PassengerHomeHeader(state = state, copy = copy) }
         item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.extraLarge,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 26.dp, vertical = 22.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    Text(
-                        listOf(copy.text("Welcome"), state.riderName.trim())
-                            .filter(String::isNotBlank)
-                            .joinToString(" "),
-                        style = MaterialTheme.typography.displaySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.semantics { heading() },
-                    )
-                    if (state.driverName.isNotBlank()) {
-                        Text(
-                            "${copy.text("You're riding with")} ${state.driverName}",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                    }
-                    state.welcomeNote.takeIf(String::isNotBlank)?.let {
-                        Text(it, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                    }
-                    if (state.welcomeNote.isBlank()) {
-                        Text(copy.text("Please enjoy your ride."), style = MaterialTheme.typography.bodyLarge)
-                    }
-                }
-            }
-        }
-        item {
-            val shortcuts = listOf(
-                Triple(PassengerTab.MUSIC, "Music", if (state.phoneConnected) "Pick a song or playlist" else "Music is temporarily unavailable"),
-                Triple(PassengerTab.COMFORT, "Comfort", if (state.phoneConnected) "Share your preferences or request help" else "Please ask your driver directly."),
-                Triple(PassengerTab.FUN, "Games & breaks", "Play a quick game or take a quiet break"),
-                Triple(PassengerTab.INFO, "Local tips and ride information", "A little local context for your trip."),
-            )
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-                val columns = if (maxWidth >= 652.dp * fontScale) 2 else 1
-                val showImages = maxWidth >= 380.dp * fontScale * columns.toFloat()
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    shortcuts.chunked(columns).forEach { group ->
+                val columns = when {
+                    maxWidth < 360.dp * fontScale -> 1
+                    maxWidth >= 740.dp * fontScale -> 3
+                    else -> 2
+                }
+                val dashboardActions = buildList {
+                    add(HomeDashboardAction("Music", iconResource = com.ridecompanion.app.R.drawable.ic_tab_music) {
+                        actions.onOpenTab(PassengerTab.MUSIC)
+                    })
+                    add(HomeDashboardAction("Comfort", iconResource = com.ridecompanion.app.R.drawable.ic_tab_comfort) {
+                        actions.onOpenTab(PassengerTab.COMFORT)
+                    })
+                    add(HomeDashboardAction("Karaoke", glyph = "♫", onClick = actions.onOpenKaraoke))
+                    add(HomeDashboardAction("Games & breaks", iconResource = com.ridecompanion.app.R.drawable.ic_tab_fun) {
+                        actions.onOpenTab(PassengerTab.FUN)
+                    })
+                    if (state.wifiAvailable) {
+                        add(HomeDashboardAction("Guest Wi-Fi", glyph = "Wi", onClick = actions.onOpenWifi))
+                    }
+                    add(HomeDashboardAction("Rest mode", glyph = "☾", onClick = actions.onOpenRestMode))
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    dashboardActions.chunked(columns).forEach { group ->
                         Row(
                             modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            group.forEach { (tab, title, detail) ->
-                                HomeShortcut(
+                            group.forEach { action ->
+                                HomeDashboardCard(
+                                    action = action,
                                     copy = copy,
-                                    titleKey = title,
-                                    detailKey = detail,
                                     modifier = Modifier.weight(1f).fillMaxHeight(),
-                                    showImage = showImages,
-                                ) {
-                                    actions.onOpenTab(tab)
-                                }
+                                )
+                            }
+                            repeat(columns - group.size) {
+                                Spacer(Modifier.weight(1f))
                             }
                         }
                     }
@@ -319,15 +449,33 @@ fun PassengerHomeScreen(
             }
         }
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(onClick = actions.onToggleQuietMode, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
-                    Text(copy.text(if (state.quietMode) "Resume ads" else "Pause ads this ride"))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Text(copy.text("Quick requests"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf("Cooler", "Warmer", "Quiet ride", "Charger").forEach { request ->
+                        FilterChip(
+                            selected = false,
+                            onClick = { actions.onQuickComfortRequest(request) },
+                            enabled = state.phoneConnected && !state.quickRequestsSending,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            label = { Text(copy.text(request)) },
+                        )
+                    }
+                    FilterChip(
+                        selected = state.adsPaused,
+                        onClick = actions.onToggleAdsPaused,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        label = { Text(copy.text(if (state.adsPaused) "Resume ads" else "Pause ads this ride")) },
+                    )
                 }
-                Button(onClick = actions.onOpenRestMode, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
-                    Text(copy.text("Rest mode"))
+                if (state.adsPaused) {
+                    Text(
+                        copy.text("Ads are paused for this ride."),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
-            if (state.adsPaused) Text(copy.text("Ads are paused for this ride."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (state.phoneConnected && state.quickPicks.isNotEmpty()) {
             item { SectionTitle(copy.text("One-tap BitChord picks"), copy.text("Choose a saved search, then tap a result.")) }
@@ -341,17 +489,6 @@ fun PassengerHomeScreen(
                             }
                         }
                     }
-                }
-            }
-        }
-        if (state.wifiAvailable) item {
-            FilledTonalButton(
-                onClick = actions.onOpenWifi,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 66.dp),
-            ) {
-                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(copy.text("Need Wi-Fi? Tap here"), style = MaterialTheme.typography.titleMedium)
-                    Text(copy.text("See the network name, password, and QR code."), style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
@@ -377,47 +514,145 @@ fun PassengerHomeScreen(
 }
 
 @Composable
-private fun HomeShortcut(
-    showImage: Boolean,
+private fun PassengerHomeHeader(
+    state: PassengerHomeUiState,
     copy: PassengerScreenCopy,
-    titleKey: String,
-    detailKey: String,
-    modifier: Modifier,
-    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val imageRes = when (titleKey) {
-        "Music" -> com.ridecompanion.app.R.drawable.ride_music_banner
-        "Comfort" -> com.ridecompanion.app.R.drawable.ride_comfort
-        "Games & breaks" -> com.ridecompanion.app.R.drawable.ride_fun_banner
-        else -> com.ridecompanion.app.R.drawable.ride_info
+    val timeFormat = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
+    var currentTime by remember { mutableStateOf(timeFormat.format(Date())) }
+    LaunchedEffect(timeFormat) {
+        while (true) {
+            val now = System.currentTimeMillis()
+            currentTime = timeFormat.format(Date(now))
+            delay(60_000L - now % 60_000L)
+        }
     }
+
+    val greeting = if (state.riderName.isBlank()) {
+        copy.text("Welcome aboard")
+    } else {
+        "${copy.text("Welcome")}, ${state.riderName.trim()}"
+    }
+    val welcomeDetail = when {
+        state.driverName.isNotBlank() -> buildString {
+            append(copy.text("You're riding with"))
+            append(' ')
+            append(state.driverName.trim())
+            state.welcomeNote.trim().takeIf(String::isNotBlank)?.let {
+                append(" · ")
+                append(it)
+            }
+        }
+        state.welcomeNote.isNotBlank() -> state.welcomeNote.trim()
+        else -> copy.text("Please enjoy your ride.")
+    }
+    val weatherLine = state.weather?.let { weather ->
+        listOf(weather.area, weather.conditions, weather.temperature)
+            .filter(String::isNotBlank)
+            .joinToString(" · ")
+    }.orEmpty()
+
     Card(
-        onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = greeting,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = currentTime,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            Text(
+                text = welcomeDetail,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (weatherLine.isNotBlank()) {
+                Text(
+                    text = weatherLine,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+private data class HomeDashboardAction(
+    val labelKey: String,
+    val iconResource: Int? = null,
+    val glyph: String? = null,
+    val onClick: () -> Unit,
+)
+
+@Composable
+private fun HomeDashboardCard(
+    action: HomeDashboardAction,
+    copy: PassengerScreenCopy,
+    modifier: Modifier,
+) {
+    Card(
+        onClick = action.onClick,
+        modifier = modifier.heightIn(min = 68.dp),
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 112.dp).fillMaxHeight(),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (showImage) {
-                Image(
-                    painter = painterResource(imageRes),
+            if (action.iconResource != null) {
+                Icon(
+                    painter = painterResource(action.iconResource),
                     contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(width = 96.dp, height = 112.dp),
+                    modifier = Modifier.size(24.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            } else if (action.glyph != null) {
+                Text(
+                    text = action.glyph,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
                 )
             }
             Column(
-                modifier = Modifier.weight(1f)
-                    .padding(vertical = 14.dp)
-                    .padding(start = if (showImage) 0.dp else 16.dp, end = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.weight(1f),
             ) {
-                Text(copy.text(titleKey), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text(copy.text(detailKey), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = copy.text(action.labelKey),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+package="com.ridecompanion.app"
+activity="${package}/.LauncherPreviewActivity"
+output="artifacts/emulator-screenshots"
+mkdir -p "$output"
+
+reset_display() {
+  adb shell wm size reset >/dev/null 2>&1 || true
+  adb shell wm density reset >/dev/null 2>&1 || true
+}
+trap reset_display EXIT
+adb wait-for-device
+
+capture() {
+  local name="$1"
+  local screen="$2"
+  local size="$3"
+  local dark="$4"
+  local text_scale="$5"
+  local offline="$6"
+  local language="${7:-en}"
+
+  adb shell wm size "$size"
+  adb shell wm density 160
+  adb shell am force-stop "$package"
+  adb shell am start -W -n "$activity" \
+    --es preview_screen "$screen" \
+    --ez preview_dark "$dark" \
+    --ef preview_text_scale "$text_scale" \
+    --ez preview_offline "$offline" \
+    --es preview_language "$language" >/dev/null
+  sleep 1
+  local screenshot="$output/${name}.png"
+  adb exec-out screencap -p > "$screenshot"
+  python - "$screenshot" <<'PY'
+import struct
+import sys
+from pathlib import Path
+
+data = Path(sys.argv[1]).read_bytes()
+if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n":
+    raise SystemExit(f"Invalid PNG screenshot: {sys.argv[1]}")
+width, height = struct.unpack(">II", data[16:24])
+if width < 1 or height < 1:
+    raise SystemExit(f"Empty screenshot dimensions: {sys.argv[1]}")
+PY
+}
+
+capture home-800x480-light home 800x480 false 1.0 false
+capture home-1024x600-large-text home 1024x600 false 1.4 false
+capture home-800x480-max-text home 800x480 false 1.8 false
+capture home-1280x800-dark home 1280x800 true 1.0 false
+capture home-1280x800-spanish home 1280x800 false 1.0 false es
+capture music-search-1280x800 music 1280x800 false 1.0 false
+capture music-offline-1280x800 music 1280x800 false 1.0 true
+capture now-playing-1280x800 now-playing 1280x800 false 1.0 false
+capture karaoke-1280x800-dark karaoke 1280x800 true 1.0 false
+capture comfort-1280x800 comfort 1280x800 false 1.0 false
+capture games-1280x800 games 1280x800 false 1.0 false
+capture info-1280x800 info 1280x800 false 1.0 false
+capture wifi-800x480 wifi 800x480 false 1.0 false
+capture wifi-1280x800-dark wifi 1280x800 true 1.0 false
+capture rest-mode-1280x800 rest 1280x800 true 1.0 false
+capture driver-console-480x800 driver 480x800 false 1.0 false
+capture driver-karaoke-settings-480x800 driver-connect 480x800 false 1.0 false

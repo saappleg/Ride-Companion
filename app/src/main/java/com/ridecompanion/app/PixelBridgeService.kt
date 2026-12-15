@@ -106,6 +106,18 @@ class PixelBridgeService : Service() {
     private var libraryBrowserFuture: ListenableFuture<Media3Browser>? = null
     private var browserConnecting = false
     private var playbackSelectionGeneration = 0
+    private var pendingPlaybackSelectionRequestId: String? = null
+    private var pendingPlaybackSelectionWireId: String? = null
+    private data class PendingPlaybackSelectionAck(
+        val requestId: String,
+        val mediaId: String,
+        val revision: Long,
+        val playbackSnapshot: JSONObject,
+        var attempts: Int = 1,
+    )
+    private val pendingPlaybackSelectionAcks = linkedMapOf<String, PendingPlaybackSelectionAck>()
+    private var playbackSelectionAckRetry: Runnable? = null
+    private val lastDroppedPlaybackRecoveryAtMs = mutableMapOf<String, Long>()
     // Keys sent to the tablet are deliberately bounded. Keep the provider's full
     // IDs only in this local cache so a passenger selection maps to the exact
     // MediaItem returned by BitChord.
@@ -249,7 +261,7 @@ class PixelBridgeService : Service() {
     private var failedKaraokeIdentity: String? = null
     private var failedKaraokeAtMs = 0L
     private var karaokeRequestGeneration = 0
-    private var lastKaraokeLineIndex = Int.MIN_VALUE
+    private val karaokeWindowReplay = KaraokeWindowReplayGate(KARAOKE_WINDOW_REPLAY_MS)
     private val karaokeClockTick = object : Runnable {
         override fun run() {
             val browser = libraryBrowser
@@ -269,19 +281,39 @@ class PixelBridgeService : Service() {
         }
     }
 
-    private fun sendPlayback(json: JSONObject, mediaId: String?, artwork: String?) {
+    private fun sendPlayback(
+        json: JSONObject,
+        mediaId: String?,
+        artwork: String?,
+        selectionRequestId: String? = null,
+        selectionMediaId: String? = null,
+    ) {
         // Keep the high priority player snapshot small. Cover art travels in
         // its own generation tagged event so it cannot delay title or state.
         json.remove("artwork")
+        json.put("mediaId", mediaId.orEmpty())
         val identity = listOf(mediaId.orEmpty(), json.optString("title"), json.optString("artist"))
         val previous = playbackSync.track
-        val change = playbackSync.update(identity, json.toString(), artwork.orEmpty(), forcePlayerRefresh)
+        val selectionId = selectionRequestId?.take(48)?.takeIf(String::isNotBlank)
+        val change = playbackSync.update(
+            identity,
+            json.toString(),
+            artwork.orEmpty(),
+            forcePlayerRefresh || selectionId != null,
+        )
         forcePlayerRefresh = false
         if (change.sendState) {
             currentPlayer = json.put("track", change.track).put("revision", change.revision)
         }
         if (!change.sendState && !change.sendCover) return
-        val state = currentPlayer.toString().toByteArray()
+        // This is a one-shot confirmation. Keep it out of currentPlayer, which
+        // is also returned by later GATT reads and reconnect snapshots.
+        val stateSnapshot = if (selectionId != null) {
+            JSONObject(currentPlayer.toString())
+                .put("selectionRequestId", selectionId)
+                .put("selectionMediaId", selectionMediaId.orEmpty().take(MAX_WIRE_MEDIA_ID_CHARS))
+        } else currentPlayer
+        val state = stateSnapshot.toString().toByteArray()
         val cover = if (change.sendCover) JSONObject().put("kind", "playerArtwork")
             .put("track", change.track).put("artwork", artwork).toString().toByteArray() else null
         subscribers.toList().forEach { device ->
@@ -1033,7 +1065,10 @@ class PixelBridgeService : Service() {
         try {
             val command = JSONObject(raw)
             action = command.optString("action")
-            if (action in PLAYBACK_ACTIONS) playbackSelectionGeneration++
+            if (action in PLAYBACK_ACTIONS) {
+                playbackSelectionGeneration++
+                cancelPendingPlaybackSelection("The music request was replaced by a newer playback command.")
+            }
             when (action) {
                 "play", "pause", "toggle", "next", "previous" -> controlPlayback(action)
                 "browse" -> {
@@ -1048,7 +1083,21 @@ class PixelBridgeService : Service() {
                 }
                 "playItem" -> {
                     cancelCatalogRequest()
-                    playItem(command.optString("id", ""))
+                    playItem(
+                        command.optString("id", ""),
+                        command.optString("requestId").take(48).takeIf(String::isNotBlank),
+                    )
+                }
+                "selectionAck" -> acknowledgePlaybackSelection(
+                    command.optString("requestId"),
+                    command.optString("id"),
+                )
+                "refreshPlayback" -> if (isPaired(device)) refreshTabletPlayback()
+                "refreshKaraoke" -> if (isPaired(device) && device.address in karaokeSubscribers) {
+                    karaokeWindowReplay.reset()
+                    val browser = libraryBrowser
+                    if (isBitChordBrowserPlaybackReady(browser)) publishKaraokePosition(checkNotNull(browser))
+                    else publishKaraokeUnavailable("disconnected")
                 }
                 "queueItem" -> addSearchResultToQueue(
                     wireId = command.optString("id", ""),
@@ -1095,6 +1144,100 @@ class PixelBridgeService : Service() {
             Log.e(TAG, "Couldn't handle BitChord bridge command: $action", error)
             publishError("BitChord couldn't process that music request. Try Browse BitChord again.")
         }
+    }
+
+    private fun cancelPendingPlaybackSelection(message: String) {
+        val requestId = pendingPlaybackSelectionRequestId ?: return
+        val mediaId = pendingPlaybackSelectionWireId.orEmpty()
+        pendingPlaybackSelectionRequestId = null
+        pendingPlaybackSelectionWireId = null
+        publishPlaybackSelectionFailure(requestId, mediaId, message)
+    }
+
+    private fun failPlaybackSelection(requestId: String?, mediaId: String, message: String) {
+        if (requestId.isNullOrBlank()) {
+            publishError(message)
+            return
+        }
+        if (requestId != pendingPlaybackSelectionRequestId || mediaId != pendingPlaybackSelectionWireId) return
+        pendingPlaybackSelectionRequestId = null
+        pendingPlaybackSelectionWireId = null
+        publishPlaybackSelectionFailure(requestId, mediaId, message)
+    }
+
+    private fun publishPlaybackSelectionFailure(requestId: String, mediaId: String, message: String) {
+        publish(
+            JSONObject()
+                .put("kind", "selectionResult")
+                .put("requestId", requestId.take(48))
+                .put("selectionMediaId", mediaId.take(MAX_WIRE_MEDIA_ID_CHARS))
+                .put("succeeded", false)
+                .put("message", message.take(180)),
+        )
+    }
+
+    private fun publishPlaybackSelectionSuccess(requestId: String, mediaId: String, revision: Long) {
+        if (requestId.isBlank() || mediaId.isBlank()) return
+        pendingPlaybackSelectionAcks.remove(requestId)
+        if (pendingPlaybackSelectionAcks.size >= MAX_PENDING_SELECTION_ACKS) {
+            pendingPlaybackSelectionAcks.remove(pendingPlaybackSelectionAcks.keys.firstOrNull())
+        }
+        val snapshot = JSONObject(currentPlayer.toString())
+            .put("selectionRequestId", requestId.take(48))
+            .put("selectionMediaId", mediaId.take(MAX_WIRE_MEDIA_ID_CHARS))
+        val ack = PendingPlaybackSelectionAck(
+            requestId.take(48),
+            mediaId.take(MAX_WIRE_MEDIA_ID_CHARS),
+            revision,
+            snapshot,
+        )
+        pendingPlaybackSelectionAcks[ack.requestId] = ack
+        sendPlaybackSelectionAck(ack)
+        schedulePlaybackSelectionAckRetry()
+    }
+
+    private fun sendPlaybackSelectionAck(ack: PendingPlaybackSelectionAck) {
+        publish(
+            JSONObject()
+                .put("kind", "selectionResult")
+                .put("requestId", ack.requestId)
+                .put("selectionMediaId", ack.mediaId)
+                .put("revision", ack.revision)
+                .put("succeeded", true)
+                .put("playbackSnapshot", JSONObject(ack.playbackSnapshot.toString())),
+        )
+    }
+
+    private fun schedulePlaybackSelectionAckRetry() {
+        playbackSelectionAckRetry?.let(handler::removeCallbacks)
+        if (pendingPlaybackSelectionAcks.isEmpty()) {
+            playbackSelectionAckRetry = null
+            return
+        }
+        val retry = Runnable {
+            playbackSelectionAckRetry = null
+            val iterator = pendingPlaybackSelectionAcks.values.iterator()
+            while (iterator.hasNext()) {
+                val ack = iterator.next()
+                if (ack.attempts >= MAX_SELECTION_ACK_ATTEMPTS) {
+                    iterator.remove()
+                } else {
+                    ack.attempts++
+                    sendPlaybackSelectionAck(ack)
+                }
+            }
+            schedulePlaybackSelectionAckRetry()
+        }
+        playbackSelectionAckRetry = retry
+        handler.postDelayed(retry, SELECTION_ACK_RETRY_MS)
+    }
+
+    private fun acknowledgePlaybackSelection(requestId: String, mediaId: String) {
+        if (requestId.isBlank() || mediaId.isBlank()) return
+        val ack = pendingPlaybackSelectionAcks[requestId] ?: return
+        if (ack.mediaId != mediaId) return
+        pendingPlaybackSelectionAcks.remove(requestId)
+        schedulePlaybackSelectionAckRetry()
     }
 
     private fun refreshSession(publishState: Boolean = true) {
@@ -1247,7 +1390,11 @@ class PixelBridgeService : Service() {
         publishPlayback()
     }
 
-    private fun publishBrowserPlayback(browser: Media3Browser) {
+    private fun publishBrowserPlayback(
+        browser: Media3Browser,
+        selectionRequestId: String? = null,
+        selectionMediaId: String? = null,
+    ) {
         if (!isBitChordBrowserPlaybackReady(browser)) return
         val item = browser.currentMediaItem
         val metadata = browser.mediaMetadata
@@ -1260,11 +1407,10 @@ class PixelBridgeService : Service() {
             val sessionArtist = it.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
             val sessionId = it.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)
             title.isNotBlank() && sessionTitle == title && artist.isNotBlank() && artist == sessionArtist &&
-                (sessionId.isNullOrBlank() || sessionId == item?.mediaId)
+                mediaIdsMatch(item?.mediaId, sessionId)
         }
         val artwork = browserPlaybackArtwork(item, browser)
             ?: sessionMetadata?.let(::encodePlaybackArtwork)
-            ?: if (artist.isNotBlank() && sessionMetadata != null) RideMediaListener.currentMusicArtwork(title, artist, session?.sessionToken) else null
         val json = JSONObject()
             .put("kind", "player")
             .put("connected", pairedAddresses.isNotEmpty())
@@ -1274,7 +1420,13 @@ class PixelBridgeService : Service() {
             .put("isPlaying", browser.isPlaying)
             .put("positionMs", browser.currentPosition.coerceAtLeast(0L))
             .put("playbackError", browser.playerError != null)
-        sendPlayback(json, item?.mediaId, artwork)
+        sendPlayback(
+            json,
+            item?.mediaId,
+            artwork,
+            selectionRequestId = selectionRequestId,
+            selectionMediaId = selectionMediaId,
+        )
         synchronizeKaraoke(browser, item, title, artist)
     }
 
@@ -1299,7 +1451,7 @@ class PixelBridgeService : Service() {
         karaokeTimeline = null
         karaokeTimelineIdentity = identity
         karaokeTimelineTrack = track
-        lastKaraokeLineIndex = Int.MIN_VALUE
+        karaokeWindowReplay.reset()
         val command = SessionCommand(BridgeProtocol.ACTION_BITCHORD_GET_RIDE_COMPANION_LYRICS, Bundle.EMPTY)
         if (!isAuthorizedBitChordBrowser(browser) || !browser.availableSessionCommands.contains(command)) {
             failKaraokeRequest(identity, "unavailable")
@@ -1343,7 +1495,7 @@ class PixelBridgeService : Service() {
                 karaokeTimelineIdentity = identity
                 karaokeTimelineTrack = track
                 failedKaraokeIdentity = null
-                lastKaraokeLineIndex = Int.MIN_VALUE
+                karaokeWindowReplay.reset()
                 publishKaraokePosition(browser)
             }, { error ->
                 if (generation != karaokeRequestGeneration || pendingKaraokeIdentity != identity) return@listen
@@ -1362,7 +1514,7 @@ class PixelBridgeService : Service() {
         failedKaraokeIdentity = identity
         failedKaraokeAtMs = android.os.SystemClock.elapsedRealtime()
         karaokeTimeline = null
-        lastKaraokeLineIndex = Int.MIN_VALUE
+        karaokeWindowReplay.reset()
         publishKaraokeUnavailable(status)
         updateKaraokeClockTicker()
     }
@@ -1392,7 +1544,11 @@ class PixelBridgeService : Service() {
             val line = lines.optJSONObject(index) ?: continue
             if (line.optLong("timeMs", Long.MAX_VALUE) <= positionMs) lineIndex = index else break
         }
-        if (lineIndex != lastKaraokeLineIndex) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val syncAdjustmentMs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+            .getInt(BridgeProtocol.KARAOKE_SYNC_ADJUSTMENT_MS, 0)
+            .coerceIn(-1_500, 1_500)
+        if (karaokeWindowReplay.shouldSend(lineIndex, now)) {
             val snapshot = JSONObject()
                 .put("kind", "karaoke")
                 .put("track", playbackSync.track)
@@ -1400,9 +1556,11 @@ class PixelBridgeService : Service() {
                 .put("lineIndex", lineIndex)
                 .put("positionMs", positionMs)
                 .put("isPlaying", browser.isPlaying)
+                .put("playbackSpeed", browser.playbackParameters.speed.toDouble())
+                .put("syncAdjustmentMs", syncAdjustmentMs)
                 .put("lines", createKaraokeWindow(lines, lineIndex))
             sendKaraokePayload(snapshot)
-            lastKaraokeLineIndex = lineIndex
+            karaokeWindowReplay.recordSent(lineIndex, now)
         }
         sendKaraokePayload(
             JSONObject()
@@ -1410,7 +1568,9 @@ class PixelBridgeService : Service() {
                 .put("track", playbackSync.track)
                 .put("lineIndex", lineIndex)
                 .put("positionMs", positionMs)
-                .put("isPlaying", browser.isPlaying),
+                .put("isPlaying", browser.isPlaying)
+                .put("playbackSpeed", browser.playbackParameters.speed.toDouble())
+                .put("syncAdjustmentMs", syncAdjustmentMs),
         )
         updateKaraokeClockTicker()
     }
@@ -1687,8 +1847,9 @@ class PixelBridgeService : Service() {
         val playbackError = state?.state == android.media.session.PlaybackState.STATE_ERROR
         val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
         val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
+        val mediaId = metadata?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID).orEmpty()
         val artwork = encodePlaybackArtwork(metadata)
-            ?: RideMediaListener.currentMusicArtwork(title, artist, controller?.sessionToken)
+            ?: RideMediaListener.currentMusicArtwork(mediaId)
         val json = JSONObject()
             .put("kind", "player")
             .put("connected", pairedAddresses.isNotEmpty())
@@ -2176,12 +2337,13 @@ class PixelBridgeService : Service() {
         } else {
             transferSequence = (transferSequence + 1) and 0xffff
             if (transferSequence == 0) transferSequence = 1
+            val transferIdText = transferSequence.toString(36)
             val transferId = transferSequence
-            val transferIdText = transferId.toString(36)
             val jsonPackets = buildJsonFragmentPackets(bytes, kind, requestId, packetLimit, transferIdText, commandId, expiresAtMs)
             val fragments = jsonPackets ?: buildBinaryFragmentPackets(bytes, kind, requestId, packetLimit, transferId, commandId, expiresAtMs)
             if (fragments == null) {
                 publishPixelBridgeStatus("A Bluetooth update could not fit the negotiated connection. Reconnect the tablet and try again.")
+                if (kind == "player" || kind == "playerArtwork") schedulePlaybackRecovery(device)
                 return
             }
             packets.addAll(fragments)
@@ -2203,17 +2365,19 @@ class PixelBridgeService : Service() {
                 queue.removeAll { it !== inFlightNotification?.notification && it.kind in setOf("playerArtwork", "catalogArtwork", "driverPhoto") }
                 if (queue.size + packets.size > MAX_QUEUED_NOTIFICATION_PACKETS) {
                     // Preserve command results and reset traffic. Retry a fresh snapshot after congestion.
-                    handler.postDelayed({ if (!destroyed && subscribers.contains(device)) refreshTabletPlayback() }, 1000L)
+                    schedulePlaybackRecovery(device)
                     return
                 }
             } else if (kind == "requestResult") queue.clear()
             else {
                 Log.w(TAG, "Dropping Bluetooth state payload over queue limit: kind=$kind, packets=${packets.size}, queued=${queue.size}")
+                if (kind == "player" || kind == "playerArtwork") schedulePlaybackRecovery(device)
                 return
             }
         }
         if (packets.size > MAX_QUEUED_NOTIFICATION_PACKETS) {
             Log.w(TAG, "Dropping Bluetooth transfer over queue limit: kind=$kind, packets=${packets.size}")
+            if (kind == "player" || kind == "playerArtwork") schedulePlaybackRecovery(device)
             return
         }
         if (kind == "player") {
@@ -2224,6 +2388,16 @@ class PixelBridgeService : Service() {
             queue.addAll(deferred)
         } else queue.addAll(packets)
         drainNotificationQueue(device)
+    }
+
+    private fun schedulePlaybackRecovery(device: BluetoothDevice) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val lastAttempt = lastDroppedPlaybackRecoveryAtMs[device.address] ?: Long.MIN_VALUE
+        if (lastAttempt != Long.MIN_VALUE && now - lastAttempt < PLAYBACK_RECOVERY_COOLDOWN_MS) return
+        lastDroppedPlaybackRecoveryAtMs[device.address] = now
+        handler.postDelayed({
+            if (!destroyed && subscribers.contains(device)) refreshTabletPlayback()
+        }, PLAYBACK_RECOVERY_DELAY_MS)
     }
 
     private fun discardStaleCatalogNotifications(activeRequestId: String?) {
@@ -2268,6 +2442,7 @@ class PixelBridgeService : Service() {
         val maximumPart = MAX_PROTOCOL_FRAGMENT_PARTS - 1
         val headerBytes = JSONObject()
             .put("kind", "fragment")
+            .put("transferKind", kind)
             .put("transferId", transferId)
             .put("part", maximumPart)
             .put("parts", MAX_PROTOCOL_FRAGMENT_PARTS)
@@ -2287,6 +2462,7 @@ class PixelBridgeService : Service() {
                 val data = Base64.encodeToString(bytes.copyOfRange(start, end), Base64.NO_WRAP)
                 val packet = JSONObject()
                     .put("kind", "fragment")
+                    .put("transferKind", kind)
                     .put("transferId", transferId)
                     .put("part", part)
                     .put("parts", total)
@@ -2319,6 +2495,9 @@ class PixelBridgeService : Service() {
         val total = (bytes.size + chunkSize - 1) / chunkSize
         if (total !in 1..MAX_BINARY_FRAGMENT_PARTS) return null
         val packets = ArrayDeque<QueuedNotification>()
+        BridgeProtocol.binaryTransferStart(transferId, kind)?.let { startFrame ->
+            packets.addLast(QueuedNotification(startFrame, kind, requestId, commandId, expiresAtMs))
+        }
         for (part in 0 until total) {
             val start = part * chunkSize
             val end = minOf(start + chunkSize, bytes.size)
@@ -3139,31 +3318,39 @@ class PixelBridgeService : Service() {
         return sampleSize
     }
 
-    private fun playItem(mediaId: String) {
+    private fun playItem(mediaId: String, requestId: String? = null) {
         val generation = playbackSelectionGeneration
+        val selectionRequestId = requestId?.take(48)?.takeIf(String::isNotBlank)
+        if (selectionRequestId != null) {
+            pendingPlaybackSelectionRequestId = selectionRequestId
+            pendingPlaybackSelectionWireId = mediaId
+        }
+        fun reportFailure(message: String) {
+            failPlaybackSelection(selectionRequestId, mediaId, message)
+        }
         if (mediaId.isBlank()) {
-            publishError("Choose a song to play.")
+            reportFailure("Choose a song to play.")
             return
         }
         ensureBrowser(action = {
             if (destroyed || generation != playbackSelectionGeneration) return@ensureBrowser
             val browser = libraryBrowser ?: run {
-                publishError("BitChord's music library disconnected. Search again and retry.")
+                reportFailure("BitChord's music library disconnected. Search again and retry.")
                 return@ensureBrowser
             }
             if (!isAuthorizedBitChordBrowser(browser)) {
-                publishError("BitChord's music library disconnected. Search again and retry.")
+                reportFailure("BitChord's music library disconnected. Search again and retry.")
                 return@ensureBrowser
             }
             fun startSelection(item: Media3Item) {
                 if (destroyed || generation != playbackSelectionGeneration || !isAuthorizedBitChordBrowser(browser)) return
                 if (item.mediaMetadata.isPlayable != true) {
-                    publishError("Open that collection and choose a song to play.")
+                    reportFailure("Open that collection and choose a song to play.")
                     return
                 }
                 val expectedMediaId = item.mediaId
                 if (expectedMediaId.isBlank() || expectedMediaId.length > MAX_NATIVE_MEDIA_ID_CHARS) {
-                    publishError("That selection has an invalid music ID. Search again and retry.")
+                    reportFailure("That selection has an invalid music ID. Search again and retry.")
                     return
                 }
                 try {
@@ -3174,7 +3361,7 @@ class PixelBridgeService : Service() {
                         !connectedBrowser.isCommandAvailable(Media3Player.COMMAND_PREPARE) ||
                         !connectedBrowser.isCommandAvailable(Media3Player.COMMAND_PLAY_PAUSE)
                     ) {
-                        publishError("BitChord for Ride Companion isn't accepting song selections. Ask your driver to open the compatible app and retry.")
+                        reportFailure("BitChord for Ride Companion isn't accepting song selections. Ask your driver to open the compatible app and retry.")
                         return
                     }
                     connectedBrowser.setMediaItem(item)
@@ -3187,23 +3374,44 @@ class PixelBridgeService : Service() {
                             !connectedBrowser.isCommandAvailable(Media3Player.COMMAND_GET_CURRENT_MEDIA_ITEM) ||
                             !connectedBrowser.isCommandAvailable(Media3Player.COMMAND_GET_METADATA)
                         ) {
-                            publishError("BitChord disconnected before the song started. Search again and retry.")
+                            reportFailure("BitChord disconnected before the song started. Search again and retry.")
                             return@postDelayed
                         }
                         val currentItem = connectedBrowser.currentMediaItem
-                        val playingSelectedItem = connectedBrowser.isPlaying && currentItem != null &&
+                        val playingSelectedItem = isBitChordBrowserPlaybackReady(connectedBrowser) &&
+                            connectedBrowser.isPlaying && currentItem != null &&
                             currentItem.mediaId.isNotBlank() && currentItem.mediaId == expectedMediaId
-                        if (playingSelectedItem) publishBrowserPlayback(connectedBrowser)
-                        else publishError("BitChord didn't start this song. Ask your driver to check BitChord for Ride Companion on the phone.")
+                        if (playingSelectedItem) {
+                            if (selectionRequestId == null) {
+                                publishBrowserPlayback(connectedBrowser)
+                            } else if (pendingPlaybackSelectionRequestId == selectionRequestId &&
+                                pendingPlaybackSelectionWireId == mediaId
+                            ) {
+                                pendingPlaybackSelectionRequestId = null
+                                pendingPlaybackSelectionWireId = null
+                                publishBrowserPlayback(
+                                    connectedBrowser,
+                                    selectionRequestId = selectionRequestId,
+                                    selectionMediaId = mediaId,
+                                )
+                                publishPlaybackSelectionSuccess(
+                                    requestId = selectionRequestId,
+                                    mediaId = mediaId,
+                                    revision = playbackSync.revision,
+                                )
+                            }
+                        } else {
+                            reportFailure("BitChord didn't start this song. Ask your driver to check BitChord for Ride Companion on the phone.")
+                        }
                     }, PLAY_SELECTION_CONFIRM_MS)
                 } catch (error: Exception) {
                     Log.e(TAG, "BitChord could not accept a native item selection", error)
-                    publishError("BitChord couldn't play that selection. Search again and retry.")
+                    reportFailure("BitChord couldn't play that selection. Search again and retry.")
                 }
             }
             val resolvedMediaId = resolveNativeMediaId(mediaId)
             if (resolvedMediaId == null) {
-                publishError("That selection is no longer available. Search again and retry.")
+                reportFailure("That selection is no longer available. Search again and retry.")
                 return@ensureBrowser
             }
             val cached = nativeCatalogItems[mediaId]
@@ -3216,19 +3424,19 @@ class PixelBridgeService : Service() {
                     if (result.resultCode == LibraryResult.RESULT_SUCCESS && item != null) startSelection(item)
                     else {
                         Log.w(TAG, "BitChord native selected item lookup failed: ${result.resultCode}")
-                        publishError("That selection is no longer available. Search again and retry.")
+                        reportFailure("That selection is no longer available. Search again and retry.")
                     }
                 }, { error ->
                     if (destroyed || generation != playbackSelectionGeneration || !isAuthorizedBitChordBrowser(browser)) return@listen
                     Log.w(TAG, "BitChord native selected item lookup failed", error)
-                    publishError("BitChord couldn't load that selection. Search again and retry.")
+                    reportFailure("BitChord couldn't load that selection. Search again and retry.")
                 })
             } else {
-                publishError("Search again to refresh that song selection.")
+                reportFailure("Search again to refresh that song selection.")
             }
         }, onUnavailable = {
             if (!destroyed && generation == playbackSelectionGeneration) {
-                publishError("BitChord for Ride Companion isn't available. Ask your driver to reopen the compatible app and search again.")
+                reportFailure("BitChord for Ride Companion isn't available. Ask your driver to reopen the compatible app and search again.")
             }
         }, coalesceKey = "play-selection")
     }
@@ -3272,6 +3480,10 @@ class PixelBridgeService : Service() {
         pendingBrowserActions.clear()
         activeNativeSearchPage = null
         clearNativeCatalogItems()
+        pendingPlaybackSelectionAcks.clear()
+        playbackSelectionAckRetry?.let(handler::removeCallbacks)
+        playbackSelectionAckRetry = null
+        lastDroppedPlaybackRecoveryAtMs.clear()
         browserConnecting = false
         clearNotificationTransport()
         handler.removeCallbacksAndMessages(null)
@@ -3332,6 +3544,7 @@ class PixelBridgeService : Service() {
         private const val REQUEST_RESULT_HOLD_MS = 1_500L
         private const val NATIVE_SEARCH_TIMEOUT_MS = 5_000L
         private const val PLAY_SELECTION_CONFIRM_MS = 10_000L
+        private const val KARAOKE_WINDOW_REPLAY_MS = 10_000L
         private const val TABLET_RESET_TIMEOUT_MS = 6_000L
         private const val TABLET_RESET_COMMAND_TTL_MS = 5_000L
         private const val AUTO_RESET_PENDING_MAX_AGE_MS = 5 * 60_000L
@@ -3379,6 +3592,9 @@ class PixelBridgeService : Service() {
         private const val MAX_NOTIFICATION_RETRIES = 3
         private val NOTIFICATION_RETRY_DELAYS_MS = longArrayOf(150L, 450L, 1_000L)
         private const val MAX_QUEUED_NOTIFICATION_PACKETS = 2_048
+        private const val MAX_PENDING_SELECTION_ACKS = 4
+        private const val MAX_SELECTION_ACK_ATTEMPTS = 5
+        private const val SELECTION_ACK_RETRY_MS = 1_500L
         private const val MAX_PROTOCOL_FRAGMENT_PARTS = 2_048
         private const val MAX_BINARY_FRAGMENT_PARTS = 65_535
         private const val BINARY_FRAGMENT_MAGIC_1: Byte = 0x52

@@ -1,6 +1,7 @@
 package com.ridecompanion.app.ui.expressive
 
 import android.os.SystemClock
+import android.animation.ValueAnimator
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,8 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,19 +92,6 @@ internal fun PassengerKaraokeOverlay(
     val foreground = if (isNightMode) Color(0xFFF7F4FF) else Color(0xFF211A2B)
     val secondary = if (isNightMode) Color(0xFFC3C0CC) else Color(0xFF625B6C)
     val accent = if (isNightMode) Color(0xFFFFD166) else Color(0xFF5B3AA5)
-    var elapsedRealtimeMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(snapshot.sampledAtElapsedRealtimeMs, snapshot.isPlaying, snapshot.available) {
-        elapsedRealtimeMs = SystemClock.elapsedRealtime()
-        while (snapshot.isPlaying && snapshot.available) {
-            delay(45L)
-            elapsedRealtimeMs = SystemClock.elapsedRealtime()
-        }
-    }
-    val positionMs = KaraokeLyrics.estimatePositionMs(snapshot, elapsedRealtimeMs)
-    val current = KaraokeLyrics.activeLine(snapshot.lines, snapshot.activeLineIndex)
-    val previous = snapshot.lines.lastOrNull { it.index < snapshot.activeLineIndex && it.text.isNotBlank() }
-    val next = snapshot.lines.firstOrNull { it.index > snapshot.activeLineIndex && it.text.isNotBlank() }
-
     Surface(modifier = modifier.fillMaxSize(), color = background, contentColor = foreground) {
         Column(
             modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 18.dp),
@@ -193,65 +180,13 @@ internal fun PassengerKaraokeOverlay(
                         }
                     }
                 } else {
-                    if (previous != null) {
-                        Text(
-                            text = previous.text,
-                            color = secondary,
-                            fontSize = 20.sp,
-                            lineHeight = 28.sp,
-                            textAlign = TextAlign.Center,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-                        )
-                        Spacer(Modifier.height(18.dp))
-                    }
-
-                    if (current == null || current.text.isBlank()) {
-                        Text(
-                            text = if (previous == null && next != null) copy.lyricsStartSoon else copy.instrumental,
-                            color = secondary,
-                            style = MaterialTheme.typography.headlineSmall,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-                        )
-                    } else {
-                        Text(
-                            text = highlightedLine(current, positionMs, foreground, accent),
-                            color = foreground,
-                            fontSize = 38.sp,
-                            lineHeight = 48.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = if (current.words.isEmpty()) copy.lineSynced else copy.wordSynced,
-                            color = secondary,
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-
-                    if (next != null) {
-                        Spacer(Modifier.height(18.dp))
-                        Text(
-                            text = copy.nextUp,
-                            color = accent,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = next.text,
-                            color = secondary,
-                            fontSize = 22.sp,
-                            lineHeight = 30.sp,
-                            textAlign = TextAlign.Center,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                        )
-                    }
+                    SyncedKaraokeLines(
+                        snapshot = snapshot,
+                        copy = copy,
+                        foreground = foreground,
+                        secondary = secondary,
+                        accent = accent,
+                    )
                 }
             }
 
@@ -285,6 +220,91 @@ internal fun PassengerKaraokeOverlay(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SyncedKaraokeLines(
+    snapshot: KaraokeSnapshot,
+    copy: PassengerKaraokeCopy,
+    foreground: Color,
+    secondary: Color,
+    accent: Color,
+) {
+    var elapsedRealtimeMs by remember { androidx.compose.runtime.mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    val latestSnapshot by rememberUpdatedState(snapshot)
+    val reducedMotion = !ValueAnimator.areAnimatorsEnabled()
+    LaunchedEffect(snapshot.track, snapshot.isPlaying, snapshot.available, reducedMotion) {
+        elapsedRealtimeMs = SystemClock.elapsedRealtime()
+        while (latestSnapshot.isPlaying && latestSnapshot.available && !reducedMotion) {
+            delay(100L)
+            elapsedRealtimeMs = SystemClock.elapsedRealtime()
+        }
+    }
+    val positionMs = KaraokeLyrics.estimatePositionMs(snapshot, elapsedRealtimeMs)
+    val activeIndex = KaraokeLyrics.activeLineIndexAt(snapshot.lines, positionMs, snapshot.activeLineIndex)
+    val current = KaraokeLyrics.activeLine(snapshot.lines, activeIndex)
+    val previous = snapshot.lines.lastOrNull { it.index < activeIndex && it.text.isNotBlank() }
+    val next = snapshot.lines.firstOrNull { it.index > activeIndex && it.text.isNotBlank() }
+
+    if (previous != null) {
+        Text(
+            text = previous.text,
+            color = secondary,
+            fontSize = 20.sp,
+            lineHeight = 28.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+        )
+        Spacer(Modifier.height(18.dp))
+    }
+
+    if (current == null || current.text.isBlank()) {
+        Text(
+            text = if (previous == null && next != null) copy.lyricsStartSoon else copy.instrumental,
+            color = secondary,
+            style = MaterialTheme.typography.headlineSmall,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+        )
+    } else {
+        Text(
+            text = highlightedLine(current, positionMs, foreground, accent),
+            color = foreground,
+            fontSize = 38.sp,
+            lineHeight = 48.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = if (current.words.isEmpty()) copy.lineSynced else copy.wordSynced,
+            color = secondary,
+            style = MaterialTheme.typography.labelSmall,
+        )
+    }
+
+    if (next != null) {
+        Spacer(Modifier.height(18.dp))
+        Text(
+            text = copy.nextUp,
+            color = accent,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            text = next.text,
+            color = secondary,
+            fontSize = 22.sp,
+            lineHeight = 30.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+        )
     }
 }
 

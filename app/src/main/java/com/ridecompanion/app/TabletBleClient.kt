@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.ParcelUuid
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Base64
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
@@ -48,9 +49,14 @@ class TabletBleClient(
     private var serviceDiscoveryStarted = false
     private var stageTimeout: Runnable? = null
     private var stageTimeoutGeneration = 0
+    private var bleGeneration = 0L
+    private var incomingTransferSequence = 0L
     private val incomingTransfers = mutableMapOf<String, IncomingTransfer>()
+    private val binaryTransferKinds = LinkedHashMap<Int, Pair<String, Long>>()
 
     private data class IncomingTransfer(
+        val kind: String,
+        val token: Long,
         val total: Int,
         val parts: Array<ByteArray?>,
         val timeout: Runnable,
@@ -159,6 +165,7 @@ class TabletBleClient(
 
     private fun connect(device: BluetoothDevice) {
         try {
+            bleGeneration++
             val previousConnection = gatt
             gatt = null
             clearConnectionState()
@@ -333,6 +340,15 @@ class TabletBleClient(
     }
 
     private fun handleIncoming(bytes: ByteArray) {
+        BridgeProtocol.parseBinaryTransferStart(bytes)?.let { (transferId, kind) ->
+            val now = SystemClock.elapsedRealtime()
+            binaryTransferKinds.entries.removeAll { now - it.value.second > TRANSFER_TIMEOUT_MS }
+            if (binaryTransferKinds.size >= MAX_ACTIVE_TRANSFERS && transferId !in binaryTransferKinds) {
+                binaryTransferKinds.remove(binaryTransferKinds.keys.firstOrNull())
+            }
+            binaryTransferKinds[transferId] = kind to now
+            return
+        }
         if (bytes.size >= BINARY_FRAGMENT_HEADER_BYTES &&
             bytes[0] == BINARY_FRAGMENT_MAGIC_1 &&
             bytes[1] == BINARY_FRAGMENT_MAGIC_2 &&
@@ -341,7 +357,13 @@ class TabletBleClient(
             val transferId = ((bytes[3].toInt() and 0xff) shl 8) or (bytes[4].toInt() and 0xff)
             val part = ((bytes[5].toInt() and 0xff) shl 8) or (bytes[6].toInt() and 0xff)
             val total = ((bytes[7].toInt() and 0xff) shl 8) or (bytes[8].toInt() and 0xff)
-            acceptFragment("bin-$transferId", part, total, bytes.copyOfRange(BINARY_FRAGMENT_HEADER_BYTES, bytes.size))
+            acceptFragment(
+                "bin-$transferId",
+                part,
+                total,
+                bytes.copyOfRange(BINARY_FRAGMENT_HEADER_BYTES, bytes.size),
+                binaryTransferKinds[transferId]?.first.orEmpty(),
+            )
             return
         }
         val payload = bytes.toString(Charsets.UTF_8)
@@ -358,23 +380,42 @@ class TabletBleClient(
         val total = packet.optInt("parts", -1)
         if (transferId.isBlank() || total !in 1..MAX_TRANSFER_PARTS || part !in 0 until total) return
         val chunk = try { Base64.decode(packet.optString("data"), Base64.DEFAULT) } catch (_: Exception) { return }
-        acceptFragment("json-$transferId", part, total, chunk)
+        acceptFragment("json-$transferId", part, total, chunk, packet.optString("transferKind"))
     }
 
-    private fun acceptFragment(transferId: String, part: Int, total: Int, chunk: ByteArray) {
+    private fun acceptFragment(transferId: String, part: Int, total: Int, chunk: ByteArray, kind: String = "") {
         if (total !in 1..MAX_TRANSFER_PARTS || part !in 0 until total || chunk.isEmpty()) return
+        var recoveryKind: String? = null
         val complete = synchronized(incomingTransfers) {
-            if (incomingTransfers[transferId]?.total != total) {
-                incomingTransfers.remove(transferId)?.let { handler.removeCallbacks(it.timeout) }
+            if (incomingTransfers[transferId]?.let { it.total != total || it.kind != kind } != false) {
+                incomingTransfers.remove(transferId)?.let {
+                    handler.removeCallbacks(it.timeout)
+                    recoveryKind = it.kind
+                }
                 if (incomingTransfers.size >= MAX_ACTIVE_TRANSFERS) {
                     val oldest = incomingTransfers.entries.firstOrNull()
                     if (oldest != null) {
                         handler.removeCallbacks(oldest.value.timeout)
                         incomingTransfers.remove(oldest.key)
+                        recoveryKind = oldest.value.kind
                     }
                 }
-                val timeout = Runnable { synchronized(incomingTransfers) { incomingTransfers.remove(transferId) } }
-                incomingTransfers[transferId] = IncomingTransfer(total, arrayOfNulls(total), timeout)
+                val token = ++incomingTransferSequence
+                val timeout = Runnable {
+                    val expired = synchronized(incomingTransfers) {
+                        val transfer = incomingTransfers[transferId]
+                        if (transfer?.token == token) incomingTransfers.remove(transferId) != null else false
+                    }
+                    if (expired && kind in setOf("playerArtwork", "karaoke")) {
+                        emit(
+                            JSONObject()
+                                .put("kind", "transferRecoveryNeeded")
+                                .put("transferKind", kind)
+                                .toString(),
+                        )
+                    }
+                }
+                incomingTransfers[transferId] = IncomingTransfer(kind, token, total, arrayOfNulls(total), timeout)
                 handler.postDelayed(timeout, TRANSFER_TIMEOUT_MS)
             }
             val transfer = incomingTransfers[transferId] ?: return@synchronized null
@@ -382,6 +423,7 @@ class TabletBleClient(
             if (transfer.receivedBytes > MAX_TRANSFER_BYTES) {
                 incomingTransfers.remove(transferId)
                 handler.removeCallbacks(transfer.timeout)
+                recoveryKind = transfer.kind
                 return@synchronized null
             }
             transfer.parts[part] = chunk
@@ -393,6 +435,7 @@ class TabletBleClient(
                 }.toByteArray()
             } else null
         }
+        recoveryKind?.takeIf { it == "playerArtwork" || it == "karaoke" }?.let(::requestTransferRecovery)
         complete?.let { completedBytes ->
             val completedPayload = completedBytes.toString(Charsets.UTF_8)
             val completedPacket = runCatching { JSONObject(completedPayload) }.getOrNull()
@@ -401,11 +444,21 @@ class TabletBleClient(
         }
     }
 
+    private fun requestTransferRecovery(kind: String) {
+        emit(
+            JSONObject()
+                .put("kind", "transferRecoveryNeeded")
+                .put("transferKind", kind)
+                .toString(),
+        )
+    }
+
     private fun clearIncomingTransfers() {
         synchronized(incomingTransfers) {
             incomingTransfers.values.forEach { handler.removeCallbacks(it.timeout) }
             incomingTransfers.clear()
         }
+        binaryTransferKinds.clear()
     }
 
     private fun discoverServices(connection: BluetoothGatt) {
@@ -597,7 +650,13 @@ class TabletBleClient(
     }
 
     private fun fail(message: String) { emit("{\"kind\":\"error\",\"message\":\"${message.replace("\"", "'")}\"}") }
-    private fun emit(payload: String) = handler.post { if (!closed) onState(payload) }
+    private fun emit(payload: String) = handler.post {
+        if (closed) return@post
+        val tagged = runCatching {
+            JSONObject(payload).put("bleGeneration", bleGeneration).toString()
+        }.getOrDefault(payload)
+        onState(tagged)
+    }
 
     fun close() {
         closed = true
@@ -620,7 +679,7 @@ class TabletBleClient(
         private const val MAX_PENDING_COMMANDS = 12
         private const val MAX_ACTIVE_TRANSFERS = 4
         private const val MAX_TRANSFER_BYTES = 160 * 1024
-        private const val TRANSFER_TIMEOUT_MS = 60_000L
+        private const val TRANSFER_TIMEOUT_MS = 30_000L
         private const val CONNECT_TIMEOUT_MS = 12_000L
         private const val MTU_TIMEOUT_MS = 4_000L
         private const val DISCOVERY_TIMEOUT_MS = 8_000L

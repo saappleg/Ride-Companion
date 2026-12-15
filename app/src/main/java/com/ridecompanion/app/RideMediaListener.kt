@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Icon
+import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.os.Build
 import android.os.Handler
@@ -113,6 +114,7 @@ class RideMediaListener : NotificationListenerService() {
         ) return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
         val artist = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val mediaId = extras.getCharSequence(MediaMetadata.METADATA_KEY_MEDIA_ID)?.toString().orEmpty()
         val icon = notification.getLargeIcon()
         val bitmap = notificationBitmap(notification)
         val sessionToken = runCatching {
@@ -124,7 +126,7 @@ class RideMediaListener : NotificationListenerService() {
         }.getOrNull()
         val previous = latestArtwork
         val sameTrack = previous != null && previous.notificationKey == sbn.key && previous.title == title &&
-            previous.artist == artist && previous.sessionToken == sessionToken
+            previous.artist == artist && previous.mediaId == mediaId && previous.sessionToken == sessionToken
         // Transport updates sometimes omit the cover. Keep the completed image
         // (or its pending encode) only while the track and session still match.
         if (sameTrack && bitmap == null && icon == null &&
@@ -140,7 +142,7 @@ class RideMediaListener : NotificationListenerService() {
         lastArtworkBitmapGeneration = bitmap?.generationId ?: -1
         lastArtworkIcon = icon
         if (!sameTrack) {
-            latestArtwork = Artwork(sbn.key, title, artist, sessionToken, null)
+            latestArtwork = Artwork(sbn.key, title, artist, mediaId, sessionToken, null)
             sendBroadcast(Intent(ACTION_MUSIC_ARTWORK_UPDATED).setPackage(packageName))
         }
         if (title.isBlank()) return
@@ -149,7 +151,7 @@ class RideMediaListener : NotificationListenerService() {
             encodeResult.exceptionOrNull()?.let { Log.w(TAG, "Couldn't encode BitChord notification artwork", it) }
             artworkHandler.post {
                 if (generation != artworkGeneration) return@post
-                latestArtwork = Artwork(sbn.key, title, artist, sessionToken, encodeResult.getOrNull())
+                latestArtwork = Artwork(sbn.key, title, artist, mediaId, sessionToken, encodeResult.getOrNull())
                 sendBroadcast(Intent(ACTION_MUSIC_ARTWORK_UPDATED).setPackage(packageName))
             }
         }
@@ -194,17 +196,16 @@ class RideMediaListener : NotificationListenerService() {
             val notificationKey: String,
             val title: String,
             val artist: String,
+            val mediaId: String,
             val sessionToken: MediaSession.Token?,
             val encoded: String?,
         )
         @Volatile private var latestArtwork: Artwork? = null
 
-        fun currentMusicArtwork(title: String, artist: String, sessionToken: MediaSession.Token?): String? {
+        fun currentMusicArtwork(mediaId: String): String? {
             val artwork = latestArtwork ?: return null
             return artwork.encoded.takeIf {
-                title.isNotBlank() && title == artwork.title &&
-                    (artist.isBlank() || artist == artwork.artist) &&
-                    (sessionToken == null || artwork.sessionToken == null || sessionToken == artwork.sessionToken)
+                mediaIdsMatch(mediaId, artwork.mediaId)
             }
         }
 

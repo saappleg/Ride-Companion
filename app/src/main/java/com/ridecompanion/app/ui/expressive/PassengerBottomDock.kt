@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,6 +48,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -184,8 +187,11 @@ fun PassengerSideRail(
 
     val connectionLabel = if (state.phoneConnected) copy.connectedLabel else copy.disconnectedLabel
     var launcherExpanded by remember { mutableStateOf(false) }
+    LaunchedEffect(enabledWebApps.isEmpty()) {
+        if (enabledWebApps.isEmpty()) launcherExpanded = false
+    }
     Surface(
-        modifier = modifier.width(72.dp).fillMaxHeight(),
+        modifier = modifier.width(104.dp).fillMaxHeight(),
         shape = RoundedCornerShape(18.dp),
         color = DockColors.Bar,
         contentColor = DockColors.Text,
@@ -252,55 +258,48 @@ fun PassengerSideRail(
                         tab = tab,
                         label = copy.tabLabels[tab].orEmpty(),
                         selected = state.selectedTab == tab,
-                        modifier = Modifier.size(48.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp),
                         onClick = { onTabSelected(tab) },
                     )
                 }
             }
 
-            Box {
-                Surface(
-                    onClick = { launcherExpanded = true },
-                    modifier = Modifier
-                        .size(48.dp)
-                        .semantics(mergeDescendants = true) {
-                            contentDescription = copy.appLauncherDescription
-                            role = Role.Button
-                        },
-                    shape = CircleShape,
-                    color = if (launcherExpanded) DockColors.Selected else Color.Transparent,
-                    contentColor = DockColors.Text,
-                    tonalElevation = 0.dp,
-                    shadowElevation = 0.dp,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Canvas(Modifier.size(20.dp)) {
-                            val gap = 3.dp.toPx()
-                            val cell = (size.minDimension - gap * 2f) / 3f
-                            for (row in 0..2) for (column in 0..2) {
-                                drawRoundRect(
-                                    color = if (launcherExpanded) DockColors.Accent else DockColors.Text,
-                                    topLeft = Offset(column * (cell + gap), row * (cell + gap)),
-                                    size = Size(cell, cell),
-                                    cornerRadius = CornerRadius(cell * .18f),
-                                )
+            if (enabledWebApps.isNotEmpty()) {
+                Box {
+                    Surface(
+                        onClick = { launcherExpanded = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = copy.appLauncherDescription
+                                role = Role.Button
+                            },
+                        shape = CircleShape,
+                        color = if (launcherExpanded) DockColors.Selected else Color.Transparent,
+                        contentColor = DockColors.Text,
+                        tonalElevation = 0.dp,
+                        shadowElevation = 0.dp,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Canvas(Modifier.size(20.dp)) {
+                                val gap = 3.dp.toPx()
+                                val cell = (size.minDimension - gap * 2f) / 3f
+                                for (row in 0..2) for (column in 0..2) {
+                                    drawRoundRect(
+                                        color = if (launcherExpanded) DockColors.Accent else DockColors.Text,
+                                        topLeft = Offset(column * (cell + gap), row * (cell + gap)),
+                                        size = Size(cell, cell),
+                                        cornerRadius = CornerRadius(cell * .18f),
+                                    )
+                                }
                             }
                         }
                     }
-                }
-                DropdownMenu(
-                    expanded = launcherExpanded,
-                    onDismissRequest = { launcherExpanded = false },
-                ) {
-                    val apps = PassengerWebApp.values().filter { it in enabledWebApps }
-                    if (apps.isEmpty()) {
-                        DropdownMenuItem(
-                            text = { Text(copy.emptyAppLauncherMessage) },
-                            enabled = false,
-                            onClick = {},
-                        )
-                    } else {
-                        apps.forEach { app ->
+                    DropdownMenu(
+                        expanded = launcherExpanded,
+                        onDismissRequest = { launcherExpanded = false },
+                    ) {
+                        PassengerWebApp.values().filter { it in enabledWebApps }.forEach { app ->
                             DropdownMenuItem(
                                 text = { Text(copy.appLabels[app].orEmpty()) },
                                 leadingIcon = {
@@ -384,6 +383,248 @@ private fun DriverSettingsRailButton(
                 overflow = TextOverflow.Ellipsis,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
+        }
+    }
+}
+
+/**
+ * Labeled destination bar for compact passenger windows and layouts that need the IME.
+ * Each destination exposes its visible label and selected state to accessibility services.
+ */
+@Composable
+fun PassengerCompactNavigationBar(
+    state: PassengerSideRailState,
+    copy: PassengerSideRailCopy,
+    onTabSelected: (PassengerDockTab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 2.dp,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            PassengerDockTab.values().forEach { tab ->
+                val label = copy.tabLabels[tab].orEmpty()
+                val selected = state.selectedTab == tab
+                Surface(
+                    onClick = { onTabSelected(tab) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .widthIn(min = 48.dp)
+                        .heightIn(min = 56.dp)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = label
+                            this.selected = selected
+                            role = Role.Tab
+                        },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                    contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(tab.iconResource),
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = label,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact playback surface for layouts where the permanent side panel is too costly.
+ * The song summary opens the detailed player; all playback actions retain 48dp targets.
+ */
+@Composable
+fun PassengerCompactNowPlayingBar(
+    state: PassengerDockState,
+    copy: PassengerDockCopy,
+    actions: PassengerDockActions,
+    modifier: Modifier = Modifier,
+) {
+    val fontScale = LocalDensity.current.fontScale
+    val title = if (state.phoneConnected) state.media.title.ifBlank { copy.emptyTrackTitle } else copy.musicOfflineLabel
+    val artist = if (state.phoneConnected) state.media.artist.ifBlank { copy.emptyTrackArtist } else copy.offlineHint
+    val artwork = state.media.artwork.takeIf { state.phoneConnected }
+
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val stacked = fontScale > 1.3f || maxWidth < 480.dp
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            tonalElevation = 2.dp,
+        ) {
+            if (stacked) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    CompactNowPlayingSummary(
+                        title = title,
+                        artist = artist,
+                        artwork = artwork,
+                        copy = copy,
+                        onClick = actions.onOpenMediaControls,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    CompactNowPlayingControls(state, copy, actions, Modifier.fillMaxWidth())
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    CompactNowPlayingSummary(
+                        title = title,
+                        artist = artist,
+                        artwork = artwork,
+                        copy = copy,
+                        onClick = actions.onOpenMediaControls,
+                        modifier = Modifier.weight(1f),
+                    )
+                    CompactNowPlayingControls(state, copy, actions, Modifier)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactNowPlayingSummary(
+    title: String,
+    artist: String,
+    artwork: ImageBitmap?,
+    copy: PassengerDockCopy,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier
+            .heightIn(min = 56.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$title. $artist. ${copy.openMediaControlsDescription}"
+                role = Role.Button
+            },
+        shape = RoundedCornerShape(14.dp),
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            NowPlayingArtwork(artwork = artwork, size = 48.dp)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = artist,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactNowPlayingControls(
+    state: PassengerDockState,
+    copy: PassengerDockCopy,
+    actions: PassengerDockActions,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceEvenly,
+    ) {
+        PlaybackButton(
+            painter = painterResource(R.drawable.ic_skip_previous),
+            description = copy.previousTrackDescription,
+            enabled = state.media.controlsEnabled,
+            onClick = actions.onPrevious,
+        )
+        PlaybackButton(
+            painter = painterResource(if (state.media.isPlaying) R.drawable.ic_pause else R.drawable.ic_play_arrow),
+            description = if (state.media.isPlaying) copy.pauseDescription else copy.playDescription,
+            enabled = state.media.controlsEnabled,
+            onClick = actions.onTogglePlayback,
+            prominent = true,
+        )
+        PlaybackButton(
+            painter = painterResource(R.drawable.ic_skip_next),
+            description = copy.nextTrackDescription,
+            enabled = state.media.controlsEnabled,
+            onClick = actions.onNext,
+        )
+        Surface(
+            onClick = actions.onOpenKaraoke,
+            enabled = state.phoneConnected,
+            modifier = Modifier
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "${copy.karaokeLabel}. ${copy.karaokeHint}"
+                    role = Role.Button
+                },
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+        ) {
+            Box(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("♫", style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                    Text(
+                        text = copy.karaokeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }
@@ -808,14 +1049,15 @@ private fun DockTabButton(
         onClick = onClick,
         modifier = Modifier
             .then(modifier)
-            .size(48.dp)
+            .fillMaxWidth()
+            .heightIn(min = 58.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription = label
                 this.selected = selected
                 role = Role.Tab
             },
         enabled = true,
-        shape = CircleShape,
+        shape = RoundedCornerShape(14.dp),
         color = if (selected) DockColors.Selected else Color.Transparent,
         contentColor = textColor,
         tonalElevation = if (selected) 1.dp else 0.dp,
@@ -829,8 +1071,16 @@ private fun DockTabButton(
             Icon(
                 painter = painterResource(tab.iconResource),
                 contentDescription = null,
-                modifier = Modifier.size(23.dp),
+                modifier = Modifier.size(21.dp),
                 tint = textColor,
+            )
+            Text(
+                text = label,
+                color = textColor,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
         }
     }
