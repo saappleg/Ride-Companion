@@ -108,6 +108,8 @@ internal class AdAgePrompt(
             next.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
         next.show()
+        next.getButton(AlertDialog.BUTTON_POSITIVE)?.isAllCaps = false
+        next.getButton(AlertDialog.BUTTON_NEGATIVE)?.isAllCaps = false
         next.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         handler.removeCallbacks(timeout)
         handler.postDelayed(timeout, 15_000L)
