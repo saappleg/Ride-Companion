@@ -60,9 +60,13 @@ internal class AdAgePrompt(
             .create()
         show(prompt)
         val yes = prompt.getButton(AlertDialog.BUTTON_POSITIVE)
+        yes.isAllCaps = false
         yes.isEnabled = false
         yes.postDelayed({ if (dialog === prompt && !closed) yes.isEnabled = true }, 500L)
-        prompt.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus()
+        prompt.getButton(AlertDialog.BUTTON_NEGATIVE).apply {
+            isAllCaps = false
+            requestFocus()
+        }
     }
 
     private fun reveal() {
