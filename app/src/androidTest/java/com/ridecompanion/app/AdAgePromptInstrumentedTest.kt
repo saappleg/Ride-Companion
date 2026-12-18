@@ -125,7 +125,7 @@ class AdAgePromptInstrumentedTest {
     private fun decodeVisibleQr(description: String = "Meetmarket QR code"): String {
         val node = requireNotNull(device.findObject(By.desc(description)))
         val bounds = node.visibleBounds
-        val screenshot = requireNotNull(device.takeScreenshot())
+        val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
         val crop = Bitmap.createBitmap(screenshot, bounds.left, bounds.top, bounds.width(), bounds.height())
         return try {
             val pixels = IntArray(crop.width * crop.height)
