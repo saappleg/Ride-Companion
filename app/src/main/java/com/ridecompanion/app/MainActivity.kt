@@ -469,6 +469,8 @@ class MainActivity : ComponentActivity() {
         }
     }
     private val weatherExecutor = Executors.newSingleThreadExecutor()
+    private val adMediaAuditExecutor = Executors.newSingleThreadExecutor()
+    private var adMediaAuditGeneration = 0
     private val idleHandler = Handler(Looper.getMainLooper())
     private val nightDisplayHandler = Handler(Looper.getMainLooper())
     private val nightDisplayTick = object : Runnable {
@@ -489,6 +491,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (isTablet && loadAdUris().isNotEmpty()) auditSelectedAdMedia()
         onBackPressedDispatcher.addCallback(this, phoneTabletPreviewBackCallback)
         onBackPressedDispatcher.addCallback(this, karaokeBackCallback)
         window.requestFeature(android.view.Window.FEATURE_NO_TITLE)
@@ -3979,6 +3982,43 @@ class MainActivity : ComponentActivity() {
         }.getOrDefault(emptyList())
     }
 
+    private fun auditSelectedAdMedia(uris: List<String> = loadAdUris()) {
+        val snapshot = uris.distinct()
+        if (snapshot.isEmpty()) return
+        val generation = ++adMediaAuditGeneration
+        adMediaAuditExecutor.execute {
+            val retired = snapshot.filter { value ->
+                runCatching { AdMediaAudit.identify(applicationContext, Uri.parse(value)) }
+                    .getOrDefault(AdAccess.ORDINARY) == AdAccess.RETIRED
+            }.toSet()
+            if (retired.isEmpty()) return@execute
+            runOnUiThread {
+                if (isFinishing || isDestroyed || generation != adMediaAuditGeneration) return@runOnUiThread
+                val current = loadAdUris()
+                val removed = current.filter { it in retired }
+                if (removed.isEmpty()) return@runOnUiThread
+                val retained = current.filterNot { it in retired }
+                getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
+                    .putString("ad_media_uris", org.json.JSONArray(retained).toString())
+                    .apply()
+                removed.forEach { value ->
+                    runCatching {
+                        contentResolver.releasePersistableUriPermission(
+                            Uri.parse(value),
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    }
+                }
+                updateScreensaverStatus()
+                Toast.makeText(
+                    this,
+                    tr("Older Meetmarket and Sniffies ads were removed from the rotation."),
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
+
     private fun updateScreensaverDiagnostics() {
         val output = screensaverDiagnostics ?: return
         val raw = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
@@ -4267,6 +4307,7 @@ class MainActivity : ComponentActivity() {
             contentResolver.releasePersistableUriPermission(Uri.parse(value), Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } }
         prefs.edit().putString("ad_media_uris", org.json.JSONArray(retainedUris).toString()).apply()
+        auditSelectedAdMedia(retainedUris)
         updateScreensaverStatus()
         resetIdleTimer()
         Toast.makeText(
@@ -7673,6 +7714,7 @@ class MainActivity : ComponentActivity() {
         passengerMusicRemoteQrImage = null
         tabletBleClient?.close()
         if (!weatherExecutor.isShutdown) weatherExecutor.shutdownNow()
+        if (!adMediaAuditExecutor.isShutdown) adMediaAuditExecutor.shutdownNow()
         if (!profileImageExecutor.isShutdown) profileImageExecutor.shutdownNow()
         if (!catalogArtworkExecutor.isShutdown) catalogArtworkExecutor.shutdownNow()
         if (!trackArtworkExecutor.isShutdown) trackArtworkExecutor.shutdownNow()
