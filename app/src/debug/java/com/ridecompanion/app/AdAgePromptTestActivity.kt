@@ -13,6 +13,8 @@ class AdAgePromptTestActivity : Activity() {
     private lateinit var root: FrameLayout
     private lateinit var prompt: AdAgePrompt
 
+    fun qrBitmapForTesting() = prompt.qrBitmapForTesting()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val campaign = if (intent.getStringExtra(EXTRA_BRAND) == "sniffies") {

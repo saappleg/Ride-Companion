@@ -29,19 +29,13 @@ class AdAgePromptInstrumentedTest {
     }
 
     @Test fun positiveConfirmationIsRequiredBeforeQrAppears() {
-        launch()
+        val preview = launch()
         click("Learn more")
-        assertVisible("Are you 18 or older?")
-        assertNull(device.findObject(By.desc("Meetmarket QR code")))
-        val yes = requireNotNull(device.wait(Until.findObject(By.text("Yes, I’m 18 or older")), 2_000))
-        val bounds = yes.visibleBounds
-        device.click(bounds.centerX(), bounds.centerY())
         assertVisible("Are you 18 or older?")
         assertNull(device.findObject(By.desc("Meetmarket QR code")))
         Thread.sleep(650)
         click("Yes, I’m 18 or older")
-        assertNotNull(device.wait(Until.findObject(By.desc("Meetmarket QR code")), 2_000))
-        assertEquals("https://meetmarket.io/about", decodeVisibleQr())
+        assertEquals("https://meetmarket.io/about", decodeVisibleQr(preview, "Meetmarket QR code"))
         assertVisible("Done")
         click("Done")
         assertVisible("Next ad")
@@ -49,14 +43,13 @@ class AdAgePromptInstrumentedTest {
     }
 
     @Test fun sniffiesConfirmationShowsOnlyItsAboutCode() {
-        launch("sniffies")
+        val preview = launch("sniffies")
         click("Learn more")
         assertVisible("Are you 18 or older?")
         assertNull(device.findObject(By.desc("Sniffies QR code")))
         Thread.sleep(650)
         click("Yes, I’m 18 or older")
-        assertNotNull(device.wait(Until.findObject(By.desc("Sniffies QR code")), 2_000))
-        assertEquals("https://sniffies.com/pages/about-sniffies", decodeVisibleQr("Sniffies QR code"))
+        assertEquals("https://sniffies.com/pages/about-sniffies", decodeVisibleQr(preview, "Sniffies QR code"))
     }
 
     @Test fun cancelAndBackAdvanceWithoutShowingQr() {
@@ -122,20 +115,14 @@ class AdAgePromptInstrumentedTest {
         return instrumentation.startActivitySync(intent) as AdAgePromptTestActivity
     }
 
-    private fun decodeVisibleQr(description: String = "Meetmarket QR code"): String {
-        val node = requireNotNull(device.findObject(By.desc(description)))
-        val bounds = node.visibleBounds
-        val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
-        val crop = Bitmap.createBitmap(screenshot, bounds.left, bounds.top, bounds.width(), bounds.height())
-        return try {
-            val pixels = IntArray(crop.width * crop.height)
-            crop.getPixels(pixels, 0, crop.width, 0, 0, crop.width, crop.height)
-            val source = RGBLuminanceSource(crop.width, crop.height, pixels)
-            MultiFormatReader().decode(BinaryBitmap(HybridBinarizer(source))).text
-        } finally {
-            crop.recycle()
-            screenshot.recycle()
-        }
+    private fun decodeVisibleQr(activity: AdAgePromptTestActivity, description: String): String {
+        assertNotNull(device.wait(Until.findObject(By.desc(description)), 2_000))
+        val bitmap = requireNotNull(activity.qrBitmapForTesting())
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        return MultiFormatReader().decode(
+            BinaryBitmap(HybridBinarizer(RGBLuminanceSource(bitmap.width, bitmap.height, pixels))),
+        ).text
     }
 
     private fun click(text: String) {

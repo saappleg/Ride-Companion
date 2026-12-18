@@ -48,6 +48,8 @@ internal class AdAgePrompt(
         })
     }
 
+    internal fun qrBitmapForTesting(): Bitmap? = qrBitmap
+
     private fun ask() {
         if (closed || !check.request()) return
         if (!pause()) { finishPrompt(); return }
