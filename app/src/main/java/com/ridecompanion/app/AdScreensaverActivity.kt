@@ -59,6 +59,9 @@ class AdScreensaverActivity : Activity() {
     private var displayDimmed = false
     private var presenceMonitor: FrontCameraPresenceMonitor? = null
     private var currentAdUri: Uri? = null
+    private var currentAdAccess = AdAccess.ORDINARY
+    private var agePrompt: AdAgePrompt? = null
+    private var ageDialogOpen = false
     private var qrCard: View? = null
     private var qrScrim: View? = null
     private var qrRotationHeld = false
@@ -237,6 +240,7 @@ class AdScreensaverActivity : Activity() {
         releaseMediaPlayer()
         pendingVideoUri = null
         currentAdUri = uri
+        currentAdAccess = AdAccess.ORDINARY
         if (activityResumed) startPresenceDetection()
         if (adDiagnostics[uri]?.type == "video") {
             imageLoadGeneration++
@@ -264,6 +268,17 @@ class AdScreensaverActivity : Activity() {
         val targetWidth = resources.displayMetrics.widthPixels.coerceAtLeast(1)
         val targetHeight = resources.displayMetrics.heightPixels.coerceAtLeast(1)
         imageDecoder.execute {
+            val access = runCatching { AdMediaAudit.identify(this@AdScreensaverActivity, uri) }
+                .getOrDefault(AdAccess.ORDINARY)
+            if (access == AdAccess.RETIRED) {
+                runOnUiThread {
+                    if (generation == imageLoadGeneration && !isFinishing && !isDestroyed) {
+                        removeRetiredAdUri(uri)
+                        failAd(uri, "older Meetmarket or Sniffies media removed")
+                    }
+                }
+                return@execute
+            }
             val bitmap = runCatching {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
@@ -304,7 +319,9 @@ class AdScreensaverActivity : Activity() {
                 }
                 image.setImageBitmap(bitmap)
                 imageReady = true
+                currentAdAccess = access
                 markAdShown(uri)
+                attachImageAgePrompt()
                 if (activityResumed) handler.postDelayed(nextImage, IMAGE_DURATION_MS)
             }
         }
@@ -345,13 +362,27 @@ class AdScreensaverActivity : Activity() {
             player.isLooping = false
             player.setOnPreparedListener { prepared ->
                 if (mediaPlayer !== prepared || isFinishing) return@setOnPreparedListener
-                cancelVideoPrepareTimeout()
-                videoPrepared = true
-                fitVideoToView(prepared.videoWidth, prepared.videoHeight)
-                if (activityResumed) startPreparedVideo(prepared, uri)
+                if (uri in bundledBusinessVideoUris || uri.scheme != "content") {
+                    readyToPlay(prepared, uri, AdAccess.ORDINARY)
+                } else {
+                    // Reuse the background decoder. The prepare timeout also bounds slow providers.
+                    imageDecoder.execute {
+                        val access = runCatching { AdMediaAudit.identify(this@AdScreensaverActivity, uri) }
+                            .getOrDefault(AdAccess.ORDINARY)
+                        runOnUiThread {
+                            if (mediaPlayer !== prepared || isFinishing || isDestroyed) return@runOnUiThread
+                            if (access == AdAccess.RETIRED) {
+                                removeRetiredAdUri(uri)
+                                failAd(uri, "older Meetmarket or Sniffies media removed")
+                            } else {
+                                readyToPlay(prepared, uri, access)
+                            }
+                        }
+                    }
+                }
             }
             player.setOnCompletionListener { completed ->
-                if (mediaPlayer === completed) {
+                if (mediaPlayer === completed && !ageDialogOpen) {
                     handler.removeCallbacks(checkVideoProgress)
                     videoPrepared = false
                     markAdShown(uri)
@@ -378,6 +409,88 @@ class AdScreensaverActivity : Activity() {
         } catch (_: Exception) {
             releaseMediaPlayer()
             failAd(uri, "video could not be opened")
+        }
+    }
+
+    private fun readyToPlay(player: MediaPlayer, uri: Uri, access: AdAccess) {
+        cancelVideoPrepareTimeout()
+        videoPrepared = true
+        fitVideoToView(player.videoWidth, player.videoHeight)
+        if (!activityResumed) return
+        startPreparedVideo(player, uri)
+        currentAdAccess = access
+        if (access.brand.isEmpty() || mediaPlayer !== player) return
+        showAgePrompt(access, pause = {
+            if (mediaPlayer !== player || !activityResumed || !videoPrepared || isFinishing) {
+                false
+            } else {
+                runCatching {
+                    player.pause()
+                    handler.removeCallbacks(checkVideoProgress)
+                    presenceMonitor?.stop()
+                }.isSuccess
+            }
+        }, advance = {
+            if (mediaPlayer === player) {
+                releaseMediaPlayer()
+                advanceOrDefer()
+            }
+        })
+        handler.removeCallbacks(nextImage)
+        handler.postDelayed(nextImage, IMAGE_DURATION_MS)
+    }
+
+    private fun attachImageAgePrompt() {
+        if (!imageReady || currentAdAccess.brand.isEmpty() || agePrompt != null) return
+        showAgePrompt(
+            currentAdAccess,
+            pause = {
+                if (!activityResumed || !imageReady || isFinishing) false
+                else {
+                    handler.removeCallbacks(nextImage)
+                    presenceMonitor?.stop()
+                    true
+                }
+            },
+            advance = {
+                handler.removeCallbacks(nextImage)
+                if (activityResumed) handler.post(nextImage) else advanceOnResume = true
+            },
+        )
+    }
+
+    private fun showAgePrompt(access: AdAccess, pause: () -> Boolean, advance: () -> Unit) {
+        agePrompt?.close()
+        agePrompt = AdAgePrompt(
+            this,
+            root,
+            handler,
+            access,
+            pause = {
+                val paused = pause()
+                if (paused) ageDialogOpen = true
+                paused
+            },
+            advance = {
+                ageDialogOpen = false
+                advance()
+            },
+        ).also { it.attach() }
+    }
+
+    private fun removeRetiredAdUri(uri: Uri) {
+        val preferences = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val current = runCatching {
+            val array = org.json.JSONArray(preferences.getString("ad_media_uris", "[]").orEmpty())
+            List(array.length()) { array.getString(it) }
+        }.getOrDefault(emptyList())
+        val value = uri.toString()
+        if (value !in current) return
+        preferences.edit()
+            .putString("ad_media_uris", org.json.JSONArray(current.filterNot { it == value }).toString())
+            .apply()
+        runCatching {
+            contentResolver.releasePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
 
@@ -768,6 +881,9 @@ class AdScreensaverActivity : Activity() {
     }
 
     private fun releaseMediaPlayer() {
+        agePrompt?.close()
+        agePrompt = null
+        ageDialogOpen = false
         handler.removeCallbacks(checkVideoProgress)
         cancelVideoPrepareTimeout()
         val oldPlayer = mediaPlayer
@@ -933,6 +1049,7 @@ class AdScreensaverActivity : Activity() {
             if (videoPrepared) mediaPlayer?.let { player -> startPreparedVideo(player, currentAdUri ?: return@let) }
             else pendingVideoUri?.let(::startVideoPlayback)
         } else if (imageReady && !qrRotationHeld) {
+            attachImageAgePrompt()
             handler.removeCallbacks(nextImage)
             handler.postDelayed(nextImage, if (qrCard != null) QR_CARD_DURATION_MS else IMAGE_DURATION_MS)
         }
@@ -946,7 +1063,7 @@ class AdScreensaverActivity : Activity() {
         ) {
             val monitor = presenceMonitor ?: FrontCameraPresenceMonitor(this) {
                 runOnUiThread {
-                    if (activityResumed && qrCard == null && !isFinishing && !isDestroyed) finish()
+                    if (activityResumed && !ageDialogOpen && qrCard == null && !isFinishing && !isDestroyed) finish()
                 }
             }.also { presenceMonitor = it }
             monitor.start()
@@ -956,6 +1073,9 @@ class AdScreensaverActivity : Activity() {
     override fun onPause() {
         activityResumed = false
         presenceMonitor?.stop()
+        agePrompt?.close()
+        agePrompt = null
+        ageDialogOpen = false
         handler.removeCallbacks(nextImage)
         handler.removeCallbacks(dimDisplay)
         handler.removeCallbacks(refreshDisplayBrightness)
@@ -970,6 +1090,9 @@ class AdScreensaverActivity : Activity() {
         imageLoadGeneration++
         imageDecoder.shutdownNow()
         if (::image.isInitialized) image.setImageDrawable(null)
+        agePrompt?.close()
+        agePrompt = null
+        ageDialogOpen = false
         releaseMediaPlayer()
         videoSurface?.release()
         videoSurface = null

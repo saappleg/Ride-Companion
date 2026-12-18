@@ -1,5 +1,11 @@
 # Changelog
 
+## Version 0.5.83
+
+- Adds an age confirmation before QR codes appear for the two local Meetmarket and Sniffies ads.
+- Removes known earlier Meetmarket and Sniffies designs from selected local ads, including resized posters and older QR videos.
+- Keeps the age choice temporary and generates the QR code on the tablet only after confirmation.
+
 ## Version 0.5.82
 
 - Redesign Home with a scenic greeting, adaptive shortcuts and larger music picks.
