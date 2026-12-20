@@ -1,5 +1,13 @@
 # Changelog
 
+## Version 0.5.84
+
+- Replaces the Steadlane marketplace ad with a direct-booking invitation for Steven at `steadlane.now`, retains Uber and Lyft as options, and updates the Steadlane QR card and Spanish copy.
+- Shows a clear rider-facing message when a song or queue request cannot reach the phone or BitChord.
+- Clarifies music remote status guidance between a disconnected phone, unavailable BitChord, and an unavailable phone remote.
+- Hides **More results** while the search box contains an unsubmitted query.
+- Refines the passenger game lobby for faster selection.
+
 ## Version 0.5.83
 
 - Adds an age confirmation before QR codes appear for the two local Meetmarket and Sniffies ads.

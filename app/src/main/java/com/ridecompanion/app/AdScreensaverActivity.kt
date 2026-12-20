@@ -618,22 +618,8 @@ class AdScreensaverActivity : Activity() {
         }, LinearLayout.LayoutParams(-1, -2))
         copy.addView(campaignText(adCopy(campaign.description), 16f, 0xFF526760.toInt()),
             LinearLayout.LayoutParams(-1, -2))
-        val driverPreview = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(13), dp(11), dp(13), dp(11))
-            background = GradientDrawable().apply {
-                setColor(0xFFE6EEEA.toInt())
-                cornerRadius = dp(12).toFloat()
-                setStroke(dp(1), 0xFFC5D1CB.toInt())
-            }
-        }
-        driverPreview.addView(campaignText(adCopy("AFTER ASSIGNMENT"), 12f, campaign.accentColor, true),
-            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
-        driverPreview.addView(campaignText(adCopy("Photo · name · vehicle"), 17f, 0xFF1B302A.toInt(), true),
-            LinearLayout.LayoutParams(-1, -2))
-        copy.addView(driverPreview, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(13) })
         copy.addView(campaignText(adCopy(campaign.offerLine), 14f, campaign.accentColor, true).apply {
-            setPadding(0, dp(12), 0, 0)
+            setPadding(0, dp(18), 0, 0)
         }, LinearLayout.LayoutParams(-1, -2))
         copy.addView(campaignWebsite(campaign, campaign.accentColor), LinearLayout.LayoutParams(-1, -2))
         val qrTile = buildCampaignQrTile(campaign, Color.WHITE, 0xFFC5D1CB.toInt(), 206, campaign.accentColor)

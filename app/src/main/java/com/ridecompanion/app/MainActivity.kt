@@ -1542,7 +1542,9 @@ class MainActivity : ComponentActivity() {
     private fun passengerMusicRemoteHintText(): String = when {
         passengerMusicRemoteStatus == PassengerMusicRemoteStatus.SESSION_ENDED ->
             tr("Reset the passenger session to start a fresh phone remote.")
-        BuildConfig.MUSIC_REMOTE_RELAY_URL.isBlank() -> tr("Use Music on the tablet.")
+        !playerConnected -> tr("Connect the phone to search and play music.")
+        !musicAvailable -> tr("Ask your driver to open BitChord on the phone.")
+        BuildConfig.MUSIC_REMOTE_RELAY_URL.isBlank() -> tr("Search and play music on the tablet. Phone remote is unavailable.")
         passengerMusicRemoteStatus != PassengerMusicRemoteStatus.CONNECTED -> tr("The QR appears after the secure connection is ready.")
         passengerMusicRemoteQrImage == null -> tr("The music-control QR code couldn't be created. Reset the passenger session to try again.")
         else -> tr("Your phone uses its own mobile data. No Wi-Fi connection is needed.")
@@ -5190,12 +5192,12 @@ class MainActivity : ComponentActivity() {
 
     private fun playMusicItem(mediaId: String, title: String): Boolean {
         if (!playerConnected) {
-            Toast.makeText(this, tr("Music is unavailable right now."), Toast.LENGTH_SHORT).show()
+            finishMusicSelection("Connect the phone to start this song.")
             return false
         }
         val client = tabletBleClient
         if (client == null) {
-            Toast.makeText(this, tr("Music is unavailable right now."), Toast.LENGTH_SHORT).show()
+            finishMusicSelection("The phone connection isn't ready. Try the song again in a moment.")
             return false
         }
         val requestId = UUID.randomUUID().toString()
@@ -5207,8 +5209,7 @@ class MainActivity : ComponentActivity() {
         catalogTimeoutHandler.removeCallbacks(musicSelectionTimeout)
         catalogTimeoutHandler.postDelayed(musicSelectionTimeout, 30_000)
         if (!client.send(BridgeProtocol.command("playItem", mediaId, requestId = requestId))) {
-            clearMusicSelectionFeedback()
-            updateExpressiveScreens()
+            finishMusicSelection("The phone couldn't receive the song request. Reconnect and try again.")
             return false
         }
         updateExpressiveScreens()
@@ -5222,7 +5223,7 @@ class MainActivity : ComponentActivity() {
         }
         val client = tabletBleClient
         if (client == null) {
-            Toast.makeText(this, tr("Music is unavailable right now."), Toast.LENGTH_SHORT).show()
+            showQueueFeedback("The phone connection isn't ready. Try again in a moment.", notify = true)
             return false
         }
         if (pendingQueueRequests.size >= MAX_PENDING_QUEUE_REQUESTS) {
@@ -5240,6 +5241,7 @@ class MainActivity : ComponentActivity() {
         if (!client.send(BridgeProtocol.command("queueItem", mediaId, requestId = requestId))) {
             catalogTimeoutHandler.removeCallbacks(timeout)
             pendingQueueRequests.remove(requestId)
+            showQueueFeedback("The phone couldn't receive the queue request. Reconnect and try again.", notify = true)
             return false
         }
         showQueueFeedback("Adding to queue…")

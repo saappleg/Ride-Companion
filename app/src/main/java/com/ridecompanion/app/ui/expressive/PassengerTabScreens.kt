@@ -810,7 +810,7 @@ fun PassengerMusicScreen(
             } else if (!state.isLoading && state.phoneConnected) {
                 item { MessageSection(copy.text(state.messageKey ?: "Choose an artist, album, playlist, or song.")) }
             }
-            if (state.hasMore && !searchFailed) {
+            if (state.hasMore && !searchFailed && !state.searchDraftOutOfSync) {
                 item {
                     FilledTonalButton(
                         onClick = actions.onLoadMore,
