@@ -624,6 +624,7 @@ class MainActivity : ComponentActivity() {
     private fun showPassengerLauncher() {
         guestWifiAvailable = WifiQrCode.load(this) is WifiCredentialLoad.Configured
         upgradeLegacyBusinessAds()
+        ensureDefaultBusinessAdsLoaded()
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
         if (!prefs.contains(DISPLAY_DEFAULTS_KEY)) saveDisplayDefaults()
         savedMusicPicks = runCatching { JSONObject(prefs.getString("tablet_music_picks_payload", "").orEmpty()) }.getOrNull()
@@ -4112,12 +4113,31 @@ class MainActivity : ComponentActivity() {
         updateScreensaverStatus()
     }
 
+    private fun ensureDefaultBusinessAdsLoaded() {
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        if (prefs.getBoolean("business_ads_auto_seeded", false)) return
+        val existing = loadAdUris()
+        if (existing.isEmpty()) {
+            val businessVideos = bundledBusinessVideoUris()
+            prefs.edit()
+                .putString("ad_media_uris", org.json.JSONArray(businessVideos).toString())
+                .putBoolean("business_ads_auto_seeded", true)
+                .apply()
+            updateScreensaverStatus()
+        } else {
+            prefs.edit().putBoolean("business_ads_auto_seeded", true).apply()
+        }
+    }
+
     private fun clearAdMedia() {
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
         loadAdUris().forEach { value ->
             runCatching { contentResolver.releasePersistableUriPermission(Uri.parse(value), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         }
-        prefs.edit().putString("ad_media_uris", "[]").apply()
+        prefs.edit()
+            .putString("ad_media_uris", "[]")
+            .putBoolean("business_ads_auto_seeded", true)
+            .apply()
         updateScreensaverStatus()
         Toast.makeText(this, "Ad media cleared.", Toast.LENGTH_SHORT).show()
     }

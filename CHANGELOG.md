@@ -1,5 +1,11 @@
 # Changelog
 
+## Version 0.5.85
+
+- Automatically loads the three bundled offline business ad videos (Pet Care by Steven, Steadlane, and DueVinci) on fresh tablet installs while keeping existing ad selections and explicit clearing respected.
+- Completes Spanish localization for ad QR fallback and accessibility labels.
+- Resets karaoke lyric window replay on subscribe, retry, and when the last subscriber disconnects so reopening karaoke during the same lyric line loads lyrics immediately.
+
 ## Version 0.5.84
 
 - Replaces the Steadlane marketplace ad with a direct-booking invitation for Steven at `steadlane.now`, retains Uber and Lyft as options, and updates the Steadlane QR card and Spanish copy.

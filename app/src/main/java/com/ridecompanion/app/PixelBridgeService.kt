@@ -1109,6 +1109,7 @@ class PixelBridgeService : Service() {
                     if (enabled) {
                         karaokeSubscribers.add(device.address)
                         failedKaraokeIdentity = null
+                        karaokeWindowReplay.reset()
                         if (!isBitChordBrowserPlaybackReady(libraryBrowser)) {
                             publishKaraokeUnavailable("unavailable")
                             ensureBrowser(onUnavailable = { publishKaraokeUnavailable("unavailable") }, coalesceKey = "karaoke") {
@@ -1659,6 +1660,7 @@ class PixelBridgeService : Service() {
             // no tablet is subscribed and leave a stale pending marker behind.
             pendingKaraokeIdentity = null
             karaokeRequestGeneration++
+            karaokeWindowReplay.reset()
             stopKaraokeClockTicker()
         } else {
             updateKaraokeClockTicker()

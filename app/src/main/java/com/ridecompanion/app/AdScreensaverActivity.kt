@@ -734,7 +734,7 @@ class AdScreensaverActivity : Activity() {
             val qr = ImageView(this@AdScreensaverActivity).apply {
                 setImageResource(campaign.qrResourceId)
                 scaleType = ImageView.ScaleType.FIT_CENTER
-                contentDescription = "QR code for ${campaign.brand}: ${campaign.url}"
+                contentDescription = adCopy("QR code for") + " ${campaign.brand}: ${campaign.url}"
                 isFocusable = true
             }
             val textScale = PassengerDisplaySettings.textScale(this@AdScreensaverActivity)
@@ -783,7 +783,7 @@ class AdScreensaverActivity : Activity() {
                 }, LinearLayout.LayoutParams(-1, dp(buttonHeightDp)).apply { topMargin = dp(QR_BUTTON_TOP_MARGIN_DP) })
             } else {
                 addView(TextView(this@AdScreensaverActivity).apply {
-                    text = "QR code is too small to scan. Visit this address:"
+                    text = adCopy("QR code is too small to scan. Visit this address:")
                     textSize = QR_FALLBACK_LABEL_TEXT_SIZE_SP * textScale
                     setTypeface(typeface, Typeface.BOLD)
                     setTextColor(textColor)
@@ -793,7 +793,7 @@ class AdScreensaverActivity : Activity() {
                 addView(TextView(this@AdScreensaverActivity).apply {
                     setAutoLinkMask(Linkify.WEB_URLS)
                     text = campaign.url
-                    contentDescription = "Campaign website: ${campaign.url}"
+                    contentDescription = adCopy("Campaign website:") + " ${campaign.url}"
                     textSize = QR_FALLBACK_URL_TEXT_SIZE_SP * textScale
                     setTypeface(typeface, Typeface.BOLD)
                     setTextColor(textColor)
