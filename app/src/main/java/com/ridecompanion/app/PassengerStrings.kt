@@ -147,6 +147,7 @@ object PassengerStrings {
         "DOG WALKS" to "PASEOS DE PERROS",
         "IN-HOME SITTING" to "CUIDADO EN CASA",
         "Enjoyed this ride?" to "¿Disfrutaste este viaje?",
+        "Click here to book with me directly." to "Toca aquí para reservar directamente conmigo.",
         "Enjoy this ride" to "Disfruta este viaje",
         "Book directly with Steven" to "Reserva directamente con Steven",
         "Book your next ride directly with Steven. Uber and Lyft are still available when you need them." to "Reserva tu próximo viaje directamente con Steven. Uber y Lyft siguen disponibles cuando los necesites.",

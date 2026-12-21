@@ -440,7 +440,7 @@ fun PassengerHomeScreen(
                     add(HomeDashboardAction("Rest mode", glyph = "☾", onClick = actions.onOpenRestMode))
                     add(
                         HomeDashboardAction(
-                            "Enjoy this ride",
+                            "Enjoyed this ride?",
                             iconResource = com.ridecompanion.app.R.drawable.steadlane_campaign_mark,
                             brandMark = true,
                             onClick = actions.onOpenSteadlane,
@@ -643,7 +643,7 @@ private fun HomeDashboardCard(
         "Karaoke" -> Color(0xFFBE96FF) to "Sing along"
         "Games & breaks" -> Color(0xFF7AB7FF) to "Pick a game"
         "Guest Wi-Fi" -> Color(0xFF59CADB) to "Connect your phone"
-        "Enjoy this ride" -> Color(0xFF3A9D8F) to "Book directly with Steven"
+        "Enjoyed this ride?" -> Color(0xFF3A9D8F) to "Click here to book with me directly."
         else -> Color(0xFF989FFF) to "Dim the screen"
     }
     val night = MaterialTheme.colorScheme.surface.luminance() < .5f

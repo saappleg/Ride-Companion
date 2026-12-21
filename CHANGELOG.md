@@ -1,5 +1,9 @@
 # Changelog
 
+## Version 0.5.87
+
+- Updates the passenger Home screen Steadlane tile copy to **Enjoyed this ride?** / **Click here to book with me directly.** with matching Spanish translations.
+
 ## Version 0.5.86
 
 - Adds an **Enjoy this ride** tile on the passenger Home screen that opens a full-screen Steadlane direct-booking page with the brand mark, direct-booking info, `steadlane.now`, QR code, and Spanish translations.
