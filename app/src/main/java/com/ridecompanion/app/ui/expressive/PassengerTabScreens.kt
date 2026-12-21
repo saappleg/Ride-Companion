@@ -124,6 +124,7 @@ data class PassengerHomeActions(
     val onOpenKaraoke: () -> Unit = {},
     val onToggleAdsPaused: () -> Unit = {},
     val onQuickComfortRequest: (String) -> Unit = {},
+    val onOpenSteadlane: () -> Unit = {},
 )
 
 data class PassengerNowPlayingUi(
@@ -437,6 +438,14 @@ fun PassengerHomeScreen(
                         add(HomeDashboardAction("Guest Wi-Fi", glyph = "Wi", onClick = actions.onOpenWifi))
                     }
                     add(HomeDashboardAction("Rest mode", glyph = "☾", onClick = actions.onOpenRestMode))
+                    add(
+                        HomeDashboardAction(
+                            "Enjoy this ride",
+                            iconResource = com.ridecompanion.app.R.drawable.steadlane_campaign_mark,
+                            brandMark = true,
+                            onClick = actions.onOpenSteadlane,
+                        ),
+                    )
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(if (compactHome) 6.dp else 8.dp)) {
                     dashboardActions.chunked(columns).forEach { group ->
@@ -617,6 +626,7 @@ private data class HomeDashboardAction(
     val labelKey: String,
     val iconResource: Int? = null,
     val glyph: String? = null,
+    val brandMark: Boolean = false,
     val onClick: () -> Unit,
 )
 
@@ -633,6 +643,7 @@ private fun HomeDashboardCard(
         "Karaoke" -> Color(0xFFBE96FF) to "Sing along"
         "Games & breaks" -> Color(0xFF7AB7FF) to "Pick a game"
         "Guest Wi-Fi" -> Color(0xFF59CADB) to "Connect your phone"
+        "Enjoy this ride" -> Color(0xFF3A9D8F) to "Book directly with Steven"
         else -> Color(0xFF989FFF) to "Dim the screen"
     }
     val night = MaterialTheme.colorScheme.surface.luminance() < .5f
@@ -651,9 +662,16 @@ private fun HomeDashboardCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 14.dp),
         ) {
-            Box(Modifier.size(if (compact) 28.dp else 48.dp).background(tone, CircleShape), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(if (compact) 28.dp else 48.dp).background(if (action.brandMark) Color(0xFF123D38) else tone, CircleShape), contentAlignment = Alignment.Center) {
                 val iconInk = Color(0xFF102132)
-                if (action.iconResource != null) {
+                if (action.iconResource != null && action.brandMark) {
+                    Image(
+                        painterResource(action.iconResource),
+                        contentDescription = null,
+                        modifier = Modifier.size(if (compact) 20.dp else 32.dp),
+                        contentScale = ContentScale.Fit,
+                    )
+                } else if (action.iconResource != null) {
                     Icon(painterResource(action.iconResource), null, Modifier.size(24.dp), tint = iconInk)
                 } else {
                     Text(action.glyph.orEmpty(), color = iconInk, fontWeight = FontWeight.Bold,
@@ -1181,3 +1199,144 @@ private fun readableDisabledTonalButtonColors() = ButtonDefaults.filledTonalButt
     disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
     disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
 )
+
+@Composable
+fun PassengerSteadlaneScreen(
+    copy: PassengerScreenCopy,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val landscape = LocalConfiguration.current.screenWidthDp >= 560
+    val accent = Color(0xFF123D38)
+    val accentText = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Color(0xFF7FD1C4) else accent
+    Surface(
+        modifier = modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier.size(48.dp).background(accent, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            painterResource(com.ridecompanion.app.R.drawable.steadlane_campaign_mark),
+                            contentDescription = null,
+                            modifier = Modifier.size(32.dp),
+                            contentScale = ContentScale.Fit,
+                        )
+                    }
+                    Text(
+                        "Steadlane",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = accentText,
+                    )
+                }
+                FilledTonalButton(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(copy.text("Close"))
+                }
+            }
+            if (landscape) {
+                Row(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SteadlaneInfoCopy(copy = copy, accentText = accentText, modifier = Modifier.weight(1f))
+                    SteadlaneQrCard(copy = copy, accent = accent)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    item { SteadlaneInfoCopy(copy = copy, accentText = accentText, modifier = Modifier.fillMaxWidth()) }
+                    item { SteadlaneQrCard(copy = copy, accent = accent) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SteadlaneInfoCopy(
+    copy: PassengerScreenCopy,
+    accentText: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text(
+            copy.text("Enjoyed this ride?"),
+            style = MaterialTheme.typography.displaySmall,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.semantics { heading() },
+        )
+        Text(
+            copy.text("Book your next ride directly with Steven. Uber and Lyft are still available when you need them."),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) {
+            Text(
+                copy.text("The driver you already know, for your next trip."),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = accentText,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            )
+        }
+        Text(
+            "steadlane.now",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = accentText,
+        )
+    }
+}
+
+@Composable
+private fun SteadlaneQrCard(
+    copy: PassengerScreenCopy,
+    accent: Color,
+) {
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = Color.White,
+        tonalElevation = 2.dp,
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Image(
+                painterResource(com.ridecompanion.app.R.drawable.business_ad_steadlane_qr),
+                contentDescription = copy.text("QR code for") + " Steadlane: https://steadlane.now",
+                modifier = Modifier.size(216.dp),
+                contentScale = ContentScale.Fit,
+            )
+            Text(
+                copy.text("Scan to book with Steven"),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = accent,
+            )
+        }
+    }
+}

@@ -1,5 +1,9 @@
 # Changelog
 
+## Version 0.5.86
+
+- Adds an **Enjoy this ride** tile on the passenger Home screen that opens a full-screen Steadlane direct-booking page with the brand mark, direct-booking info, `steadlane.now`, QR code, and Spanish translations.
+
 ## Version 0.5.85
 
 - Automatically loads the three bundled offline business ad videos (Pet Care by Steven, Steadlane, and DueVinci) on fresh tablet installs while keeping existing ad selections and explicit clearing respected.

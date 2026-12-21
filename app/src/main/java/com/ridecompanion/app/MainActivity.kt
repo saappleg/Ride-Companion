@@ -114,6 +114,7 @@ import com.ridecompanion.app.ui.expressive.PassengerPreferenceGroup
 import com.ridecompanion.app.ui.expressive.PassengerProfileFact
 import com.ridecompanion.app.ui.expressive.PassengerQuickPick
 import com.ridecompanion.app.ui.expressive.PassengerScreenCopy
+import com.ridecompanion.app.ui.expressive.PassengerSteadlaneScreen
 import com.ridecompanion.app.ui.expressive.PassengerTab
 import com.ridecompanion.app.ui.expressive.PassengerWeatherDetail
 import com.ridecompanion.app.ui.expressive.PassengerWeatherUi
@@ -1262,6 +1263,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onOpenKaraoke = { if (!phoneTabletPreviewMode) setKaraokeMode(true) },
                                 onOpenWifi = { if (!phoneTabletPreviewMode) showWifiShareDialog() },
+                                onOpenSteadlane = { if (!phoneTabletPreviewMode) showSteadlaneBookingDialog() },
                             ),
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -6522,6 +6524,35 @@ class MainActivity : ComponentActivity() {
             )
             WindowCompat.setDecorFitsSystemWindows(wifiWindow, false)
             WindowInsetsControllerCompat(wifiWindow, wifiWindow.decorView).hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    private fun showSteadlaneBookingDialog() {
+        val dialog = android.app.Dialog(this)
+        val steadlaneScreen = ComposeView(this).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            setContent {
+                RideCompanionExpressiveTheme(isDark = PassengerDisplaySettings.isNightMode(this@MainActivity)) {
+                    PassengerSteadlaneScreen(
+                        copy = PassengerScreenCopy(::tr),
+                        onClose = dialog::dismiss,
+                    )
+                }
+            }
+        }
+        dialog.setContentView(steadlaneScreen)
+        dialog.setOnDismissListener {
+            steadlaneScreen.disposeComposition()
+        }
+        dialog.show()
+        dialog.window?.let { steadlaneWindow ->
+            steadlaneWindow.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            steadlaneWindow.setLayout(
+                android.view.WindowManager.LayoutParams.MATCH_PARENT,
+                android.view.WindowManager.LayoutParams.MATCH_PARENT,
+            )
+            WindowCompat.setDecorFitsSystemWindows(steadlaneWindow, false)
+            WindowInsetsControllerCompat(steadlaneWindow, steadlaneWindow.decorView).hide(WindowInsetsCompat.Type.systemBars())
         }
     }
 
