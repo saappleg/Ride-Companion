@@ -426,20 +426,8 @@ class PixelBridgeService : Service() {
                     )
                     val result = SteadlaneApiClient.fetchActiveRide(this@PixelBridgeService, previous)
                     if (result != null && !destroyed) {
-                        val editor = prefs.edit()
-                        if (result.state.active) {
-                            editor.putString(
-                                SteadlaneRideSupport.PREF_STEADLANE_RIDE,
-                                SteadlaneRideSupport.encodeJson(result.state),
-                            )
-                        } else if (previous.active) {
-                            SteadlaneApiClient.revokeShareLinkAsync(this@PixelBridgeService)
-                            editor.remove(SteadlaneRideSupport.PREF_STEADLANE_RIDE)
-                        }
-                        if (result.message.isNotBlank()) {
-                            editor.putString(SteadlaneApiClient.PREF_LAST_SYNC_STATUS, result.message)
-                        }
-                        editor.apply()
+                        val changed = SteadlaneApiClient.applySyncResult(this@PixelBridgeService, result, previous.active)
+                        if (changed) handler.post { publishPassengerInfo() }
                     }
                 }
             }

@@ -38,6 +38,7 @@ internal object SteadlaneApiClient {
         val bookingId: String = "",
         val status: String = "",
         val driverName: String = "",
+        val riderName: String = "",
         val message: String = "",
     )
 
@@ -126,6 +127,11 @@ internal object SteadlaneApiClient {
 
         val bookingId = activeBooking.optString("id").takeIf(String::isNotBlank) ?: return null
         val status = activeBooking.optString("status").ifBlank { "in_progress" }
+        val riderName = PassengerName.normalizeFirstName(
+            activeBooking.optString("passenger_name")
+                .ifBlank { activeBooking.optString("passengerName") }
+                .ifBlank { activeBooking.optString("rider_name") },
+        ).orEmpty()
         val destination = activeBooking.optString("dropoff_label")
             .ifBlank { activeBooking.optString("dropoffLabel") }
             .ifBlank { activeBooking.optString("destination") }
@@ -176,6 +182,7 @@ internal object SteadlaneApiClient {
         }
         val summary = buildList {
             add("Synced with Steadlane")
+            if (riderName.isNotBlank()) add(riderName)
             if (nextState.destination.isNotBlank()) add(nextState.destination)
             if (nextState.etaMinutes > 0) add("ETA ${nextState.etaMinutes} min")
         }.joinToString(" · ")
@@ -184,8 +191,48 @@ internal object SteadlaneApiClient {
             bookingId = bookingId,
             status = status,
             driverName = driverName,
+            riderName = riderName,
             message = summary,
         )
+    }
+
+    /** Persists a Steadlane sync result and updates current_rider_name when present. Returns true if tablet state changed. */
+    fun applySyncResult(context: Context, result: SyncResult, previousActive: Boolean): Boolean {
+        val prefs = context.getSharedPreferences(BridgeProtocol.PREFS, Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+        var changed = false
+        val currentName = prefs.getString("current_rider_name", "").orEmpty()
+        val nameFromSteadlane = prefs.getBoolean("steadlane_rider_name_active", false)
+
+        if (result.state.active) {
+            val encoded = SteadlaneRideSupport.encodeJson(result.state)
+            if (prefs.getString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, "") != encoded) {
+                editor.putString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, encoded)
+                changed = true
+            }
+            if (result.riderName.isNotBlank() && result.riderName != currentName) {
+                val rev = prefs.getLong("current_rider_name_revision", 0L) + 1L
+                editor.putString("current_rider_name", result.riderName)
+                    .putLong("current_rider_name_revision", rev)
+                    .putBoolean("steadlane_rider_name_active", true)
+                changed = true
+            }
+        } else if (previousActive) {
+            revokeShareLinkAsync(context)
+            editor.remove(SteadlaneRideSupport.PREF_STEADLANE_RIDE)
+            if (nameFromSteadlane) {
+                val rev = prefs.getLong("current_rider_name_revision", 0L) + 1L
+                editor.putString("current_rider_name", "")
+                    .putLong("current_rider_name_revision", rev)
+                    .putBoolean("steadlane_rider_name_active", false)
+            }
+            changed = true
+        }
+        if (result.message.isNotBlank()) {
+            editor.putString(PREF_LAST_SYNC_STATUS, result.message)
+        }
+        editor.apply()
+        return changed
     }
 
     fun publishShareLink(

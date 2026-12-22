@@ -1,5 +1,10 @@
 # Changelog
 
+## Version 0.5.90
+
+- Automatically pulls the rider's first name (`passenger_name`) from active Steadlane bookings and syncs it with the **Follow your ride** panel to the passenger tablet on every ride.
+- Immediately pushes updated Steadlane ride state and rider names over BLE when detected by background polling, and clears the Steadlane-sourced rider name when the ride ends without overwriting manually entered names.
+
 ## Version 0.5.89
 
 - Connects the driver's phone directly to Steadlane (`https://steadlane.now/api/config`, `/api/bookings`, `/api/bookings/:id/tracking`) to automatically pull active rides, live location coordinates, and ETAs into the tablet's **Follow your ride** panel.

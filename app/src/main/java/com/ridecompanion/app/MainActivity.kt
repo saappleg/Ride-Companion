@@ -6925,17 +6925,8 @@ class MainActivity : ComponentActivity() {
                     Toast.makeText(this, tr("Could not reach Steadlane right now."), Toast.LENGTH_LONG).show()
                     return@runOnUiThread
                 }
-                val editor = prefs.edit()
-                if (result.state.active) {
-                    editor.putString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, SteadlaneRideSupport.encodeJson(result.state))
-                } else {
-                    SteadlaneApiClient.revokeShareLinkAsync(applicationContext)
-                    editor.remove(SteadlaneRideSupport.PREF_STEADLANE_RIDE)
-                }
-                if (result.message.isNotBlank()) {
-                    editor.putString(SteadlaneApiClient.PREF_LAST_SYNC_STATUS, result.message)
-                }
-                editor.apply()
+                SteadlaneApiClient.applySyncResult(applicationContext, result, previous.active)
+                updateCurrentRiderNameUi()
                 updateSteadlaneRideUi()
                 if (result.message.isNotBlank()) Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
             }
