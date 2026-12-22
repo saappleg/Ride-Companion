@@ -44,6 +44,9 @@ export class RemoteRoom extends DurableObject<Env> {
         const roomId = pathParts[1];
         if (pathParts.length !== 2 || !isRoomId(roomId)) return response(404, "Not found.");
 
+        if (pathParts[0] === "share") {
+            return this.handleShare(request);
+        }
         if (pathParts[0] === "revoke") {
             if (request.method !== "DELETE") return methodNotAllowed("DELETE");
             return this.revoke(request);
@@ -379,6 +382,117 @@ export class RemoteRoom extends DurableObject<Env> {
 
     private async closeAllSockets(code: number, reason: string): Promise<void> {
         for (const socket of this.ctx.getWebSockets()) closeSocket(socket, code, reason);
+    }
+
+    private async handleShare(request: Request): Promise<Response> {
+        const SHARE_DATA_KEY = "shareData";
+        const SHARE_OWNER_KEY = "shareOwnerHash";
+        const SHARE_EXPIRY_KEY = "shareExpiresAt";
+        const SHARE_TTL_MS = 6 * 60 * 60 * 1000;
+        const now = Date.now();
+        const revoked = await this.ctx.storage.get<boolean>(REVOKED_KEY);
+        const shareExpiresAt = await this.ctx.storage.get<number>(SHARE_EXPIRY_KEY);
+
+        if (revoked || (typeof shareExpiresAt === "number" && shareExpiresAt <= now)) {
+            if (request.method === "GET") return response(410, "This tracking link has expired.");
+            if (request.method === "DELETE") return new Response(null, { status: 204 });
+            return response(410, "This tracking link has expired.");
+        }
+
+        if (request.method === "GET") {
+            const payload = await this.ctx.storage.get<Record<string, unknown>>(SHARE_DATA_KEY);
+            if (!payload) return response(404, "Ride tracking not found.");
+            return new Response(JSON.stringify(payload), {
+                status: 200,
+                headers: {
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Cache-Control": "no-store",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            });
+        }
+
+        const bearer = readBearer(request);
+        if (!bearer) return response(401, "Share write authorization required.");
+        const providedHash = await sha256Hex(bearer);
+        const storedHash = await this.ctx.storage.get<string>(SHARE_OWNER_KEY);
+
+        if (storedHash && !constantTimeEqual(providedHash, storedHash)) {
+            return response(403, "Invalid share authorization.");
+        }
+
+        if (request.method === "DELETE") {
+            if (!storedHash) return response(404, "Ride tracking not found.");
+            await this.ctx.storage.delete([SHARE_DATA_KEY, SHARE_OWNER_KEY, SHARE_EXPIRY_KEY]);
+            await this.ctx.storage.put(REVOKED_KEY, true);
+            await this.ctx.storage.put(REVOKED_AT_KEY, now);
+            return new Response(null, { status: 204 });
+        }
+
+        if (request.method !== "PUT") return methodNotAllowed("GET, PUT, DELETE");
+
+        const rawText = await request.text();
+        if (rawText.length > 16 * 1024) return response(413, "Payload too large.");
+        let parsed: Record<string, unknown>;
+        try {
+            const value = JSON.parse(rawText);
+            if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid");
+            parsed = value as Record<string, unknown>;
+        } catch {
+            return response(400, "Invalid JSON payload.");
+        }
+
+        const ALLOWED_STATUSES = new Set([
+            "assigned", "driver_en_route", "arrived", "in_progress", "completed", "cancelled",
+        ]);
+        const rawStatus = typeof parsed.status === "string" ? parsed.status : "in_progress";
+        const status = ALLOWED_STATUSES.has(rawStatus) ? rawStatus : "in_progress";
+        const active = parsed.active === true && status !== "completed" && status !== "cancelled";
+        const destination = typeof parsed.destination === "string" ? parsed.destination.trim().slice(0, 80) : "";
+        const driverName = typeof parsed.driverName === "string" ? parsed.driverName.trim().slice(0, 60) : "";
+        const etaMinutes = typeof parsed.etaMinutes === "number" && Number.isFinite(parsed.etaMinutes)
+            ? Math.max(0, Math.min(360, Math.round(parsed.etaMinutes)))
+            : 0;
+        const startedAtMs = typeof parsed.startedAtMs === "number" && Number.isFinite(parsed.startedAtMs)
+            ? Math.max(0, Math.round(parsed.startedAtMs))
+            : now;
+        const updatedAtMs = now;
+        const routePoints: Array<[number, number]> = [];
+        if (Array.isArray(parsed.routePoints)) {
+            for (const entry of parsed.routePoints.slice(-120)) {
+                if (!Array.isArray(entry) || entry.length !== 2) continue;
+                const lat = Number(entry[0]);
+                const lng = Number(entry[1]);
+                if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+                    routePoints.push([Number(lat.toFixed(6)), Number(lng.toFixed(6))]);
+                }
+            }
+        }
+
+        const sanitized = {
+            active,
+            status,
+            destination,
+            driverName,
+            etaMinutes,
+            startedAtMs,
+            updatedAtMs,
+            routePoints,
+        };
+        const expiresAt = now + SHARE_TTL_MS;
+        await this.ctx.storage.put(SHARE_OWNER_KEY, providedHash);
+        await this.ctx.storage.put(SHARE_DATA_KEY, sanitized);
+        await this.ctx.storage.put(SHARE_EXPIRY_KEY, expiresAt);
+        await this.ctx.storage.setAlarm(expiresAt);
+
+        return new Response(JSON.stringify({ ok: true, active, expiresAt }), {
+            status: 200,
+            headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        });
     }
 }
 

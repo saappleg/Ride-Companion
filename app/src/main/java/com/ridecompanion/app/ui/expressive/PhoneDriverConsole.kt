@@ -68,6 +68,8 @@ data class PhoneDriverConsoleState(
     val karaokeSyncAdjustmentMs: Int = 0,
     val steadlaneRideActive: Boolean = false,
     val steadlaneRideStatus: String = "",
+    val steadlaneAccountConnected: Boolean = false,
+    val steadlaneAccountEmail: String = "",
 )
 
 data class PhoneDriverConsoleActions(
@@ -87,6 +89,9 @@ data class PhoneDriverConsoleActions(
     val onResetKaraokeSyncAdjustment: () -> Unit,
     val onEditSteadlaneRide: () -> Unit = {},
     val onEndSteadlaneRide: () -> Unit = {},
+    val onConnectSteadlane: () -> Unit = {},
+    val onSyncSteadlaneNow: () -> Unit = {},
+    val onSignOutSteadlane: () -> Unit = {},
 )
 
 fun interface PhoneConsoleCopy {
@@ -524,10 +529,34 @@ private fun ColumnScope.RidePage(
             copy = copy,
         )
         Button(
+            onClick = if (state.steadlaneAccountConnected) actions.onSyncSteadlaneNow else actions.onConnectSteadlane,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        ) {
+            Text(
+                copy.text(
+                    if (state.steadlaneAccountConnected) "Sync active ride from Steadlane"
+                    else "Connect Steadlane account",
+                ),
+            )
+        }
+        if (state.steadlaneAccountConnected) {
+            Text(
+                copy.text("Connected:") + " ${state.steadlaneAccountEmail}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(
+                onClick = actions.onSignOutSteadlane,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) {
+                Text(copy.text("Disconnect Steadlane"))
+            }
+        }
+        OutlinedButton(
             onClick = actions.onEditSteadlaneRide,
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
         ) {
-            Text(copy.text(if (state.steadlaneRideActive) "Update Steadlane ride" else "Start Steadlane ride"))
+            Text(copy.text(if (state.steadlaneRideActive) "Update ride details manually" else "Set ride details manually"))
         }
         if (state.steadlaneRideActive) {
             OutlinedButton(

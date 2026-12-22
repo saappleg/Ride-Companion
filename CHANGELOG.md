@@ -1,5 +1,11 @@
 # Changelog
 
+## Version 0.5.89
+
+- Connects the driver's phone directly to Steadlane (`https://steadlane.now/api/config`, `/api/bookings`, `/api/bookings/:id/tracking`) to automatically pull active rides, live location coordinates, and ETAs into the tablet's **Follow your ride** panel.
+- Adds **Share this ride for safety** tracking links (`/follow/<id>` + `/share/<id>`) to the Ride Companion Cloudflare relay worker with a live mobile-friendly SVG path page and one-tap **Share this tracking link** button.
+- Automatically revokes the safety share link and stops polling when the Steadlane ride completes, ends, or **Next passenger** resets.
+
 ## Version 0.5.88
 
 - Adds a **Follow your ride** panel on the passenger Home screen and full-screen Steadlane view during active Steadlane rides, showing the ride path, destination, ETA, elapsed time, and an optional scannable `https://` Steadlane tracking QR code.

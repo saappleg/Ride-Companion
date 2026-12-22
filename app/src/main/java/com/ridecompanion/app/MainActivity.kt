@@ -6833,6 +6833,9 @@ class MainActivity : ComponentActivity() {
                             onResetKaraokeSyncAdjustment = { setKaraokeSyncAdjustment(0) },
                             onEditSteadlaneRide = ::editSteadlaneRide,
                             onEndSteadlaneRide = ::endSteadlaneRide,
+                            onConnectSteadlane = ::connectSteadlaneAccount,
+                            onSyncSteadlaneNow = ::syncSteadlaneRideNow,
+                            onSignOutSteadlane = ::disconnectSteadlaneAccount,
                         ),
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -6848,19 +6851,101 @@ class MainActivity : ComponentActivity() {
             prefs.getString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, "").orEmpty(),
         )
         steadlaneRideState = state
+        val connected = SteadlaneApiClient.isSignedIn(this)
+        val email = SteadlaneApiClient.signedInEmail(this)
+        val lastSync = prefs.getString(SteadlaneApiClient.PREF_LAST_SYNC_STATUS, "").orEmpty()
         val status = if (state.active) {
             buildList {
                 add(tr("Follow your ride is active"))
                 state.destination.takeIf(String::isNotBlank)?.let(::add)
                 if (state.etaMinutes > 0) add("${tr("ETA")} ${state.etaMinutes} min")
             }.joinToString(" · ")
+        } else if (lastSync.isNotBlank()) {
+            lastSync
         } else {
             tr("No Steadlane ride is active right now.")
         }
         phoneConsoleState.value = phoneConsoleState.value.copy(
             steadlaneRideActive = state.active,
             steadlaneRideStatus = status,
+            steadlaneAccountConnected = connected,
+            steadlaneAccountEmail = email,
         )
+    }
+
+    private fun connectSteadlaneAccount() {
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        val emailInput = EditText(this).apply {
+            hint = tr("Steadlane account email")
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            setText(SteadlaneApiClient.signedInEmail(this@MainActivity))
+            isSingleLine = true
+        }
+        val passwordInput = EditText(this).apply {
+            hint = tr("Password")
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isSingleLine = true
+        }
+        form.addView(emailInput)
+        form.addView(passwordInput, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        android.app.AlertDialog.Builder(this)
+            .setTitle(tr("Connect Steadlane account"))
+            .setMessage(tr("Your password is only used once to sign in and is never saved or sent to the tablet."))
+            .setView(form)
+            .setNegativeButton(tr("Cancel"), null)
+            .setPositiveButton(tr("Sign in")) { _, _ ->
+                val email = emailInput.text.toString().trim()
+                val password = passwordInput.text.toString()
+                Toast.makeText(this, tr("Connecting to Steadlane…"), Toast.LENGTH_SHORT).show()
+                Thread({
+                    val result = SteadlaneApiClient.signIn(applicationContext, email, password)
+                    runOnUiThread {
+                        Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
+                        updateSteadlaneRideUi()
+                        if (result.ok) syncSteadlaneRideNow()
+                    }
+                }, "steadlane-signin").start()
+            }
+            .show()
+    }
+
+    private fun syncSteadlaneRideNow() {
+        Toast.makeText(this, tr("Checking Steadlane for an active ride…"), Toast.LENGTH_SHORT).show()
+        Thread({
+            val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+            val previous = SteadlaneRideSupport.decodeJson(
+                prefs.getString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, "").orEmpty(),
+            )
+            val result = SteadlaneApiClient.fetchActiveRide(applicationContext, previous)
+            runOnUiThread {
+                if (result == null) {
+                    Toast.makeText(this, tr("Could not reach Steadlane right now."), Toast.LENGTH_LONG).show()
+                    return@runOnUiThread
+                }
+                val editor = prefs.edit()
+                if (result.state.active) {
+                    editor.putString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, SteadlaneRideSupport.encodeJson(result.state))
+                } else {
+                    SteadlaneApiClient.revokeShareLinkAsync(applicationContext)
+                    editor.remove(SteadlaneRideSupport.PREF_STEADLANE_RIDE)
+                }
+                if (result.message.isNotBlank()) {
+                    editor.putString(SteadlaneApiClient.PREF_LAST_SYNC_STATUS, result.message)
+                }
+                editor.apply()
+                updateSteadlaneRideUi()
+                if (result.message.isNotBlank()) Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
+            }
+        }, "steadlane-sync").start()
+    }
+
+    private fun disconnectSteadlaneAccount() {
+        SteadlaneApiClient.signOut(applicationContext)
+        updateSteadlaneRideUi()
+        Toast.makeText(this, tr("Disconnected from Steadlane."), Toast.LENGTH_SHORT).show()
     }
 
     private fun editSteadlaneRide() {
@@ -6920,11 +7005,31 @@ class MainActivity : ComponentActivity() {
                 )
                 prefs.edit().putString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, SteadlaneRideSupport.encodeJson(next)).apply()
                 updateSteadlaneRideUi()
+                if (normalizedUrl.isBlank()) {
+                    val driverName = prefs.getString("driver_display_name", "").orEmpty()
+                    Thread({
+                        val shareUrl = SteadlaneApiClient.publishShareLink(
+                            applicationContext,
+                            bookingId = "",
+                            status = "in_progress",
+                            driverName = driverName,
+                            state = next,
+                        )
+                        if (!shareUrl.isNullOrBlank()) {
+                            prefs.edit().putString(
+                                SteadlaneRideSupport.PREF_STEADLANE_RIDE,
+                                SteadlaneRideSupport.encodeJson(next.copy(trackingUrl = shareUrl)),
+                            ).apply()
+                            runOnUiThread { updateSteadlaneRideUi() }
+                        }
+                    }, "steadlane-publish-share").start()
+                }
             }
             .show()
     }
 
     private fun endSteadlaneRide() {
+        SteadlaneApiClient.revokeShareLinkAsync(applicationContext)
         getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
             .remove(SteadlaneRideSupport.PREF_STEADLANE_RIDE)
             .apply()

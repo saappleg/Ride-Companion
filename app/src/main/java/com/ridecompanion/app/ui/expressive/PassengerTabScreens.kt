@@ -1508,13 +1508,13 @@ fun PassengerSteadlaneScreen(
                                     )
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(
-                                            copy.text("Scan to follow or share this ride"),
+                                            copy.text("Share this ride for safety"),
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
                                             color = accent,
                                         )
                                         Text(
-                                            copy.text("Open the live Steadlane tracking link on your phone."),
+                                            copy.text("Scan on your phone to follow this ride or share the link with someone you trust."),
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = Color(0xFF42544F),
                                         )

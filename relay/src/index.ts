@@ -20,12 +20,22 @@ export default {
 
         if (route === "r") {
             if (request.method !== "GET") return methodNotAllowed("GET");
-            return serveRemotePage(request, env);
+            return serveAssetPage(request, env, "/remote.html", "Remote page is temporarily unavailable.");
+        }
+        if (route === "follow") {
+            if (request.method !== "GET") return methodNotAllowed("GET");
+            return serveAssetPage(request, env, "/follow.html", "Tracking page is temporarily unavailable.");
         }
 
-        if (route !== "ws" && route !== "revoke" && route !== "status") return notFound();
+        if (route !== "ws" && route !== "revoke" && route !== "status" && route !== "share") return notFound();
 
         const room = env.ROOMS.get(env.ROOMS.idFromName(roomId));
+        if (route === "share") {
+            if (request.method !== "GET" && request.method !== "PUT" && request.method !== "DELETE") {
+                return methodNotAllowed("GET, PUT, DELETE");
+            }
+            return room.fetch(request);
+        }
         if (route === "status") {
             if (request.method !== "GET") return methodNotAllowed("GET");
             return room.fetch(request);
@@ -53,11 +63,16 @@ function isRoomId(value: string): boolean {
     return decoded?.byteLength === 32;
 }
 
-async function serveRemotePage(request: Request, env: Env): Promise<Response> {
+async function serveAssetPage(
+    request: Request,
+    env: Env,
+    assetPath: string,
+    errorMessage: string,
+): Promise<Response> {
     const url = new URL(request.url);
-    const assetUrl = new URL("/remote.html", url.origin);
+    const assetUrl = new URL(assetPath, url.origin);
     const asset = await env.ASSETS.fetch(new Request(assetUrl, { method: "GET" }));
-    if (!asset.ok) return jsonResponse(503, { error: "Remote page is temporarily unavailable." });
+    if (!asset.ok) return jsonResponse(503, { error: errorMessage });
 
     const nonce = createCspNonce();
     const nonceAsset = new HTMLRewriter()

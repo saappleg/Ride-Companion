@@ -413,6 +413,39 @@ class PixelBridgeService : Service() {
             if (key == "current_rider_name") handler.post { refreshBridgeNotificationForRiderName() }
         }
     }
+    private val steadlaneExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val steadlanePollRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (destroyed) return
+            if (SteadlaneApiClient.isSignedIn(this@PixelBridgeService)) {
+                steadlaneExecutor.execute {
+                    if (destroyed) return@execute
+                    val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+                    val previous = SteadlaneRideSupport.decodeJson(
+                        prefs.getString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, "").orEmpty(),
+                    )
+                    val result = SteadlaneApiClient.fetchActiveRide(this@PixelBridgeService, previous)
+                    if (result != null && !destroyed) {
+                        val editor = prefs.edit()
+                        if (result.state.active) {
+                            editor.putString(
+                                SteadlaneRideSupport.PREF_STEADLANE_RIDE,
+                                SteadlaneRideSupport.encodeJson(result.state),
+                            )
+                        } else if (previous.active) {
+                            SteadlaneApiClient.revokeShareLinkAsync(this@PixelBridgeService)
+                            editor.remove(SteadlaneRideSupport.PREF_STEADLANE_RIDE)
+                        }
+                        if (result.message.isNotBlank()) {
+                            editor.putString(SteadlaneApiClient.PREF_LAST_SYNC_STATUS, result.message)
+                        }
+                        editor.apply()
+                    }
+                }
+            }
+            if (!destroyed) handler.postDelayed(this, 10_000L)
+        }
+    }
 
     private val mediaCallback = object : android.media.session.MediaController.Callback() {
         override fun onMetadataChanged(metadata: MediaMetadata?) {
@@ -3476,6 +3509,8 @@ class PixelBridgeService : Service() {
                         .orEmpty(),
                 )
                 registerActiveSessionsListener()
+                handler.removeCallbacks(steadlanePollRunnable)
+                handler.postDelayed(steadlanePollRunnable, 2_000L)
             }
         }
         return START_STICKY
@@ -3483,6 +3518,8 @@ class PixelBridgeService : Service() {
 
     override fun onDestroy() {
         destroyed = true
+        handler.removeCallbacks(steadlanePollRunnable)
+        steadlaneExecutor.shutdownNow()
         karaokeSubscribers.clear()
         stopKaraokeClockTicker()
         handler.removeCallbacks(bluetoothRestartRunnable)

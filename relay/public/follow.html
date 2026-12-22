@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Steadlane · Follow your ride</title>
+  <style>
+    :root {
+      --bg: #f3f6f4;
+      --card: #ffffff;
+      --ink: #172722;
+      --muted: #526760;
+      --accent: #123d38;
+      --accent-soft: #e3eeea;
+      --line: #cad5cf;
+      --danger: #9f2a2a;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1715;
+        --card: #172320;
+        --ink: #edf4f1;
+        --muted: #9eb3ac;
+        --accent: #63d2c1;
+        --accent-soft: #1e3530;
+        --line: #29403a;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      padding: 18px;
+    }
+    .wrap {
+      width: 100%;
+      max-width: 560px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .badge {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      background: #123d38;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 16px;
+    }
+    h1 { margin: 0; font-size: 20px; }
+    .sub { color: var(--muted); font-size: 13px; margin: 2px 0 0; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .status {
+      display: inline-flex;
+      align-self: flex-start;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 700;
+      font-size: 13px;
+    }
+    .dest { font-size: 22px; font-weight: 700; margin: 0; }
+    .meta { color: var(--muted); font-size: 15px; margin: 0; }
+    svg.path {
+      width: 100%;
+      height: 150px;
+      background: var(--accent-soft);
+      border-radius: 14px;
+      display: block;
+    }
+    .btn {
+      width: 100%;
+      border: 0;
+      border-radius: 12px;
+      padding: 14px 16px;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      background: #123d38;
+      color: #fff;
+    }
+    .hint { color: var(--muted); font-size: 13px; text-align: center; margin: 0; }
+    .ended { color: var(--muted); font-size: 16px; text-align: center; padding: 12px 0; }
+    .error { color: var(--danger); }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <div class="header">
+      <div class="brand">
+        <div class="badge" aria-hidden="true">S</div>
+        <div>
+          <h1>Steadlane · Follow your ride</h1>
+          <p class="sub">Shared safety trip view</p>
+        </div>
+      </div>
+    </div>
+
+    <section class="card" id="rideCard">
+      <span class="status" id="statusPill">Loading…</span>
+      <p class="dest" id="destination">Checking live ride status…</p>
+      <p class="meta" id="metaLine"></p>
+      <svg class="path" id="pathSvg" viewBox="0 0 360 140" role="img" aria-label="Ride path"></svg>
+      <p class="meta" id="updatedLine"></p>
+      <button class="btn" id="shareBtn" type="button">Share this tracking link</button>
+      <p class="hint" id="shareStatus"></p>
+    </section>
+
+    <p class="hint">This link expires automatically when the ride ends or after 6 hours.</p>
+  </main>
+
+  <script>
+    (() => {
+      const parts = location.pathname.split("/").filter(Boolean);
+      const roomId = parts.length === 2 && parts[0] === "follow" ? parts[1] : "";
+      const statusPill = document.getElementById("statusPill");
+      const destination = document.getElementById("destination");
+      const metaLine = document.getElementById("metaLine");
+      const updatedLine = document.getElementById("updatedLine");
+      const pathSvg = document.getElementById("pathSvg");
+      const shareBtn = document.getElementById("shareBtn");
+      const shareStatus = document.getElementById("shareStatus");
+
+      const STATUS_LABELS = {
+        assigned: "Driver assigned",
+        driver_en_route: "Driver on the way",
+        arrived: "Driver arrived",
+        in_progress: "Ride in progress",
+        completed: "Ride completed",
+        cancelled: "Ride cancelled",
+      };
+
+      let timer = null;
+
+      shareBtn.addEventListener("click", async () => {
+        const shareData = {
+          title: "Follow my Steadlane ride",
+          text: "Follow my live Steadlane ride here:",
+          url: location.href,
+        };
+        try {
+          if (navigator.share) {
+            await navigator.share(shareData);
+            shareStatus.textContent = "Link shared.";
+            return;
+          }
+        } catch (_) {}
+        try {
+          await navigator.clipboard.writeText(location.href);
+          shareStatus.textContent = "Tracking link copied.";
+        } catch (_) {
+          shareStatus.textContent = location.href;
+        }
+      });
+
+      function svgEl(tag, attrs) {
+        const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+        for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+        return el;
+      }
+
+      function renderPath(points, progress) {
+        while (pathSvg.firstChild) pathSvg.removeChild(pathSvg.firstChild);
+        const w = 360, h = 140, padX = 28, padY = 24;
+        const usableW = w - padX * 2, usableH = h - padY * 2;
+        if (Array.isArray(points) && points.length >= 2) {
+          const lats = points.map((p) => p[0]);
+          const lngs = points.map((p) => p[1]);
+          const minLat = Math.min(...lats), maxLat = Math.max(...lats);
+          const minLng = Math.min(...lngs), maxLng = Math.max(...lngs);
+          const spanLat = Math.max(maxLat - minLat, 0.0001);
+          const spanLng = Math.max(maxLng - minLng, 0.0001);
+          const coords = points.map(([lat, lng]) => [
+            padX + ((lng - minLng) / spanLng) * usableW,
+            padY + (1 - (lat - minLat) / spanLat) * usableH,
+          ]);
+          const d = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+          pathSvg.appendChild(svgEl("path", { d, fill: "none", stroke: "#1f8f7f", "stroke-width": 5, "stroke-linecap": "round", "stroke-linejoin": "round" }));
+          const [sx, sy] = coords[0];
+          const [ex, ey] = coords[coords.length - 1];
+          pathSvg.appendChild(svgEl("circle", { cx: sx, cy: sy, r: 6, fill: "#6f8680" }));
+          pathSvg.appendChild(svgEl("circle", { cx: ex, cy: ey, r: 9, fill: "#123d38" }));
+          pathSvg.appendChild(svgEl("circle", { cx: ex, cy: ey, r: 3.5, fill: "#ffffff" }));
+          return;
+        }
+        const y = h / 2;
+        const p = Math.max(0.06, Math.min(0.95, Number(progress) || 0.1));
+        const cx = padX + usableW * p;
+        pathSvg.appendChild(svgEl("line", { x1: padX, y1: y, x2: w - padX, y2: y, stroke: "#9fb5ae", "stroke-width": 6, "stroke-linecap": "round" }));
+        pathSvg.appendChild(svgEl("line", { x1: padX, y1: y, x2: cx, y2: y, stroke: "#1f8f7f", "stroke-width": 6, "stroke-linecap": "round" }));
+        pathSvg.appendChild(svgEl("circle", { cx: padX, cy: y, r: 6, fill: "#1f8f7f" }));
+        pathSvg.appendChild(svgEl("circle", { cx: w - padX, cy: y, r: 6, fill: "#9fb5ae" }));
+        pathSvg.appendChild(svgEl("circle", { cx, cy: y, r: 9, fill: "#123d38" }));
+        pathSvg.appendChild(svgEl("circle", { cx, cy: y, r: 3.5, fill: "#ffffff" }));
+      }
+
+      function renderEnded(message) {
+        if (timer) { clearInterval(timer); timer = null; }
+        statusPill.textContent = "Ride ended";
+        destination.textContent = message;
+        metaLine.textContent = "";
+        updatedLine.textContent = "";
+        pathSvg.style.display = "none";
+        shareBtn.style.display = "none";
+      }
+
+      async function poll() {
+        if (!roomId) {
+          renderEnded("This tracking link is invalid.");
+          return;
+        }
+        try {
+          const res = await fetch(`/share/${encodeURIComponent(roomId)}`, { cache: "no-store" });
+          if (res.status === 404 || res.status === 410) {
+            renderEnded("This ride has ended or the link has expired.");
+            return;
+          }
+          if (!res.ok) throw new Error("unavailable");
+          const data = await res.json();
+          if (!data || !data.active) {
+            renderEnded("This ride has ended.");
+            return;
+          }
+          pathSvg.style.display = "block";
+          statusPill.textContent = STATUS_LABELS[data.status] || "Ride in progress";
+          destination.textContent = data.destination || "Steadlane ride in progress";
+          const meta = [];
+          if (data.driverName) meta.push(`Driver: ${data.driverName}`);
+          if (data.etaMinutes > 0) meta.push(`ETA ${data.etaMinutes} min`);
+          if (data.startedAtMs > 0) {
+            const mins = Math.max(0, Math.round((Date.now() - data.startedAtMs) / 60000));
+            meta.push(`${mins} min elapsed`);
+          }
+          metaLine.textContent = meta.join(" · ");
+          const progress = data.etaMinutes > 0 && data.startedAtMs > 0
+            ? (Date.now() - data.startedAtMs) / (data.etaMinutes * 60000)
+            : 0.15;
+          renderPath(data.routePoints, progress);
+          updatedLine.textContent = data.updatedAtMs
+            ? `Last updated ${new Date(data.updatedAtMs).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })}`
+            : "";
+        } catch (_) {
+          updatedLine.textContent = "Reconnecting…";
+        }
+      }
+
+      poll();
+      timer = setInterval(poll, 5000);
+    })();
+  </script>
+</body>
+</html>
