@@ -394,6 +394,8 @@ class PixelBridgeService : Service() {
         "driver_display_name", "driver_note", "driver_favorite", "weather_area", "weather_summary", "weather_tip", "weather_updated_at",
         "current_rider_name",
         "driver_hometown", "driver_favorite_food", "driver_hobby", "driver_favorite_team", "driver_ask_about", "driver_tip_goal",
+        "driver_tip_venmo", "driver_tip_cashapp", "driver_tip_zelle", "driver_tip_paypal", "driver_tip_other",
+        SteadlaneRideSupport.PREF_STEADLANE_RIDE,
         "driver_profile_photo_data", "driver_profile_photo_removed",
         "music_pick_1_label", "music_pick_1_query", "music_pick_2_label", "music_pick_2_query", "music_pick_3_label", "music_pick_3_query",
         "local_pick_2_title", "local_pick_2_note", "local_pick_3_title", "local_pick_3_note",
@@ -2189,6 +2191,12 @@ class PixelBridgeService : Service() {
             .put("driver_favorite_team", prefs.getString("driver_favorite_team", "").orEmpty().take(MAX_PROFILE_TEXT_CHARS))
             .put("driver_ask_about", prefs.getString("driver_ask_about", "").orEmpty().take(MAX_PROFILE_TEXT_CHARS))
             .put("driver_tip_goal", prefs.getString("driver_tip_goal", "").orEmpty().take(MAX_PROFILE_TEXT_CHARS))
+            .put("driver_tip_venmo", prefs.getString("driver_tip_venmo", "").orEmpty().take(160))
+            .put("driver_tip_cashapp", prefs.getString("driver_tip_cashapp", "").orEmpty().take(160))
+            .put("driver_tip_zelle", prefs.getString("driver_tip_zelle", "").orEmpty().take(160))
+            .put("driver_tip_paypal", prefs.getString("driver_tip_paypal", "").orEmpty().take(160))
+            .put("driver_tip_other", prefs.getString("driver_tip_other", "").orEmpty().take(160))
+            .put("steadlaneRide", prefs.getString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, "").orEmpty().take(4096))
             .put("weatherArea", if (weatherFresh) prefs.getString("weather_area", "").orEmpty().take(48) else "")
             .put("weatherSummary", if (weatherFresh) prefs.getString("weather_summary", "").orEmpty().take(60) else "")
             .put("weatherTip", if (weatherFresh) prefs.getString("weather_tip", "").orEmpty().take(90) else "")
@@ -2197,7 +2205,9 @@ class PixelBridgeService : Service() {
             json,
             listOf(
                 "weatherTip", "weatherSummary", "weatherArea", "weatherUpdatedAt", "driverNote", "driverFavorite", "driverName",
-                "driver_tip_goal", "driver_ask_about", "driver_favorite_team", "driver_favorite_food", "driver_hobby", "driver_hometown",
+                "driver_tip_goal", "driver_tip_other", "driver_tip_paypal", "driver_tip_zelle", "driver_tip_cashapp", "driver_tip_venmo",
+                "driver_ask_about", "driver_favorite_team", "driver_favorite_food", "driver_hobby", "driver_hometown",
+                "steadlaneRide",
             ),
             maxBytes = MAX_STATE_BYTES,
         )

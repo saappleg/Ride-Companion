@@ -114,8 +114,10 @@ import com.ridecompanion.app.ui.expressive.PassengerPreferenceGroup
 import com.ridecompanion.app.ui.expressive.PassengerProfileFact
 import com.ridecompanion.app.ui.expressive.PassengerQuickPick
 import com.ridecompanion.app.ui.expressive.PassengerScreenCopy
+import com.ridecompanion.app.ui.expressive.PassengerSteadlaneRideUi
 import com.ridecompanion.app.ui.expressive.PassengerSteadlaneScreen
 import com.ridecompanion.app.ui.expressive.PassengerTab
+import com.ridecompanion.app.ui.expressive.PassengerTipOption
 import com.ridecompanion.app.ui.expressive.PassengerWeatherDetail
 import com.ridecompanion.app.ui.expressive.PassengerWeatherUi
 import com.ridecompanion.app.ui.expressive.PassengerWifiScreen
@@ -405,7 +407,13 @@ class MainActivity : ComponentActivity() {
         "driver_favorite_team" to "",
         "driver_ask_about" to "",
         "driver_tip_goal" to "",
+        "driver_tip_venmo" to "",
+        "driver_tip_cashapp" to "",
+        "driver_tip_zelle" to "",
+        "driver_tip_paypal" to "",
+        "driver_tip_other" to "",
     )
+    private var steadlaneRideState by mutableStateOf(SteadlaneRideState())
     private var pixelResetReceiverRegistered = false
     private var pendingBridgeStartAfterPermissions = false
     private var pendingAutoResetEnable = false
@@ -578,6 +586,9 @@ class MainActivity : ComponentActivity() {
             if (prefs.getBoolean("large_passenger_text", false)) 1 else 0,
         ).coerceIn(0, 2)
         driverProfileValues = DRIVER_PROFILE_KEYS.associateWith { key -> prefs.getString(key, "").orEmpty() }
+        steadlaneRideState = SteadlaneRideSupport.decodeJson(
+            prefs.getString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, "").orEmpty(),
+        )
         adsPausedForRide = prefs.getBoolean("ads_paused_for_ride", prefs.getBoolean("quiet_for_ride", false))
         expressiveDriverReply = prefs.getString(PREF_LAST_DRIVER_REPLY_TEXT, "").orEmpty()
         loadFreshWeather(prefs)
@@ -1376,6 +1387,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 onChangeTextSize = { if (!phoneTabletPreviewMode) cyclePassengerTextScale() },
+                                onShowTipQr = { option -> if (!phoneTabletPreviewMode) showTipQrDialog(option) },
                             ),
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -1954,6 +1966,22 @@ class MainActivity : ComponentActivity() {
             quickPicks = picks,
             localRecommendations = recommendations,
             weather = weather,
+            steadlaneRide = currentPassengerSteadlaneRideUi(),
+        )
+    }
+
+    private fun currentPassengerSteadlaneRideUi(): PassengerSteadlaneRideUi {
+        val state = steadlaneRideState
+        if (!state.active) return PassengerSteadlaneRideUi()
+        val now = System.currentTimeMillis()
+        return PassengerSteadlaneRideUi(
+            active = true,
+            destination = state.destination,
+            etaMinutes = state.etaMinutes,
+            elapsedLabel = SteadlaneRideSupport.formatElapsed(state.startedAtMs, now),
+            progress = SteadlaneRideSupport.computeProgress(state.startedAtMs, state.etaMinutes, now),
+            trackingUrl = state.trackingUrl,
+            routePoints = state.routePoints.map { it.lat to it.lng },
         )
     }
 
@@ -2128,6 +2156,10 @@ class MainActivity : ComponentActivity() {
             driverNote = prefs.getString("driver_note", "").orEmpty(),
             profilePhoto = expressiveProfilePhoto,
             profileFacts = facts,
+            tipGoal = driverProfileValues["driver_tip_goal"].orEmpty().trim(),
+            tipOptions = TippingSupport.configuredOptions(driverProfileValues).map { option ->
+                PassengerTipOption(option.method.label, option.value, option.qrPayload)
+            },
             localRecommendations = recommendations,
             weather = weather,
             display = PassengerDisplayUiState(
@@ -4701,6 +4733,8 @@ class MainActivity : ComponentActivity() {
                     val riderName = PassengerName.normalizeFirstName(data.optString("riderName")).orEmpty()
                     val note = data.optString("driverNote").ifBlank { "Happy to help with bags or a local recommendation." }
                     driverProfileValues = DRIVER_PROFILE_KEYS.associateWith { key -> data.optString(key) }
+                    val syncedSteadlaneJson = data.optString("steadlaneRide")
+                    steadlaneRideState = SteadlaneRideSupport.decodeJson(syncedSteadlaneJson)
                     val weatherUpdatedAt = data.optLong("weatherUpdatedAt", 0L)
                     val weatherFresh = WeatherClient.isCurrentConditionsFresh(weatherUpdatedAt)
                     weatherAreaValue = if (weatherFresh) data.optString("weatherArea") else ""
@@ -4715,6 +4749,7 @@ class MainActivity : ComponentActivity() {
                         .putString("weather_summary", weatherSummaryValue)
                         .putString("weather_tip", weatherTipValue)
                         .putLong("weather_updated_at", if (weatherFresh) weatherUpdatedAt else 0L)
+                        .putString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, syncedSteadlaneJson)
                         .also { editor -> DRIVER_PROFILE_KEYS.forEach { key -> editor.putString(key, driverProfileValues[key].orEmpty()) } }
                         .apply()
                     if (weatherFresh) scheduleWeatherExpiry(weatherUpdatedAt) else weatherExpiryHandler.removeCallbacks(weatherExpiryCheck)
@@ -6528,6 +6563,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showSteadlaneBookingDialog() {
+        val activeRide = currentPassengerSteadlaneRideUi()
+        val trackingQrBitmap = if (activeRide.active && activeRide.trackingUrl.isNotBlank()) {
+            runCatching { WifiQrCode.createBitmap(activeRide.trackingUrl) }.getOrNull()
+        } else null
         val dialog = android.app.Dialog(this)
         val steadlaneScreen = ComposeView(this).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
@@ -6536,6 +6575,8 @@ class MainActivity : ComponentActivity() {
                     PassengerSteadlaneScreen(
                         copy = PassengerScreenCopy(::tr),
                         onClose = dialog::dismiss,
+                        activeRide = activeRide,
+                        trackingQrBitmap = trackingQrBitmap?.asImageBitmap(),
                     )
                 }
             }
@@ -6543,6 +6584,7 @@ class MainActivity : ComponentActivity() {
         dialog.setContentView(steadlaneScreen)
         dialog.setOnDismissListener {
             steadlaneScreen.disposeComposition()
+            if (trackingQrBitmap != null && !trackingQrBitmap.isRecycled) trackingQrBitmap.recycle()
         }
         dialog.show()
         dialog.window?.let { steadlaneWindow ->
@@ -6554,6 +6596,38 @@ class MainActivity : ComponentActivity() {
             WindowCompat.setDecorFitsSystemWindows(steadlaneWindow, false)
             WindowInsetsControllerCompat(steadlaneWindow, steadlaneWindow.decorView).hide(WindowInsetsCompat.Type.systemBars())
         }
+    }
+
+    private fun showTipQrDialog(option: PassengerTipOption) {
+        val qrBitmap = runCatching { WifiQrCode.createBitmap(option.qrPayload) }.getOrNull()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(24), dp(18), dp(24), dp(8))
+        }
+        if (qrBitmap != null) {
+            container.addView(ImageView(this).apply {
+                setImageBitmap(qrBitmap)
+                contentDescription = tr("QR code for") + " ${option.label}: ${option.value}"
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setBackgroundColor(Color.WHITE)
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+            }, LinearLayout.LayoutParams(dp(220), dp(220)))
+        }
+        container.addView(TextView(this).apply {
+            text = option.value
+            textSize = scaled(18f)
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(PassengerDisplaySettings.textColor(this@MainActivity, INK))
+            gravity = Gravity.CENTER
+            setPadding(0, dp(14), 0, dp(4))
+        })
+        passengerDialogBuilder()
+            .setTitle(tr(option.label))
+            .setView(container)
+            .setPositiveButton(tr("Done"), null)
+            .setOnDismissListener { if (qrBitmap != null && !qrBitmap.isRecycled) qrBitmap.recycle() }
+            .show()
     }
 
     private fun requestPresenceDetection(control: Switch) {
@@ -6731,6 +6805,7 @@ class MainActivity : ComponentActivity() {
         updateCurrentRiderNameUi()
         updatePassengerNotificationStatus()
         updateLiveUpdatesUi()
+        updateSteadlaneRideUi()
 
         WindowCompat.enableEdgeToEdge(window)
         applyPhoneSystemBarAppearance()
@@ -6756,6 +6831,8 @@ class MainActivity : ComponentActivity() {
                             onRefreshWeather = ::refreshLocalWeather,
                             onKaraokeSyncAdjustmentChanged = ::setKaraokeSyncAdjustment,
                             onResetKaraokeSyncAdjustment = { setKaraokeSyncAdjustment(0) },
+                            onEditSteadlaneRide = ::editSteadlaneRide,
+                            onEndSteadlaneRide = ::endSteadlaneRide,
                         ),
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -6763,6 +6840,95 @@ class MainActivity : ComponentActivity() {
             }
         }
         setContentView(console)
+    }
+
+    private fun updateSteadlaneRideUi() {
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val state = SteadlaneRideSupport.decodeJson(
+            prefs.getString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, "").orEmpty(),
+        )
+        steadlaneRideState = state
+        val status = if (state.active) {
+            buildList {
+                add(tr("Follow your ride is active"))
+                state.destination.takeIf(String::isNotBlank)?.let(::add)
+                if (state.etaMinutes > 0) add("${tr("ETA")} ${state.etaMinutes} min")
+            }.joinToString(" · ")
+        } else {
+            tr("No Steadlane ride is active right now.")
+        }
+        phoneConsoleState.value = phoneConsoleState.value.copy(
+            steadlaneRideActive = state.active,
+            steadlaneRideStatus = status,
+        )
+    }
+
+    private fun editSteadlaneRide() {
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val current = SteadlaneRideSupport.decodeJson(
+            prefs.getString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, "").orEmpty(),
+        )
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        val destInput = EditText(this).apply {
+            hint = tr("Destination (optional)")
+            setText(current.destination)
+            isSingleLine = true
+        }
+        val etaInput = EditText(this).apply {
+            hint = tr("ETA in minutes (optional)")
+            inputType = InputType.TYPE_CLASS_NUMBER
+            if (current.etaMinutes > 0) setText(current.etaMinutes.toString())
+            isSingleLine = true
+        }
+        val urlInput = EditText(this).apply {
+            hint = tr("Steadlane tracking link (https://… optional)")
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setText(current.trackingUrl)
+            isSingleLine = true
+        }
+        form.addView(destInput)
+        form.addView(etaInput, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        form.addView(urlInput, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+
+        android.app.AlertDialog.Builder(this)
+            .setTitle(tr("Steadlane · Follow your ride"))
+            .setMessage(tr("Start or update the Follow your ride panel on the passenger tablet."))
+            .setView(form)
+            .setNegativeButton(tr("Cancel"), null)
+            .setPositiveButton(tr("Save")) { _, _ ->
+                val rawUrl = urlInput.text.toString().trim()
+                val normalizedUrl = if (rawUrl.isBlank()) "" else {
+                    SteadlaneRideSupport.normalizeTrackingUrl(rawUrl) ?: run {
+                        Toast.makeText(this, tr("Enter a valid https:// tracking link."), Toast.LENGTH_LONG).show()
+                        return@setPositiveButton
+                    }
+                }
+                val destination = destInput.text.toString().trim().take(SteadlaneRideSupport.MAX_DESTINATION_CHARS)
+                val eta = etaInput.text.toString().trim().toIntOrNull()?.coerceIn(0, 360) ?: 0
+                val now = System.currentTimeMillis()
+                val next = SteadlaneRideState(
+                    active = true,
+                    trackingUrl = normalizedUrl,
+                    destination = destination,
+                    etaMinutes = eta,
+                    startedAtMs = if (current.active && current.startedAtMs > 0L) current.startedAtMs else now,
+                    lastUpdatedAtMs = now,
+                    routePoints = if (current.active) current.routePoints else emptyList(),
+                )
+                prefs.edit().putString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, SteadlaneRideSupport.encodeJson(next)).apply()
+                updateSteadlaneRideUi()
+            }
+            .show()
+    }
+
+    private fun endSteadlaneRide() {
+        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
+            .remove(SteadlaneRideSupport.PREF_STEADLANE_RIDE)
+            .apply()
+        updateSteadlaneRideUi()
     }
 
     private fun createPhonePairingCode() {
@@ -7167,6 +7333,20 @@ class MainActivity : ComponentActivity() {
                 ),
             ),
             DriverProfileSection(
+                key = "tipping",
+                title = "Tipping options",
+                description = "Add handles, emails, phone numbers, or links so riders can tip easily.",
+                fields = TipMethod.entries.map { method ->
+                    DriverProfileField(
+                        key = method.prefKey,
+                        label = method.label,
+                        help = method.hint,
+                        maxChars = 160,
+                        multiline = false,
+                    )
+                },
+            ),
+            DriverProfileSection(
                 key = "weather",
                 title = "Local weather",
                 description = "Weather is shown on the tablet. A free WeatherAPI.com key stays on this phone.",
@@ -7439,6 +7619,7 @@ class MainActivity : ComponentActivity() {
             setPhoneResetStatus("Allow Nearby devices, then tap Next passenger again.")
             return
         }
+        endSteadlaneRide()
         setPhoneResetStatus("Sending next-passenger reset to the tablet…")
         try {
             ContextCompat.startForegroundService(
@@ -7958,6 +8139,11 @@ class MainActivity : ComponentActivity() {
             "driver_favorite_team",
             "driver_ask_about",
             "driver_tip_goal",
+            "driver_tip_venmo",
+            "driver_tip_cashapp",
+            "driver_tip_zelle",
+            "driver_tip_paypal",
+            "driver_tip_other",
         )
         private const val PAGE = 0xFFF6F4EE.toInt()
         private const val INK = 0xFF1C312B.toInt()

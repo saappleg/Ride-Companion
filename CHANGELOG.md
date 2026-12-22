@@ -1,5 +1,11 @@
 # Changelog
 
+## Version 0.5.88
+
+- Adds a **Follow your ride** panel on the passenger Home screen and full-screen Steadlane view during active Steadlane rides, showing the ride path, destination, ETA, elapsed time, and an optional scannable `https://` Steadlane tracking QR code.
+- Adds **Steadlane · Follow your ride** start/update/end controls in the phone driver console's Ride tab and automatically clears active ride tracking on **Next passenger** reset.
+- Adds **Tipping options** in driver profile settings (**Venmo**, **Cash App**, **Zelle**, **PayPal**, and **Other**), synced over BLE to the tablet **Info** tab with on-device **Show QR** codes and Spanish translations.
+
 ## Version 0.5.87
 
 - Updates the passenger Home screen Steadlane tile copy to **Enjoyed this ride?** / **Click here to book with me directly.** with matching Spanish translations.

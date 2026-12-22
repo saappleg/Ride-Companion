@@ -64,6 +64,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -87,6 +89,16 @@ fun interface PassengerScreenCopy {
 
 enum class PassengerTab { HOME, MUSIC, COMFORT, FUN, INFO }
 
+data class PassengerSteadlaneRideUi(
+    val active: Boolean = false,
+    val destination: String = "",
+    val etaMinutes: Int = 0,
+    val elapsedLabel: String = "",
+    val progress: Float = 0.1f,
+    val trackingUrl: String = "",
+    val routePoints: List<Pair<Double, Double>> = emptyList(),
+)
+
 data class PassengerHomeUiState(
     val driverName: String = "",
     val welcomeNote: String = "",
@@ -100,6 +112,7 @@ data class PassengerHomeUiState(
     val phoneConnected: Boolean = true,
     val wifiAvailable: Boolean = true,
     val quickRequestsSending: Boolean = false,
+    val steadlaneRide: PassengerSteadlaneRideUi = PassengerSteadlaneRideUi(),
 )
 
 data class PassengerQuickPick(val label: String, val query: String)
@@ -221,6 +234,12 @@ data class PassengerComfortActions(
 
 data class PassengerProfileFact(val label: String, val value: String)
 
+data class PassengerTipOption(
+    val label: String,
+    val value: String,
+    val qrPayload: String,
+)
+
 data class PassengerWeatherDetail(
     val area: String,
     val summary: String,
@@ -244,6 +263,8 @@ data class PassengerInfoUiState(
     val driverNote: String = "",
     val profilePhoto: ImageBitmap? = null,
     val profileFacts: List<PassengerProfileFact> = emptyList(),
+    val tipGoal: String = "",
+    val tipOptions: List<PassengerTipOption> = emptyList(),
     val localRecommendations: List<PassengerLocalRecommendation> = emptyList(),
     val weather: PassengerWeatherDetail? = null,
     val display: PassengerDisplayUiState? = null,
@@ -255,6 +276,7 @@ data class PassengerInfoActions(
     val onBrightnessChanged: (Float) -> Unit,
     val onBrightnessChangeFinished: () -> Unit,
     val onChangeTextSize: () -> Unit,
+    val onShowTipQr: (PassengerTipOption) -> Unit = {},
 )
 
 data class PassengerWifiUiState(
@@ -416,6 +438,15 @@ fun PassengerHomeScreen(
         verticalArrangement = Arrangement.spacedBy(if (compactHome) 8.dp else 10.dp),
     ) {
         item { PassengerHomeHeader(state = state, copy = copy, compactHeight = compactHome) }
+        if (state.steadlaneRide.active) {
+            item {
+                FollowYourRidePanel(
+                    ride = state.steadlaneRide,
+                    copy = copy,
+                    onClick = actions.onOpenSteadlane,
+                )
+            }
+        }
         item {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val columns = when {
@@ -1071,6 +1102,40 @@ fun PassengerInfoScreen(
                 }
             }
         }
+        if (state.tipOptions.isNotEmpty()) {
+            item { SectionTitle(copy.text("Tip options"), copy.text("Tap Show QR to scan on your phone.")) }
+            item {
+                InfoSection {
+                    state.tipGoal.takeIf(String::isNotBlank)?.let { goal ->
+                        Text(
+                            "${copy.text("My tips go towards")}: $goal",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        HorizontalDivider()
+                    }
+                    state.tipOptions.forEachIndexed { index, option ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(copy.text(option.label), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(option.value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            }
+                            FilledTonalButton(
+                                onClick = { actions.onShowTipQr(option) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(copy.text("Show QR"))
+                            }
+                        }
+                        if (index != state.tipOptions.lastIndex) HorizontalDivider()
+                    }
+                }
+            }
+        }
         item { SectionTitle(copy.text("Local recommendations"), copy.text("A little local context for your trip.")) }
         if (state.localRecommendations.isEmpty()) {
             item { MessageSection(copy.text("Your driver hasn't added local recommendations yet.")) }
@@ -1201,10 +1266,140 @@ private fun readableDisabledTonalButtonColors() = ButtonDefaults.filledTonalButt
 )
 
 @Composable
+fun FollowYourRidePanel(
+    ride: PassengerSteadlaneRideUi,
+    copy: PassengerScreenCopy,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accent = Color(0xFF123D38)
+    val accentBright = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Color(0xFF63D2C1) else accent
+    Card(
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier.size(34.dp).background(accent, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            painterResource(com.ridecompanion.app.R.drawable.steadlane_campaign_mark),
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                            contentScale = ContentScale.Fit,
+                        )
+                    }
+                    Column {
+                        Text(
+                            copy.text("Follow your ride"),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = accentBright,
+                        )
+                        val detail = buildList {
+                            ride.destination.takeIf(String::isNotBlank)?.let(::add)
+                            if (ride.etaMinutes > 0) add("${copy.text("ETA")} ${ride.etaMinutes} min")
+                            ride.elapsedLabel.takeIf(String::isNotBlank)?.let(::add)
+                        }.joinToString(" · ")
+                        Text(
+                            detail.ifBlank { copy.text("Steadlane ride in progress") },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Text(
+                    copy.text("View") + " →",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accentBright,
+                )
+            }
+            SteadlaneRidePathCanvas(
+                progress = ride.progress,
+                routePoints = ride.routePoints,
+                lineColor = accentBright,
+                trackColor = MaterialTheme.colorScheme.outlineVariant,
+                modifier = Modifier.fillMaxWidth().height(42.dp),
+            )
+        }
+    }
+}
+
+@Composable
+fun SteadlaneRidePathCanvas(
+    progress: Float,
+    routePoints: List<Pair<Double, Double>>,
+    lineColor: Color,
+    trackColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+        val padX = 16.dp.toPx()
+        val padY = 10.dp.toPx()
+        val usableW = (w - padX * 2).coerceAtLeast(1f)
+        val usableH = (h - padY * 2).coerceAtLeast(1f)
+        if (routePoints.size >= 2) {
+            val minLat = routePoints.minOf { it.first }
+            val maxLat = routePoints.maxOf { it.first }
+            val minLng = routePoints.minOf { it.second }
+            val maxLng = routePoints.maxOf { it.second }
+            val spanLat = (maxLat - minLat).coerceAtLeast(0.0001)
+            val spanLng = (maxLng - minLng).coerceAtLeast(0.0001)
+            val coords = routePoints.map { (lat, lng) ->
+                val x = padX + ((lng - minLng) / spanLng).toFloat() * usableW
+                val y = padY + (1f - ((lat - minLat) / spanLat).toFloat()) * usableH
+                androidx.compose.ui.geometry.Offset(x, y)
+            }
+            for (i in 0 until coords.lastIndex) {
+                drawLine(lineColor, coords[i], coords[i + 1], strokeWidth = 5.dp.toPx(), cap = StrokeCap.Round)
+            }
+            drawCircle(trackColor, radius = 6.dp.toPx(), center = coords.first())
+            drawCircle(lineColor, radius = 8.dp.toPx(), center = coords.last())
+            drawCircle(Color.White, radius = 3.5.dp.toPx(), center = coords.last())
+        } else {
+            val y = h / 2f
+            val start = androidx.compose.ui.geometry.Offset(padX, y)
+            val end = androidx.compose.ui.geometry.Offset(w - padX, y)
+            val clamped = progress.coerceIn(0.05f, 0.96f)
+            val current = androidx.compose.ui.geometry.Offset(padX + usableW * clamped, y)
+            drawLine(trackColor, start, end, strokeWidth = 5.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(lineColor, start, current, strokeWidth = 6.dp.toPx(), cap = StrokeCap.Round)
+            drawCircle(lineColor, radius = 5.dp.toPx(), center = start)
+            drawCircle(trackColor, radius = 5.dp.toPx(), center = end)
+            drawCircle(lineColor, radius = 9.dp.toPx(), center = current)
+            drawCircle(Color.White, radius = 4.dp.toPx(), center = current)
+        }
+    }
+}
+
+@Composable
 fun PassengerSteadlaneScreen(
     copy: PassengerScreenCopy,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    activeRide: PassengerSteadlaneRideUi = PassengerSteadlaneRideUi(),
+    trackingQrBitmap: ImageBitmap? = null,
 ) {
     val landscape = LocalConfiguration.current.screenWidthDp >= 560
     val accent = Color(0xFF123D38)
@@ -1238,7 +1433,7 @@ fun PassengerSteadlaneScreen(
                         )
                     }
                     Text(
-                        "Steadlane",
+                        if (activeRide.active) copy.text("Follow your ride") else "Steadlane",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         color = accentText,
@@ -1248,7 +1443,100 @@ fun PassengerSteadlaneScreen(
                     Text(copy.text("Close"))
                 }
             }
-            if (landscape) {
+            if (activeRide.active) {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(22.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(20.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(
+                                    activeRide.destination.ifBlank { copy.text("Steadlane ride in progress") },
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                val meta = buildList {
+                                    if (activeRide.etaMinutes > 0) add("${copy.text("ETA")} ${activeRide.etaMinutes} min")
+                                    activeRide.elapsedLabel.takeIf(String::isNotBlank)?.let { add("${copy.text("Elapsed")} $it") }
+                                }.joinToString(" · ")
+                                if (meta.isNotBlank()) {
+                                    Text(meta, style = MaterialTheme.typography.titleMedium, color = accentText)
+                                }
+                                SteadlaneRidePathCanvas(
+                                    progress = activeRide.progress,
+                                    routePoints = activeRide.routePoints,
+                                    lineColor = accentText,
+                                    trackColor = MaterialTheme.colorScheme.outlineVariant,
+                                    modifier = Modifier.fillMaxWidth().height(92.dp),
+                                )
+                                if (activeRide.trackingUrl.isNotBlank()) {
+                                    Text(
+                                        activeRide.trackingUrl,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (trackingQrBitmap != null) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = Color.White,
+                                tonalElevation = 2.dp,
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                                ) {
+                                    Image(
+                                        trackingQrBitmap,
+                                        contentDescription = copy.text("QR code for") + " ${activeRide.trackingUrl}",
+                                        modifier = Modifier.size(156.dp),
+                                        contentScale = ContentScale.Fit,
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            copy.text("Scan to follow or share this ride"),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = accent,
+                                        )
+                                        Text(
+                                            copy.text("Open the live Steadlane tracking link on your phone."),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = Color(0xFF42544F),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(18.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                SteadlaneInfoCopy(copy = copy, accentText = accentText, modifier = Modifier.weight(1f))
+                                SteadlaneQrCard(copy = copy, accent = accent)
+                            }
+                        }
+                    }
+                }
+            } else if (landscape) {
                 Row(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(24.dp),

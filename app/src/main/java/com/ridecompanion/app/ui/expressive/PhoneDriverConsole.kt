@@ -66,6 +66,8 @@ data class PhoneDriverConsoleState(
     val liveUpdateStatus: String = "",
     val liveUpdateLabel: String = "",
     val karaokeSyncAdjustmentMs: Int = 0,
+    val steadlaneRideActive: Boolean = false,
+    val steadlaneRideStatus: String = "",
 )
 
 data class PhoneDriverConsoleActions(
@@ -83,6 +85,8 @@ data class PhoneDriverConsoleActions(
     val onRefreshWeather: () -> Unit,
     val onKaraokeSyncAdjustmentChanged: (Int) -> Unit,
     val onResetKaraokeSyncAdjustment: () -> Unit,
+    val onEditSteadlaneRide: () -> Unit = {},
+    val onEndSteadlaneRide: () -> Unit = {},
 )
 
 fun interface PhoneConsoleCopy {
@@ -504,6 +508,34 @@ private fun ColumnScope.RidePage(
                 checked = state.automaticResetEnabled,
                 onCheckedChange = null,
             )
+        }
+    }
+
+    ConsoleSection(
+        title = copy.text("Steadlane · Follow your ride"),
+        description = copy.text("Show the ride path panel on the passenger tablet during a Steadlane trip."),
+    ) {
+        StatusWell(
+            label = copy.text("Ride tracking"),
+            message = statusOrFallback(
+                state.steadlaneRideStatus,
+                "No Steadlane ride is active right now.",
+            ),
+            copy = copy,
+        )
+        Button(
+            onClick = actions.onEditSteadlaneRide,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        ) {
+            Text(copy.text(if (state.steadlaneRideActive) "Update Steadlane ride" else "Start Steadlane ride"))
+        }
+        if (state.steadlaneRideActive) {
+            OutlinedButton(
+                onClick = actions.onEndSteadlaneRide,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            ) {
+                Text(copy.text("End Steadlane ride"))
+            }
         }
     }
 
