@@ -321,6 +321,12 @@ class MainActivity : ComponentActivity() {
     private var passengerMusicRemoteQr: android.graphics.Bitmap? = null
     private var passengerMusicRemoteQrImage: androidx.compose.ui.graphics.ImageBitmap? = null
     private var remoteMusicResultOffset = 0
+    private var carJamMode = false
+    private var carJamSearchActive = false
+    private var remoteSessionGeneration = 0
+    private val carJamPolicy = CarJamPolicy(android.os.SystemClock::elapsedRealtime)
+    private val pendingJamCommandIds = mutableSetOf<String>()
+    private val jamQueueCallbacks = mutableMapOf<String, (Boolean?) -> Unit>()
     private var lastPassengerMusicRemoteState: String? = null
     private val processedRemoteMusicCommandResults = linkedMapOf<String, Pair<Boolean, String>>()
     private val passengerMusicRemoteHandler = Handler(Looper.getMainLooper())
@@ -1499,15 +1505,22 @@ class MainActivity : ComponentActivity() {
     private fun startPassengerMusicRemoteSession() {
         if (!isTablet || phoneTabletPreviewMode) return
         val relayUrl = BuildConfig.MUSIC_REMOTE_RELAY_URL
-        val client = passengerMusicRemoteClient ?: PassengerMusicRemoteClient(
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        stopPassengerMusicRemoteSession()
+        if (!prefs.getBoolean(PREF_WEB_MUSIC_ENABLED, true)) return
+        carJamMode = prefs.getBoolean(PREF_CAR_JAM_MODE, false)
+        val generation = remoteSessionGeneration
+        val client = PassengerMusicRemoteClient(
             relayBaseUrl = relayUrl,
-            onStatusChanged = { status ->
+            jamMode = carJamMode,
+            onStatusChanged = statusChanged@{ status ->
+                if (generation != remoteSessionGeneration) return@statusChanged
                 passengerMusicRemoteStatus = status
                 updateExpressiveScreens()
             },
             onPayload = { payload ->
                 runOnUiThread {
-                    if (!isFinishing && !isDestroyed) handlePassengerMusicRemotePayload(payload)
+                    if (generation == remoteSessionGeneration && !isFinishing && !isDestroyed) handlePassengerMusicRemotePayload(payload)
                 }
             },
         ).also { passengerMusicRemoteClient = it }
@@ -1536,15 +1549,25 @@ class MainActivity : ComponentActivity() {
         updateExpressiveScreens()
     }
 
-    private fun renewPassengerMusicRemoteSession() {
-        passengerMusicRemoteClient?.revokeSession()
+    private fun stopPassengerMusicRemoteSession() {
+        remoteSessionGeneration += 1
+        passengerMusicRemoteClient?.close()
+        passengerMusicRemoteClient = null
         passengerMusicRemoteQr?.let { if (!it.isRecycled) it.recycle() }
         passengerMusicRemoteQr = null
         passengerMusicRemoteQrImage = null
+        passengerMusicRemoteStatus = PassengerMusicRemoteStatus.DISABLED
+        lastPassengerMusicRemoteState = null
         remoteMusicResultOffset = 0
         processedRemoteMusicCommandResults.clear()
-        startPassengerMusicRemoteSession()
+        pendingJamCommandIds.clear()
+        jamQueueCallbacks.clear()
+        carJamPolicy.reset()
+        carJamSearchActive = false
+        updateExpressiveScreens()
     }
+
+    private fun renewPassengerMusicRemoteSession() = startPassengerMusicRemoteSession()
 
     private fun passengerMusicRemoteStatusText(): String = when (passengerMusicRemoteStatus) {
         PassengerMusicRemoteStatus.DISABLED -> tr("Phone control unavailable. Ask your driver.")
@@ -1552,9 +1575,12 @@ class MainActivity : ComponentActivity() {
         PassengerMusicRemoteStatus.CONNECTED -> tr("Cellular music remote is ready.")
         PassengerMusicRemoteStatus.DISCONNECTED -> tr("Reconnecting to the music remote…")
         PassengerMusicRemoteStatus.SESSION_ENDED -> tr("This music remote has ended. Reset the passenger session to create a new QR.")
+        PassengerMusicRemoteStatus.JAM_UNAVAILABLE -> tr("Car Jam relay support could not be verified.")
     }
 
     private fun passengerMusicRemoteHintText(): String = when {
+        passengerMusicRemoteStatus == PassengerMusicRemoteStatus.JAM_UNAVAILABLE ->
+            tr("Ask your driver to renew the link or switch Car Jam off for a single-guest music remote.")
         passengerMusicRemoteStatus == PassengerMusicRemoteStatus.SESSION_ENDED ->
             tr("Reset the passenger session to start a fresh phone remote.")
         !playerConnected -> tr("Connect the phone to search and play music.")
@@ -1562,7 +1588,7 @@ class MainActivity : ComponentActivity() {
         BuildConfig.MUSIC_REMOTE_RELAY_URL.isBlank() -> tr("Search and play music on the tablet. Phone remote is unavailable.")
         passengerMusicRemoteStatus != PassengerMusicRemoteStatus.CONNECTED -> tr("The QR appears after the secure connection is ready.")
         passengerMusicRemoteQrImage == null -> tr("The music-control QR code couldn't be created. Reset the passenger session to try again.")
-        else -> tr("Your phone uses its own mobile data. No Wi-Fi connection is needed.")
+        else -> if (carJamMode) tr("Shared ride search. Your phone uses mobile data; your driver controls playback.") else tr("Your phone uses its own mobile data. No Wi-Fi connection is needed.")
     }
 
     private fun schedulePassengerMusicRemoteState() {
@@ -1575,7 +1601,7 @@ class MainActivity : ComponentActivity() {
         val client = passengerMusicRemoteClient ?: return
         if (!isTablet || phoneTabletPreviewMode || !client.isConnected()) return
 
-        val allItems = filteredCatalogItems()
+        val allItems = if (carJamMode && (!carJamSearchActive || catalogParent == "__root__")) emptyList() else filteredCatalogItems()
         remoteMusicResultOffset = remoteMusicResultOffset.coerceIn(0, allItems.size)
         val pageItems = allItems.drop(remoteMusicResultOffset).take(REMOTE_MUSIC_PAGE_SIZE)
         val encodedItems = org.json.JSONArray()
@@ -1617,6 +1643,7 @@ class MainActivity : ComponentActivity() {
             else -> "connected"
         }
         val message = when {
+            carJamMode && !carJamSearchActive -> ""
             expressiveMusicSearchError != null -> tr(expressiveMusicSearchError.orEmpty())
             musicSelectionMessage != null -> tr(musicSelectionMessage.orEmpty())
             queueFeedbackMessage != null -> tr(queueFeedbackMessage.orEmpty())
@@ -1634,6 +1661,12 @@ class MainActivity : ComponentActivity() {
                 "payload",
                 JSONObject()
                     .put("language", currentLanguageCode())
+                    .put("mode", if (carJamMode) "jam" else "legacy")
+                    .put("sharedSearch", carJamMode)
+                    .put("requests", org.json.JSONArray().apply {
+                        if (carJamMode) carJamPolicy.requests().forEach { request -> put(JSONObject()
+                            .put("id", request.id).put("title", request.title).put("subtitle", request.subtitle)) }
+                    })
                     .put("connection", connection)
                     .put(
                         "nowPlaying",
@@ -1643,18 +1676,29 @@ class MainActivity : ComponentActivity() {
                             .put("isPlaying", currentTrackPlaying)
                             .put("artwork", nowPlayingArtwork)
                     )
-                    .put("query", musicSearchDraft.take(MAX_MUSIC_SEARCH_LENGTH))
+                    .put("query", if (carJamMode && !carJamSearchActive) "" else musicSearchDraft.take(MAX_MUSIC_SEARCH_LENGTH))
                     .put("category", category)
                     .put("offset", remoteMusicResultOffset)
                     .put("loading", catalogLoading)
-                    .put("hasMore", remoteMusicResultOffset + pageItems.size < allItems.size || catalogHasMore)
+                    .put("hasMore", (!carJamMode || carJamSearchActive) && (remoteMusicResultOffset + pageItems.size < allItems.size || catalogHasMore))
+                    .put("canGoBack", catalogStack.isNotEmpty() && (!carJamMode || carJamSearchActive))
                     .put("message", message)
-                    .put("error", expressiveMusicSearchError?.let { tr(it).take(MAX_REMOTE_MESSAGE_CHARS) }.orEmpty())
+                    .put("error", if (carJamMode && !carJamSearchActive) "" else expressiveMusicSearchError?.let { tr(it).take(MAX_REMOTE_MESSAGE_CHARS) }.orEmpty())
                     .put("items", encodedItems),
             )
         val serializedState = state.toString()
         if (!force && serializedState == lastPassengerMusicRemoteState) return
-        if (client.send(state)) lastPassengerMusicRemoteState = serializedState
+        if (client.send(state)) {
+            lastPassengerMusicRemoteState = serializedState
+        } else if (carJamMode) {
+            // Confirmed request history must never be lost because artwork pushes
+            // the encrypted envelope over its bound. Retrying a state is idempotent.
+            val payload = state.optJSONObject("payload") ?: return
+            payload.optJSONObject("nowPlaying")?.remove("artwork")
+            val items = payload.optJSONArray("items")
+            if (items != null) for (index in 0 until items.length()) items.optJSONObject(index)?.remove("artwork")
+            if (client.send(state)) lastPassengerMusicRemoteState = serializedState
+        }
     }
 
     private fun handlePassengerMusicRemotePayload(payload: JSONObject) {
@@ -1669,6 +1713,7 @@ class MainActivity : ComponentActivity() {
         if (commandId.length !in 1..MAX_REMOTE_COMMAND_ID_CHARS ||
             commandId.any { !(it.isLetterOrDigit() || it == '_' || it == '-') }
         ) return
+        if (commandId in pendingJamCommandIds) return
         val previousResult = processedRemoteMusicCommandResults[commandId]
         if (previousResult != null) {
             sendPassengerMusicRemoteAck(commandId, previousResult.first, previousResult.second, remember = false)
@@ -1676,6 +1721,10 @@ class MainActivity : ComponentActivity() {
         }
 
         val action = command.optString("action").trim().lowercase()
+        if (carJamMode && !carJamPolicy.allows(action)) {
+            sendPassengerMusicRemoteAck(commandId, false, "Car Jam allows song requests only. Your driver controls playback.")
+            return
+        }
         if (action == "state") {
             sendPassengerMusicRemoteAck(commandId, true, "Current music shown.")
             publishPassengerMusicRemoteState(force = true)
@@ -1686,8 +1735,20 @@ class MainActivity : ComponentActivity() {
             return
         }
 
+        if (carJamMode && action != "search" && (!carJamSearchActive || catalogParent == "__root__")) {
+            sendPassengerMusicRemoteAck(commandId, false, "Search for a song first.")
+            return
+        }
+        if (carJamMode && action != "search" && catalogLoading) {
+            sendPassengerMusicRemoteAck(commandId, false, "The shared results are changing. Wait for them to finish.")
+            return
+        }
         when (action) {
             "search" -> {
+                if (carJamMode && (catalogLoading || !carJamPolicy.allowSearch())) {
+                    sendPassengerMusicRemoteAck(commandId, false, "A shared search is in progress. Please wait a moment.")
+                    return
+                }
                 val query = command.optString("query").trim().replace(Regex("\\s+"), " ")
                     .take(MAX_MUSIC_SEARCH_LENGTH)
                 if (query.isBlank()) {
@@ -1697,7 +1758,8 @@ class MainActivity : ComponentActivity() {
                 remoteMusicResultOffset = 0
                 musicSearchDraft = query
                 searchField?.setText(query)
-                searchMusic(query)
+                if (carJamMode) carJamSearchActive = true
+                searchMusic(query, rememberSearch = !carJamMode)
                 sendPassengerMusicRemoteAck(commandId, true, "Searching BitChord.")
             }
             "category" -> {
@@ -1765,6 +1827,38 @@ class MainActivity : ComponentActivity() {
                     (type.isBlank() && item?.optBoolean("browsable") != true)
                 if (item == null || id.isBlank() || !item.optBoolean("playable") || !isSong) {
                     sendPassengerMusicRemoteAck(commandId, false, "Choose a playable song first.")
+                    return
+                }
+                if (carJamMode) {
+                    if (id.toByteArray(Charsets.UTF_8).size > 512) {
+                        sendPassengerMusicRemoteAck(commandId, false, "This song cannot be requested from a browser.")
+                        return
+                    }
+                    val request = CarJamPolicy.Request(id, item.optString("title").take(120), item.optString("subtitle").take(120))
+                    val rejection = carJamPolicy.beginRequest(request)
+                    if (rejection != null) {
+                        sendPassengerMusicRemoteAck(commandId, false, rejection)
+                        return
+                    }
+                    val generation = remoteSessionGeneration
+                    pendingJamCommandIds.add(commandId)
+                    val sent = queueMusicItem(id) { result ->
+                        if (generation == remoteSessionGeneration) {
+                            carJamPolicy.finishRequest(id, result)
+                            pendingJamCommandIds.remove(commandId)
+                            sendPassengerMusicRemoteAck(commandId, result == true, when (result) {
+                                true -> "Song added to the queue."
+                                false -> "That song couldn't be added."
+                                null -> "No queue confirmation yet. Ask your driver before requesting again."
+                            })
+                            publishPassengerMusicRemoteState(force = true)
+                        }
+                    }
+                    if (!sent) {
+                        pendingJamCommandIds.remove(commandId)
+                        carJamPolicy.finishRequest(id, false)
+                        sendPassengerMusicRemoteAck(commandId, false, "Couldn't send the song request. Try again.")
+                    }
                     return
                 }
                 val accepted = if (action == "play") {
@@ -1884,9 +1978,9 @@ class MainActivity : ComponentActivity() {
         emptyTrackArtist = tr("Open Music to browse BitChord"),
         karaokeLabel = tr("Karaoke"),
         karaokeHint = tr("Read along with synced lyrics."),
-        remoteTitle = tr("Music remote"),
+        remoteTitle = if (carJamMode) tr("Car Jam") else tr("Music remote"),
         remotePrompt = if (passengerMusicRemoteStatus == PassengerMusicRemoteStatus.CONNECTED && passengerMusicRemoteQrImage != null) {
-            tr("Want to control music with your phone? Scan here.")
+            if (carJamMode) tr("Scan to request songs in Car Jam. No app needed.") else tr("Want to control music with your phone? Scan here.")
         } else "",
         remoteOfflineHint = tr("Your phone uses its own mobile data. No Wi-Fi connection is needed."),
     )
@@ -4695,6 +4789,7 @@ class MainActivity : ComponentActivity() {
                     } else {
                         "That song couldn't be added to the queue. Ask your driver if it keeps happening."
                     }
+                    jamQueueCallbacks.remove(requestId)?.invoke(data.optBoolean("added"))
                     showQueueFeedback(resultMessage, notify = true)
                 }
                 "selectionResult" -> {
@@ -5273,7 +5368,7 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
-    private fun queueMusicItem(mediaId: String): Boolean {
+    private fun queueMusicItem(mediaId: String, jamCompletion: ((Boolean?) -> Unit)? = null): Boolean {
         if (!playerConnected) {
             Toast.makeText(this, tr("Music is unavailable right now."), Toast.LENGTH_SHORT).show()
             return false
@@ -5290,14 +5385,17 @@ class MainActivity : ComponentActivity() {
         val requestId = UUID.randomUUID().toString()
         val timeout = Runnable {
             if (pendingQueueRequests.remove(requestId) != null) {
+                jamQueueCallbacks.remove(requestId)?.invoke(null)
                 showQueueFeedback("No confirmation from BitChord. Ask your driver if the song was added.", notify = true)
             }
         }
         pendingQueueRequests[requestId] = timeout
+        if (jamCompletion != null) jamQueueCallbacks[requestId] = jamCompletion
         catalogTimeoutHandler.postDelayed(timeout, QUEUE_REQUEST_TIMEOUT_MS)
         if (!client.send(BridgeProtocol.command("queueItem", mediaId, requestId = requestId))) {
             catalogTimeoutHandler.removeCallbacks(timeout)
             pendingQueueRequests.remove(requestId)
+            jamQueueCallbacks.remove(requestId)
             showQueueFeedback("The phone couldn't receive the queue request. Reconnect and try again.", notify = true)
             return false
         }
@@ -5318,6 +5416,7 @@ class MainActivity : ComponentActivity() {
     private fun clearQueueRequests() {
         pendingQueueRequests.values.forEach(catalogTimeoutHandler::removeCallbacks)
         pendingQueueRequests.clear()
+        jamQueueCallbacks.clear()
         catalogTimeoutHandler.removeCallbacks(queueFeedbackTimeout)
         queueFeedbackMessage = null
     }
@@ -5513,6 +5612,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun browseHome() {
+        carJamSearchActive = false
         if (!playerConnected) return Toast.makeText(this, tr("Music is unavailable right now."), Toast.LENGTH_SHORT).show()
         expressiveMusicSearchError = null
         expressiveMusicMessage = null
@@ -5543,7 +5643,9 @@ class MainActivity : ComponentActivity() {
         else sendBrowse(catalogParent, nextOffset)
     }
 
-    private fun searchMusic(queryOverride: String? = null) {
+    private fun searchMusic(queryOverride: String? = null, rememberSearch: Boolean = true) {
+        // A separate tablet-local search is not part of the current guest search.
+        if (carJamMode && rememberSearch) carJamSearchActive = false
         val rawQuery = queryOverride?.trim().orEmpty().ifBlank { searchField?.text?.toString()?.trim().orEmpty() }
         val query = rawQuery.replace(Regex("\\s+"), " ").take(MAX_MUSIC_SEARCH_LENGTH)
         if (query.isBlank()) return Toast.makeText(this, tr("Enter a song, artist, album, or playlist."), Toast.LENGTH_SHORT).show()
@@ -5572,7 +5674,7 @@ class MainActivity : ComponentActivity() {
         expressiveMusicMessage = null
         catalogMoreButton?.visibility = View.GONE
         recentSearchPanel?.visibility = View.GONE
-        saveRecentSearch(query)
+        if (rememberSearch) saveRecentSearch(query)
         sendMusicSearch(query, 0)
     }
 
@@ -6401,6 +6503,36 @@ class MainActivity : ComponentActivity() {
             MUTED,
         ).apply { setPadding(0, 0, 0, 0) })
         setting("Passenger website apps", android.R.drawable.ic_menu_compass, websiteAppsCard)
+        val jamCard = panel()
+        jamCard.addView(sectionHeading("Car Jam", "Let guests scan a QR and request music in their browser, without installing BitChord. With a compatible relay, up to five guests share search and requests; playback stays in the car. If the relay is not verified, Car Jam stays off. Switch requests-only mode off to use the older single-guest remote."))
+        val remoteEnabled = Switch(this).apply {
+            text = tr("Enable browser music access")
+            textSize = scaled(15f)
+            tag = 15f
+            setTextColor(color(INK))
+            isChecked = prefs.getBoolean(PREF_WEB_MUSIC_ENABLED, true)
+            setOnCheckedChangeListener { _, enabled ->
+                prefs.edit().putBoolean(PREF_WEB_MUSIC_ENABLED, enabled).apply()
+                if (enabled) startPassengerMusicRemoteSession() else stopPassengerMusicRemoteSession()
+            }
+        }
+        jamCard.addView(remoteEnabled, LinearLayout.LayoutParams(-1, dp(54)).apply { topMargin = dp(8) })
+        val jamModeSwitch = Switch(this).apply {
+            text = tr("Car Jam · requests only")
+            textSize = scaled(15f)
+            tag = 15f
+            setTextColor(color(INK))
+            isChecked = prefs.getBoolean(PREF_CAR_JAM_MODE, false)
+            setOnCheckedChangeListener { _, enabled ->
+                prefs.edit().putBoolean(PREF_CAR_JAM_MODE, enabled).apply()
+                startPassengerMusicRemoteSession()
+            }
+        }
+        jamCard.addView(jamModeSwitch, LinearLayout.LayoutParams(-1, dp(54)))
+        jamCard.addView(text(tr("Changing these options ends the current guest link. Your guests' shared searches are not saved in recent searches."), 12f, MUTED))
+        jamCard.addView(secondaryButton("Renew guest link") { startPassengerMusicRemoteSession() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
+        setting("Car Jam", R.drawable.ic_tab_music, jamCard)
+
 
         setting("Ad screensaver", android.R.drawable.ic_menu_slideshow, buildScreensaverPanel())
         val displayCard = panel()
@@ -8186,6 +8318,8 @@ class MainActivity : ComponentActivity() {
         private const val MAX_PROFILE_PHOTO_EDGE_PX = 480
         private const val MAX_EXPRESSIVE_ARTWORK_ITEMS = 50
         private const val REMOTE_PROTOCOL_VERSION = 1
+        private const val PREF_WEB_MUSIC_ENABLED = "browser_music_enabled"
+        private const val PREF_CAR_JAM_MODE = "browser_music_car_jam"
         private const val REMOTE_MUSIC_PAGE_SIZE = 8
         private const val MAX_REMOTE_CATALOG_ARTWORK_ITEMS = 32
         private const val MAX_REMOTE_MEDIA_ID_CHARS = 2_048

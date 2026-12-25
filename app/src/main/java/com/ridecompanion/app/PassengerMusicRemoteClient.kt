@@ -27,6 +27,7 @@ internal enum class PassengerMusicRemoteStatus {
     CONNECTED,
     DISCONNECTED,
     SESSION_ENDED,
+    JAM_UNAVAILABLE,
 }
 
 /**
@@ -36,6 +37,7 @@ internal enum class PassengerMusicRemoteStatus {
 internal class PassengerMusicRemoteClient(
     relayBaseUrl: String,
     private val onStatusChanged: (PassengerMusicRemoteStatus) -> Unit,
+    private val jamMode: Boolean = false,
     private val onPayload: (JSONObject) -> Unit,
 ) : Closeable {
     private val baseUrl = validateRelayBaseUrl(relayBaseUrl)
@@ -55,6 +57,7 @@ internal class PassengerMusicRemoteClient(
     private var ownerCapability: String? = null
     private var sessionExpiresAtSeconds: Long? = null
     private var socket: WebSocket? = null
+    private var capabilityCheck: okhttp3.Call? = null
     private var reconnectRunnable: Runnable? = null
     private var reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS
     private var generation = 0
@@ -87,6 +90,8 @@ internal class PassengerMusicRemoteClient(
         val oldSocket: WebSocket?
         synchronized(lock) {
             oldSocket = socket
+            capabilityCheck?.cancel()
+            capabilityCheck = null
             socket = null
             reconnectRunnable?.let(handler::removeCallbacks)
             reconnectRunnable = null
@@ -107,6 +112,7 @@ internal class PassengerMusicRemoteClient(
         return endpoint.newBuilder()
             .addPathSegment("r")
             .addPathSegment(newRoomId)
+            .apply { if (jamMode) addQueryParameter("mode", "jam") }
             .fragment("key=${encodeToken(newKey)}")
             .build()
             .toString()
@@ -137,6 +143,8 @@ internal class PassengerMusicRemoteClient(
             room = roomId
             owner = ownerCapability
             oldSocket = socket
+            capabilityCheck?.cancel()
+            capabilityCheck = null
             generation += 1
             socket = null
             roomId = null
@@ -183,6 +191,63 @@ internal class PassengerMusicRemoteClient(
         synchronized(lock) {
             if (closed || generation != expectedGeneration) return
         }
+        if (!jamMode) {
+            connectSocket(endpoint, room, owner, expiresAtSeconds, expectedGeneration)
+            return
+        }
+        // Do not present a multi-guest QR until the configured relay supports
+        // the protocol. This GET contains no room ID, bearer, or AES key.
+        val healthClient = client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .callTimeout(CAPABILITY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .readTimeout(CAPABILITY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .build()
+        val request = Request.Builder()
+            .url(endpoint.newBuilder().addPathSegment("health").build())
+            .header("Cache-Control", "no-cache, no-store")
+            .get()
+            .build()
+        val candidate = healthClient.newCall(request)
+        synchronized(lock) {
+            if (closed || generation != expectedGeneration) return
+            capabilityCheck?.cancel()
+            capabilityCheck = candidate
+        }
+        fun complete(supported: Boolean) {
+            handler.post {
+                val current = synchronized(lock) {
+                    if (closed || generation != expectedGeneration || capabilityCheck !== candidate) false
+                    else { capabilityCheck = null; true }
+                }
+                if (!current) return@post
+                if (supported) connectSocket(endpoint, room, owner, expiresAtSeconds, expectedGeneration)
+                else setStatus(PassengerMusicRemoteStatus.JAM_UNAVAILABLE)
+            }
+        }
+        candidate.enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) = complete(false)
+            override fun onResponse(call: okhttp3.Call, response: Response) {
+                val supported = response.use { result ->
+                    runCatching {
+                        CarJamRelayCapability.supportsHealth(result.code, result.peekBody(4_096).string())
+                    }.getOrDefault(false)
+                }
+                complete(supported)
+            }
+        })
+    }
+
+    private fun connectSocket(
+        endpoint: HttpUrl,
+        room: String,
+        owner: String,
+        expiresAtSeconds: Long,
+        expectedGeneration: Int,
+    ) {
+        synchronized(lock) {
+            if (closed || generation != expectedGeneration) return
+        }
         Log.d(TAG, "Opening outbound tablet music relay socket.")
         val socketUrl = endpoint.newBuilder()
             // OkHttp accepts HTTPS URLs and performs the secure WebSocket upgrade itself.
@@ -190,6 +255,7 @@ internal class PassengerMusicRemoteClient(
             .addPathSegment("ws")
             .addPathSegment(room)
             .addQueryParameter("role", "tablet")
+            .apply { if (jamMode) addQueryParameter("mode", "jam") }
             .addQueryParameter("exp", expiresAtSeconds.toString())
             .build()
         val request = Request.Builder()
@@ -198,6 +264,16 @@ internal class PassengerMusicRemoteClient(
             .build()
         val createdSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (jamMode && !CarJamRelayCapability.supportsUpgrade(response.header(CarJamRelayCapability.UPGRADE_HEADER))) {
+                    // A rolled-back or incompatible Worker must not unlock a QR.
+                    val current = synchronized(lock) {
+                        if (closed || generation != expectedGeneration) false
+                        else { socket = null; closed = true; true }
+                    }
+                    webSocket.close(NORMAL_CLOSE_CODE, "Car Jam mode unavailable")
+                    if (current) setStatus(PassengerMusicRemoteStatus.JAM_UNAVAILABLE)
+                    return
+                }
                 val accepted = synchronized(lock) {
                     if (closed || generation != expectedGeneration) false
                     else {
@@ -383,6 +459,7 @@ internal class PassengerMusicRemoteClient(
         const val MAX_ENVELOPE_CHARACTERS = 128 * 1024
         const val MAX_CIPHERTEXT_BYTES = MAX_ENVELOPE_BYTES
         const val CONNECT_TIMEOUT_SECONDS = 12L
+        const val CAPABILITY_TIMEOUT_SECONDS = 8L
         const val WRITE_TIMEOUT_SECONDS = 12L
         const val WEBSOCKET_PING_SECONDS = 30L
         const val HEARTBEAT_INTERVAL_MS = 60_000L

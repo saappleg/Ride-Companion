@@ -61,6 +61,41 @@ jobs:
         working-directory: relay
         run: npm run typecheck
 
+      - name: Install synthetic relay test fixtures
+        working-directory: relay
+        timeout-minutes: 5
+        run: |
+          python3 -m venv "$RUNNER_TEMP/jam-test-venv"
+          "$RUNNER_TEMP/jam-test-venv/bin/python" -m pip install -r tests/requirements.txt
+          "$RUNNER_TEMP/jam-test-venv/bin/python" -m playwright install --with-deps chromium
+
+      - name: Verify Car Jam guest and legacy relay locally
+        working-directory: relay
+        timeout-minutes: 5
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+          CAR_JAM_TEST_URL: http://127.0.0.1:8797
+          CAR_JAM_SCREENSHOTS: ${{ runner.temp }}/car-jam-screenshots
+        run: |
+          set -euo pipefail
+          npm run dev -- --ip 127.0.0.1 --port 8797 --local --persist-to "$RUNNER_TEMP/jam-room-test" > "$RUNNER_TEMP/jam-relay.log" 2>&1 &
+          relay_pid=$!
+          trap 'kill "$relay_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 40); do
+            if curl --fail --silent http://127.0.0.1:8797/health >/dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail http://127.0.0.1:8797/health
+          "$RUNNER_TEMP/jam-test-venv/bin/python" tests/car-jam-smoke.py
+
+      - name: Upload synthetic Car Jam UI screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: car-jam-browser-screenshots
+          path: ${{ runner.temp }}/car-jam-screenshots/
+          if-no-files-found: ignore
+
   visual-and-instrumented:
     name: Emulator UI checks and screenshots
     # Ubuntu 22.04 avoids the hosted-runner ADB-offline boot regression seen on newer images.

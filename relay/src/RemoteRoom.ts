@@ -6,6 +6,7 @@ export interface Env {
 }
 
 type Role = "tablet" | "rider";
+type RoomMode = "legacy" | "jam";
 
 interface SocketAttachment {
     role: Role;
@@ -15,13 +16,21 @@ interface SocketAttachment {
 }
 
 type AuthorizationResult =
-    | { ok: true; expiresAt: number; created: boolean }
-    | { ok: false; status: 400 | 401 | 404 | 410; message: string };
+    | { ok: true; expiresAt: number; created: boolean; mode: RoomMode }
+    | { ok: false; status: 400 | 401 | 404 | 409 | 410; message: string };
 
 const EXPIRY_KEY = "expiresAt";
 const REVOKED_KEY = "revoked";
 const REVOKED_AT_KEY = "revokedAt";
 const OWNER_HASH_KEY = "ownerCapabilityHash";
+const ROOM_MODE_KEY = "musicRoomMode";
+const SHARE_DATA_KEY = "shareData";
+const SHARE_OWNER_KEY = "shareOwnerHash";
+const SHARE_EXPIRY_KEY = "shareExpiresAt";
+const SHARE_TTL_MS = 6 * 60 * 60 * 1000;
+export const MAX_JAM_GUESTS = 5;
+export const CAR_JAM_CAPABILITY_VERSION = 1;
+export const CAR_JAM_UPGRADE_HEADER = "X-Ride-Companion-Car-Jam";
 const MIN_SESSION_TTL_MS = 5 * 60 * 1000;
 const MAX_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const TOMBSTONE_RETENTION_MS = 12 * 60 * 60 * 1000;
@@ -73,7 +82,11 @@ export class RemoteRoom extends DurableObject<Env> {
         const expirySeconds = role === "tablet" ? parseExpiry(url.searchParams.get("exp")) : null;
         if (role === "tablet" && expirySeconds == null) return response(400, "A valid session expiry is required.");
 
-        const authorization = await this.authorizeConnection(role, ownerCapability, expirySeconds);
+        const requestedMode = url.searchParams.get("mode");
+        if (role === "tablet" && requestedMode !== null && requestedMode !== "jam") {
+            return response(400, "Invalid room mode.");
+        }
+        const authorization = await this.authorizeConnection(role, ownerCapability, expirySeconds, requestedMode === "jam" ? "jam" : "legacy");
         if (!authorization.ok) {
             if (authorization.status === 410) await this.expireRoom();
             return response(authorization.status, authorization.message);
@@ -88,8 +101,14 @@ export class RemoteRoom extends DurableObject<Env> {
             return response(503, "Tablet is not connected.");
         }
 
-        for (const socket of sockets) {
-            if (attachmentRole(socket) === role) closeSocket(socket, 4001, "Replaced by a newer connection.");
+        // Only authenticated tablet creation can opt in. Old rooms keep one-rider semantics.
+        if (role === "rider" && authorization.mode === "jam") {
+            const activeRiders = sockets.filter((socket) => attachmentRole(socket) === "rider" && socket.readyState === WebSocket.OPEN);
+            if (activeRiders.length >= MAX_JAM_GUESTS) return response(429, "This Car Jam is full.");
+        } else {
+            for (const socket of sockets) {
+                if (attachmentRole(socket) === role) closeSocket(socket, 4001, "Replaced by a newer connection.");
+            }
         }
 
         const pair = new WebSocketPair();
@@ -104,7 +123,15 @@ export class RemoteRoom extends DurableObject<Env> {
         };
         server.serializeAttachment(attachment);
         this.ctx.acceptWebSocket(server);
-        return new Response(null, { status: 101, webSocket: client });
+        return new Response(null, {
+            status: 101,
+            webSocket: client,
+            // Mode must be explicitly acknowledged on the actual upgraded room;
+            // a stale health response or rolled-back Worker is not sufficient.
+            headers: role === "tablet" && authorization.mode === "jam"
+                ? { [CAR_JAM_UPGRADE_HEADER]: String(CAR_JAM_CAPABILITY_VERSION) }
+                : undefined,
+        });
     }
 
     async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -149,10 +176,10 @@ export class RemoteRoom extends DurableObject<Env> {
         }
 
         const targetRole: Role = attachment.role === "tablet" ? "rider" : "tablet";
-        const target = this.ctx.getWebSockets().find((candidate) =>
+        const targets = this.ctx.getWebSockets().filter((candidate) =>
             attachmentRole(candidate) === targetRole && candidate.readyState === WebSocket.OPEN
         );
-        if (!target) {
+        if (targets.length === 0) {
             if (attachment.role === "tablet") return;
             closeSocket(socket, 1013, "Tablet is disconnected.");
             return;
@@ -160,7 +187,9 @@ export class RemoteRoom extends DurableObject<Env> {
 
         // The plaintext is never decoded here; this room relays only the
         // authenticated AES-GCM envelope between the tablet and rider.
-        target.send(envelopeText);
+        for (const target of targets) {
+            try { target.send(envelopeText); } catch { closeSocket(target, 1011, "Connection error."); }
+        }
     }
 
     async webSocketClose(
@@ -170,7 +199,7 @@ export class RemoteRoom extends DurableObject<Env> {
         _wasClean: boolean,
     ): Promise<void> {
         const attachment = socket.deserializeAttachment() as SocketAttachment | null;
-        if (attachment?.role === "tablet") {
+        if (attachment?.role === "tablet" && !this.ctx.getWebSockets().some((peer) => peer !== socket && attachmentRole(peer) === "tablet" && peer.readyState === WebSocket.OPEN)) {
             for (const peer of this.ctx.getWebSockets()) {
                 if (attachmentRole(peer) === "rider") closeSocket(peer, 1013, "Tablet disconnected.");
             }
@@ -182,7 +211,7 @@ export class RemoteRoom extends DurableObject<Env> {
     async webSocketError(socket: WebSocket): Promise<void> {
         const attachment = socket.deserializeAttachment() as SocketAttachment | null;
         closeSocket(socket, 1011, "Connection error.");
-        if (attachment?.role === "tablet") {
+        if (attachment?.role === "tablet" && !this.ctx.getWebSockets().some((peer) => peer !== socket && attachmentRole(peer) === "tablet" && peer.readyState === WebSocket.OPEN)) {
             for (const peer of this.ctx.getWebSockets()) {
                 if (attachmentRole(peer) === "rider") closeSocket(peer, 1013, "Tablet disconnected.");
             }
@@ -197,6 +226,7 @@ export class RemoteRoom extends DurableObject<Env> {
         role: Role,
         ownerCapability: string | null,
         expirySeconds: number | null,
+        requestedMode: RoomMode,
     ): Promise<AuthorizationResult> {
         const ownerHash = ownerCapability ? await sha256Hex(ownerCapability) : null;
         const now = Date.now();
@@ -205,6 +235,15 @@ export class RemoteRoom extends DurableObject<Env> {
             const revoked = (await transaction.get<boolean>(REVOKED_KEY)) ?? false;
             const expiresAt = await transaction.get<number>(EXPIRY_KEY);
             const savedOwnerHash = await transaction.get<string>(OWNER_HASH_KEY);
+            const mode = (await transaction.get<RoomMode>(ROOM_MODE_KEY)) === "jam" ? "jam" : "legacy";
+            // The public URL paths share the same Durable Object ID. A known
+            // music invitation must never become a writable tracking room.
+            // Check and claim the purpose within the same storage transaction.
+            if ((await transaction.get(SHARE_OWNER_KEY)) !== undefined ||
+                (await transaction.get(SHARE_DATA_KEY)) !== undefined ||
+                (await transaction.get(SHARE_EXPIRY_KEY)) !== undefined) {
+                return { ok: false, status: 409, message: "Room ID is reserved for ride tracking." };
+            }
 
             if (revoked) return { ok: false, status: 410, message: "Ride session has ended." };
             if (expiresAt !== undefined && expiresAt <= now) {
@@ -224,9 +263,10 @@ export class RemoteRoom extends DurableObject<Env> {
                 }
                 await transaction.put(EXPIRY_KEY, requestedExpiry);
                 await transaction.put(OWNER_HASH_KEY, ownerHash);
+                await transaction.put(ROOM_MODE_KEY, requestedMode);
                 await transaction.put(REVOKED_KEY, false);
                 await transaction.delete(REVOKED_AT_KEY);
-                return { ok: true, expiresAt: requestedExpiry, created: true };
+                return { ok: true, expiresAt: requestedExpiry, created: true, mode: requestedMode };
             }
 
             if (expiresAt === undefined || !savedOwnerHash) {
@@ -240,12 +280,13 @@ export class RemoteRoom extends DurableObject<Env> {
                 if (!ownerHash || !constantTimeEqual(ownerHash, savedOwnerHash)) {
                     return { ok: false, status: 401, message: "Tablet authorization failed." };
                 }
+                if (requestedMode !== mode) return { ok: false, status: 401, message: "Tablet session mode does not match." };
                 if (expirySeconds !== Math.floor(expiresAt / 1000)) {
                     return { ok: false, status: 401, message: "Tablet session expiry does not match." };
                 }
             }
 
-            return { ok: true, expiresAt, created: false };
+            return { ok: true, expiresAt, created: false, mode };
         });
     }
 
@@ -341,9 +382,12 @@ export class RemoteRoom extends DurableObject<Env> {
         const tabletConnected = this.ctx.getWebSockets().some((socket) =>
             attachmentRole(socket) === "tablet" && socket.readyState === WebSocket.OPEN
         );
-        return tabletConnected
-            ? response(200, "Ride session is active.")
-            : response(503, "The tablet is reconnecting.");
+        if (!tabletConnected) return response(503, "The tablet is reconnecting.");
+        if ((await this.ctx.storage.get<RoomMode>(ROOM_MODE_KEY)) === "jam" &&
+            this.ctx.getWebSockets().filter((socket) => attachmentRole(socket) === "rider" && socket.readyState === WebSocket.OPEN).length >= MAX_JAM_GUESTS) {
+            return response(429, "This Car Jam is full.");
+        }
+        return response(200, "Ride session is active.");
     }
 
     private async expireRoom(): Promise<void> {
@@ -360,6 +404,7 @@ export class RemoteRoom extends DurableObject<Env> {
             await this.ctx.storage.delete(OWNER_HASH_KEY);
             if (now >= revokedAt + TOMBSTONE_RETENTION_MS) {
                 await this.ctx.storage.delete(EXPIRY_KEY);
+                await this.ctx.storage.delete(ROOM_MODE_KEY);
                 await this.ctx.storage.delete(REVOKED_KEY);
                 await this.ctx.storage.delete(REVOKED_AT_KEY);
                 await this.ctx.storage.delete(OWNER_HASH_KEY);
@@ -385,48 +430,50 @@ export class RemoteRoom extends DurableObject<Env> {
     }
 
     private async handleShare(request: Request): Promise<Response> {
-        const SHARE_DATA_KEY = "shareData";
-        const SHARE_OWNER_KEY = "shareOwnerHash";
-        const SHARE_EXPIRY_KEY = "shareExpiresAt";
-        const SHARE_TTL_MS = 6 * 60 * 60 * 1000;
         const now = Date.now();
-        const revoked = await this.ctx.storage.get<boolean>(REVOKED_KEY);
-        const shareExpiresAt = await this.ctx.storage.get<number>(SHARE_EXPIRY_KEY);
-
-        if (revoked || (typeof shareExpiresAt === "number" && shareExpiresAt <= now)) {
-            if (request.method === "GET") return response(410, "This tracking link has expired.");
+        const readShare = async (store: DurableObjectStorage | DurableObjectTransaction) => ({
+            music: (await store.get(EXPIRY_KEY)) !== undefined || (await store.get(OWNER_HASH_KEY)) !== undefined,
+            revoked: await store.get<boolean>(REVOKED_KEY),
+            expiresAt: await store.get<number>(SHARE_EXPIRY_KEY),
+            ownerHash: await store.get<string>(SHARE_OWNER_KEY),
+        });
+        // Fast rejection for music IDs; repeat transactionally for every mutation
+        // to prevent races between initial music and tracking creation.
+        const initial = await readShare(this.ctx.storage);
+        if (initial.music) return response(409, "Room ID is reserved for music.");
+        if (initial.revoked || (typeof initial.expiresAt === "number" && initial.expiresAt <= now)) {
             if (request.method === "DELETE") return new Response(null, { status: 204 });
             return response(410, "This tracking link has expired.");
         }
 
         if (request.method === "GET") {
-            const payload = await this.ctx.storage.get<Record<string, unknown>>(SHARE_DATA_KEY);
-            if (!payload) return response(404, "Ride tracking not found.");
-            return new Response(JSON.stringify(payload), {
-                status: 200,
-                headers: {
-                    "Content-Type": "application/json; charset=utf-8",
-                    "Cache-Control": "no-store",
-                    "X-Content-Type-Options": "nosniff",
-                },
+            return this.ctx.storage.transaction(async (transaction) => {
+                const current = await readShare(transaction);
+                if (current.music) return response(409, "Room ID is reserved for music.");
+                if (current.revoked || (typeof current.expiresAt === "number" && current.expiresAt <= Date.now())) return response(410, "This tracking link has expired.");
+                const payload = await transaction.get<Record<string, unknown>>(SHARE_DATA_KEY);
+                if (!payload) return response(404, "Ride tracking not found.");
+                return new Response(JSON.stringify(payload), { status: 200, headers: {
+                    "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                } });
             });
         }
 
         const bearer = readBearer(request);
         if (!bearer) return response(401, "Share write authorization required.");
         const providedHash = await sha256Hex(bearer);
-        const storedHash = await this.ctx.storage.get<string>(SHARE_OWNER_KEY);
-
-        if (storedHash && !constantTimeEqual(providedHash, storedHash)) {
-            return response(403, "Invalid share authorization.");
-        }
-
         if (request.method === "DELETE") {
-            if (!storedHash) return response(404, "Ride tracking not found.");
-            await this.ctx.storage.delete([SHARE_DATA_KEY, SHARE_OWNER_KEY, SHARE_EXPIRY_KEY]);
-            await this.ctx.storage.put(REVOKED_KEY, true);
-            await this.ctx.storage.put(REVOKED_AT_KEY, now);
-            return new Response(null, { status: 204 });
+            return this.ctx.storage.transaction(async (transaction) => {
+                const current = await readShare(transaction);
+                if (current.music) return response(409, "Room ID is reserved for music.");
+                if (current.revoked || (typeof current.expiresAt === "number" && current.expiresAt <= Date.now())) return new Response(null, { status: 204 });
+                if (!current.ownerHash) return response(404, "Ride tracking not found.");
+                if (!constantTimeEqual(providedHash, current.ownerHash)) return response(403, "Invalid share authorization.");
+                await transaction.delete([SHARE_DATA_KEY, SHARE_OWNER_KEY, SHARE_EXPIRY_KEY]);
+                await transaction.put(REVOKED_KEY, true);
+                await transaction.put(REVOKED_AT_KEY, Date.now());
+                return new Response(null, { status: 204 });
+            });
         }
 
         if (request.method !== "PUT") return methodNotAllowed("GET, PUT, DELETE");
@@ -480,9 +527,17 @@ export class RemoteRoom extends DurableObject<Env> {
             routePoints,
         };
         const expiresAt = now + SHARE_TTL_MS;
-        await this.ctx.storage.put(SHARE_OWNER_KEY, providedHash);
-        await this.ctx.storage.put(SHARE_DATA_KEY, sanitized);
-        await this.ctx.storage.put(SHARE_EXPIRY_KEY, expiresAt);
+        const saved = await this.ctx.storage.transaction(async (transaction) => {
+            const current = await readShare(transaction);
+            if (current.music) return response(409, "Room ID is reserved for music.");
+            if (current.revoked || (typeof current.expiresAt === "number" && current.expiresAt <= Date.now())) return response(410, "This tracking link has expired.");
+            if (current.ownerHash && !constantTimeEqual(providedHash, current.ownerHash)) return response(403, "Invalid share authorization.");
+            await transaction.put(SHARE_OWNER_KEY, providedHash);
+            await transaction.put(SHARE_DATA_KEY, sanitized);
+            await transaction.put(SHARE_EXPIRY_KEY, expiresAt);
+            return null;
+        });
+        if (saved !== null) return saved;
         await this.ctx.storage.setAlarm(expiresAt);
 
         return new Response(JSON.stringify({ ok: true, active, expiresAt }), {
