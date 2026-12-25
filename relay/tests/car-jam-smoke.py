@@ -75,6 +75,7 @@ async def protocol_test():
     expiry = int(time.time()) + 3600
     assert (await http(f'/status/{room}'))[0] == 410
     t = await tablet(room, owner, expiry)
+    assert t.response.headers['X-Ride-Companion-Car-Jam'] == '1'
     attacker = token(secrets.token_bytes(32))
     for method in ('GET', 'PUT', 'DELETE'):
         status, _, _ = await http(f'/share/{room}', method, attacker, {'active': True} if method == 'PUT' else None)
@@ -122,7 +123,8 @@ async def protocol_test():
     print('Jam relay: capacity, directional forwarding, authenticated mode, host reconnect, guest reconnect, revocation PASS')
     # Legacy remains single-rider and older unmodeled clients keep their existing replacement behavior.
     room, owner = token(secrets.token_bytes(32)), token(secrets.token_bytes(32))
-    t = await tablet(room, owner, expiry, 'legacy'); first = await rider(room); second = await rider(room)
+    t = await tablet(room, owner, expiry, 'legacy'); assert t.response.headers.get('X-Ride-Companion-Car-Jam') is None
+    first = await rider(room); second = await rider(room)
     await first.wait_closed(); assert first.close_code == 4001
     await second.send(command); assert await receive(t) == command
     await http(f'/revoke/{room}', 'DELETE', owner)
@@ -244,7 +246,8 @@ async def browser_test(shared=True, color='dark'):
 
 
 async def main():
-    assert (await http('/health'))[0]==200
+    status, body, _ = await http('/health')
+    assert status==200 and json.loads(body)=={'status':'ok','capabilities':{'carJamVersion':1,'carJamMaxGuests':5}}
     if os.environ.get('CAR_JAM_SKIP_PROTOCOL') != '1':
         await protocol_test()
     await browser_test(shared=True,color='dark')

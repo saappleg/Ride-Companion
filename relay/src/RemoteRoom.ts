@@ -28,7 +28,9 @@ const SHARE_DATA_KEY = "shareData";
 const SHARE_OWNER_KEY = "shareOwnerHash";
 const SHARE_EXPIRY_KEY = "shareExpiresAt";
 const SHARE_TTL_MS = 6 * 60 * 60 * 1000;
-const MAX_JAM_GUESTS = 5;
+export const MAX_JAM_GUESTS = 5;
+export const CAR_JAM_CAPABILITY_VERSION = 1;
+export const CAR_JAM_UPGRADE_HEADER = "X-Ride-Companion-Car-Jam";
 const MIN_SESSION_TTL_MS = 5 * 60 * 1000;
 const MAX_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const TOMBSTONE_RETENTION_MS = 12 * 60 * 60 * 1000;
@@ -121,7 +123,15 @@ export class RemoteRoom extends DurableObject<Env> {
         };
         server.serializeAttachment(attachment);
         this.ctx.acceptWebSocket(server);
-        return new Response(null, { status: 101, webSocket: client });
+        return new Response(null, {
+            status: 101,
+            webSocket: client,
+            // Mode must be explicitly acknowledged on the actual upgraded room;
+            // a stale health response or rolled-back Worker is not sufficient.
+            headers: role === "tablet" && authorization.mode === "jam"
+                ? { [CAR_JAM_UPGRADE_HEADER]: String(CAR_JAM_CAPABILITY_VERSION) }
+                : undefined,
+        });
     }
 
     async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {

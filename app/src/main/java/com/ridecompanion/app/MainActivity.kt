@@ -1575,9 +1575,12 @@ class MainActivity : ComponentActivity() {
         PassengerMusicRemoteStatus.CONNECTED -> tr("Cellular music remote is ready.")
         PassengerMusicRemoteStatus.DISCONNECTED -> tr("Reconnecting to the music remote…")
         PassengerMusicRemoteStatus.SESSION_ENDED -> tr("This music remote has ended. Reset the passenger session to create a new QR.")
+        PassengerMusicRemoteStatus.JAM_UNAVAILABLE -> tr("Car Jam relay support could not be verified.")
     }
 
     private fun passengerMusicRemoteHintText(): String = when {
+        passengerMusicRemoteStatus == PassengerMusicRemoteStatus.JAM_UNAVAILABLE ->
+            tr("Ask your driver to renew the link or switch Car Jam off for a single-guest music remote.")
         passengerMusicRemoteStatus == PassengerMusicRemoteStatus.SESSION_ENDED ->
             tr("Reset the passenger session to start a fresh phone remote.")
         !playerConnected -> tr("Connect the phone to search and play music.")
@@ -6501,7 +6504,7 @@ class MainActivity : ComponentActivity() {
         ).apply { setPadding(0, 0, 0, 0) })
         setting("Passenger website apps", android.R.drawable.ic_menu_compass, websiteAppsCard)
         val jamCard = panel()
-        jamCard.addView(sectionHeading("Car Jam", "Let guests scan a QR and request music in their browser, without installing BitChord. Up to five guests share search and requests; playback stays in the car."))
+        jamCard.addView(sectionHeading("Car Jam", "Let guests scan a QR and request music in their browser, without installing BitChord. With a compatible relay, up to five guests share search and requests; playback stays in the car. If the relay is not verified, Car Jam stays off. Switch requests-only mode off to use the older single-guest remote."))
         val remoteEnabled = Switch(this).apply {
             text = tr("Enable browser music access")
             textSize = scaled(15f)

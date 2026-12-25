@@ -1,4 +1,4 @@
-import { RemoteRoom, type Env } from "./RemoteRoom";
+import { CAR_JAM_CAPABILITY_VERSION, MAX_JAM_GUESTS, RemoteRoom, type Env } from "./RemoteRoom";
 
 export { RemoteRoom };
 
@@ -11,7 +11,7 @@ export default {
 
         if (parts.length === 1 && parts[0] === "health") {
             if (request.method !== "GET") return methodNotAllowed("GET");
-            return jsonResponse(200, { status: "ok" });
+            return jsonResponse(200, { status: "ok", capabilities: { carJamVersion: CAR_JAM_CAPABILITY_VERSION, carJamMaxGuests: MAX_JAM_GUESTS } });
         }
         if (parts.length !== 2) return notFound();
 
