@@ -1,5 +1,12 @@
 # Changelog
 
+## Version 0.5.91
+
+- Adds optional Car Jam with QR guest joining and up to five browser guests on a compatible relay; older relays safely retain the legacy remote mode.
+- Redesigns mobile guest music search, result lists, now-playing and confirmed requests. Guests request songs without installing BitChord; the driver retains transport controls.
+- Preserves encrypted, expiring relay sessions, bounds requests, prevents duplicates and isolates music rooms from ride-tracking links.
+- Adds automated synthetic relay, browser and capability checks. Physical paired tablet/phone verification remains pending.
+
 ## Version 0.5.90
 
 - Automatically pulls the rider's first name (`passenger_name`) from active Steadlane bookings and syncs it with the **Follow your ride** panel to the passenger tablet on every ride.
