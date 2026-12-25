@@ -6,6 +6,7 @@ export interface Env {
 }
 
 type Role = "tablet" | "rider";
+type RoomMode = "legacy" | "jam";
 
 interface SocketAttachment {
     role: Role;
@@ -15,13 +16,15 @@ interface SocketAttachment {
 }
 
 type AuthorizationResult =
-    | { ok: true; expiresAt: number; created: boolean }
+    | { ok: true; expiresAt: number; created: boolean; mode: RoomMode }
     | { ok: false; status: 400 | 401 | 404 | 410; message: string };
 
 const EXPIRY_KEY = "expiresAt";
 const REVOKED_KEY = "revoked";
 const REVOKED_AT_KEY = "revokedAt";
 const OWNER_HASH_KEY = "ownerCapabilityHash";
+const ROOM_MODE_KEY = "musicRoomMode";
+const MAX_JAM_GUESTS = 5;
 const MIN_SESSION_TTL_MS = 5 * 60 * 1000;
 const MAX_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const TOMBSTONE_RETENTION_MS = 12 * 60 * 60 * 1000;
@@ -73,7 +76,11 @@ export class RemoteRoom extends DurableObject<Env> {
         const expirySeconds = role === "tablet" ? parseExpiry(url.searchParams.get("exp")) : null;
         if (role === "tablet" && expirySeconds == null) return response(400, "A valid session expiry is required.");
 
-        const authorization = await this.authorizeConnection(role, ownerCapability, expirySeconds);
+        const requestedMode = url.searchParams.get("mode");
+        if (role === "tablet" && requestedMode !== null && requestedMode !== "jam") {
+            return response(400, "Invalid room mode.");
+        }
+        const authorization = await this.authorizeConnection(role, ownerCapability, expirySeconds, requestedMode === "jam" ? "jam" : "legacy");
         if (!authorization.ok) {
             if (authorization.status === 410) await this.expireRoom();
             return response(authorization.status, authorization.message);
@@ -88,8 +95,14 @@ export class RemoteRoom extends DurableObject<Env> {
             return response(503, "Tablet is not connected.");
         }
 
-        for (const socket of sockets) {
-            if (attachmentRole(socket) === role) closeSocket(socket, 4001, "Replaced by a newer connection.");
+        // Only authenticated tablet creation can opt in. Old rooms keep one-rider semantics.
+        if (role === "rider" && authorization.mode === "jam") {
+            const activeRiders = sockets.filter((socket) => attachmentRole(socket) === "rider" && socket.readyState === WebSocket.OPEN);
+            if (activeRiders.length >= MAX_JAM_GUESTS) return response(429, "This Car Jam is full.");
+        } else {
+            for (const socket of sockets) {
+                if (attachmentRole(socket) === role) closeSocket(socket, 4001, "Replaced by a newer connection.");
+            }
         }
 
         const pair = new WebSocketPair();
@@ -149,10 +162,10 @@ export class RemoteRoom extends DurableObject<Env> {
         }
 
         const targetRole: Role = attachment.role === "tablet" ? "rider" : "tablet";
-        const target = this.ctx.getWebSockets().find((candidate) =>
+        const targets = this.ctx.getWebSockets().filter((candidate) =>
             attachmentRole(candidate) === targetRole && candidate.readyState === WebSocket.OPEN
         );
-        if (!target) {
+        if (targets.length === 0) {
             if (attachment.role === "tablet") return;
             closeSocket(socket, 1013, "Tablet is disconnected.");
             return;
@@ -160,7 +173,9 @@ export class RemoteRoom extends DurableObject<Env> {
 
         // The plaintext is never decoded here; this room relays only the
         // authenticated AES-GCM envelope between the tablet and rider.
-        target.send(envelopeText);
+        for (const target of targets) {
+            try { target.send(envelopeText); } catch { closeSocket(target, 1011, "Connection error."); }
+        }
     }
 
     async webSocketClose(
@@ -170,7 +185,7 @@ export class RemoteRoom extends DurableObject<Env> {
         _wasClean: boolean,
     ): Promise<void> {
         const attachment = socket.deserializeAttachment() as SocketAttachment | null;
-        if (attachment?.role === "tablet") {
+        if (attachment?.role === "tablet" && !this.ctx.getWebSockets().some((peer) => peer !== socket && attachmentRole(peer) === "tablet" && peer.readyState === WebSocket.OPEN)) {
             for (const peer of this.ctx.getWebSockets()) {
                 if (attachmentRole(peer) === "rider") closeSocket(peer, 1013, "Tablet disconnected.");
             }
@@ -182,7 +197,7 @@ export class RemoteRoom extends DurableObject<Env> {
     async webSocketError(socket: WebSocket): Promise<void> {
         const attachment = socket.deserializeAttachment() as SocketAttachment | null;
         closeSocket(socket, 1011, "Connection error.");
-        if (attachment?.role === "tablet") {
+        if (attachment?.role === "tablet" && !this.ctx.getWebSockets().some((peer) => peer !== socket && attachmentRole(peer) === "tablet" && peer.readyState === WebSocket.OPEN)) {
             for (const peer of this.ctx.getWebSockets()) {
                 if (attachmentRole(peer) === "rider") closeSocket(peer, 1013, "Tablet disconnected.");
             }
@@ -197,6 +212,7 @@ export class RemoteRoom extends DurableObject<Env> {
         role: Role,
         ownerCapability: string | null,
         expirySeconds: number | null,
+        requestedMode: RoomMode,
     ): Promise<AuthorizationResult> {
         const ownerHash = ownerCapability ? await sha256Hex(ownerCapability) : null;
         const now = Date.now();
@@ -205,6 +221,7 @@ export class RemoteRoom extends DurableObject<Env> {
             const revoked = (await transaction.get<boolean>(REVOKED_KEY)) ?? false;
             const expiresAt = await transaction.get<number>(EXPIRY_KEY);
             const savedOwnerHash = await transaction.get<string>(OWNER_HASH_KEY);
+            const mode = (await transaction.get<RoomMode>(ROOM_MODE_KEY)) === "jam" ? "jam" : "legacy";
 
             if (revoked) return { ok: false, status: 410, message: "Ride session has ended." };
             if (expiresAt !== undefined && expiresAt <= now) {
@@ -224,9 +241,10 @@ export class RemoteRoom extends DurableObject<Env> {
                 }
                 await transaction.put(EXPIRY_KEY, requestedExpiry);
                 await transaction.put(OWNER_HASH_KEY, ownerHash);
+                await transaction.put(ROOM_MODE_KEY, requestedMode);
                 await transaction.put(REVOKED_KEY, false);
                 await transaction.delete(REVOKED_AT_KEY);
-                return { ok: true, expiresAt: requestedExpiry, created: true };
+                return { ok: true, expiresAt: requestedExpiry, created: true, mode: requestedMode };
             }
 
             if (expiresAt === undefined || !savedOwnerHash) {
@@ -240,12 +258,13 @@ export class RemoteRoom extends DurableObject<Env> {
                 if (!ownerHash || !constantTimeEqual(ownerHash, savedOwnerHash)) {
                     return { ok: false, status: 401, message: "Tablet authorization failed." };
                 }
+                if (requestedMode !== mode) return { ok: false, status: 401, message: "Tablet session mode does not match." };
                 if (expirySeconds !== Math.floor(expiresAt / 1000)) {
                     return { ok: false, status: 401, message: "Tablet session expiry does not match." };
                 }
             }
 
-            return { ok: true, expiresAt, created: false };
+            return { ok: true, expiresAt, created: false, mode };
         });
     }
 
@@ -341,9 +360,12 @@ export class RemoteRoom extends DurableObject<Env> {
         const tabletConnected = this.ctx.getWebSockets().some((socket) =>
             attachmentRole(socket) === "tablet" && socket.readyState === WebSocket.OPEN
         );
-        return tabletConnected
-            ? response(200, "Ride session is active.")
-            : response(503, "The tablet is reconnecting.");
+        if (!tabletConnected) return response(503, "The tablet is reconnecting.");
+        if ((await this.ctx.storage.get<RoomMode>(ROOM_MODE_KEY)) === "jam" &&
+            this.ctx.getWebSockets().filter((socket) => attachmentRole(socket) === "rider" && socket.readyState === WebSocket.OPEN).length >= MAX_JAM_GUESTS) {
+            return response(429, "This Car Jam is full.");
+        }
+        return response(200, "Ride session is active.");
     }
 
     private async expireRoom(): Promise<void> {
@@ -360,6 +382,7 @@ export class RemoteRoom extends DurableObject<Env> {
             await this.ctx.storage.delete(OWNER_HASH_KEY);
             if (now >= revokedAt + TOMBSTONE_RETENTION_MS) {
                 await this.ctx.storage.delete(EXPIRY_KEY);
+                await this.ctx.storage.delete(ROOM_MODE_KEY);
                 await this.ctx.storage.delete(REVOKED_KEY);
                 await this.ctx.storage.delete(REVOKED_AT_KEY);
                 await this.ctx.storage.delete(OWNER_HASH_KEY);

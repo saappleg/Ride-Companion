@@ -36,6 +36,7 @@ internal enum class PassengerMusicRemoteStatus {
 internal class PassengerMusicRemoteClient(
     relayBaseUrl: String,
     private val onStatusChanged: (PassengerMusicRemoteStatus) -> Unit,
+    private val jamMode: Boolean = false,
     private val onPayload: (JSONObject) -> Unit,
 ) : Closeable {
     private val baseUrl = validateRelayBaseUrl(relayBaseUrl)
@@ -107,6 +108,7 @@ internal class PassengerMusicRemoteClient(
         return endpoint.newBuilder()
             .addPathSegment("r")
             .addPathSegment(newRoomId)
+            .apply { if (jamMode) addQueryParameter("mode", "jam") }
             .fragment("key=${encodeToken(newKey)}")
             .build()
             .toString()
@@ -190,6 +192,7 @@ internal class PassengerMusicRemoteClient(
             .addPathSegment("ws")
             .addPathSegment(room)
             .addQueryParameter("role", "tablet")
+            .apply { if (jamMode) addQueryParameter("mode", "jam") }
             .addQueryParameter("exp", expiresAtSeconds.toString())
             .build()
         val request = Request.Builder()
