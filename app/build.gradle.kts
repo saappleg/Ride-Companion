@@ -85,7 +85,7 @@ android {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.core:core-ktx:1.20.0")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.work:work-runtime:2.12.0")
     // Media3 provides the Android Auto library and playback interface used by BitChord.
