@@ -4,9 +4,17 @@ on:
   push:
     tags:
       - "v*"
+    branches:
+      - main
+    paths:
+      - ".github/release-request.json"
 
 permissions:
   contents: read
+
+concurrency:
+  group: ride-companion-signed-release
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -15,10 +23,29 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Check out tagged source
+      - name: Check out exact release source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve and validate release request
+        id: plan
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s scripts -p 'test_release_plan.py' -v
+          python3 scripts/release_plan.py resolve
+
+      - name: Check exact tag and existing release without writing
+        id: preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.plan.outputs.tag }}
+          RELEASE_SOURCE: ${{ steps.plan.outputs.source }}
+          ALLOW_CREATE: ${{ steps.plan.outputs.allow_create }}
+        run: python3 scripts/release_plan.py check --tag "$RELEASE_TAG" --source "$RELEASE_SOURCE" --allow-create "$ALLOW_CREATE"
 
       - name: Set up Java
+        if: steps.preflight.outputs.skip != 'true'
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -26,19 +53,26 @@ jobs:
           cache: gradle
 
       - name: Set up Android SDK
+        if: steps.preflight.outputs.skip != 'true'
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
 
       - name: Install Android 37.2 compile platform
+        if: steps.preflight.outputs.skip != 'true'
         run: sdkmanager --install "platforms;android-37.2" "build-tools;36.0.0"
 
       - name: Run unit tests, assemble, and lint
+        if: steps.preflight.outputs.skip != 'true'
         env:
           RIDE_COMPANION_MUSIC_RELAY_URL: ${{ vars.RIDE_COMPANION_MUSIC_RELAY_URL }}
         run: ./gradlew --no-daemon --stacktrace :app:build :app:testDebugUnitTest :app:lint
 
       - name: Build and verify both signed APKs
+        if: steps.preflight.outputs.skip != 'true'
         env:
           RIDE_COMPANION_MUSIC_RELAY_URL: ${{ vars.RIDE_COMPANION_MUSIC_RELAY_URL }}
+          RELEASE_TAG: ${{ steps.plan.outputs.tag }}
+          EXPECTED_VERSION_NAME: ${{ steps.plan.outputs.version_name }}
+          EXPECTED_VERSION_CODE: ${{ steps.plan.outputs.version_code }}
           ANDROID_SIGNING_KEYSTORE_PATH: ${{ runner.temp }}/ride-companion-5389.keystore
           ANDROID_SIGNING_KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
           ANDROID_SIGNING_ALT_KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_ALT_KEYSTORE_BASE64 }}
@@ -65,8 +99,8 @@ jobs:
             echo "::error::Set the RIDE_COMPANION_MUSIC_RELAY_URL Actions variable to the deployed HTTPS workers.dev origin."
             exit 1
           fi
-          if ! curl --fail --silent --show-error "$RIDE_COMPANION_MUSIC_RELAY_URL/health" | jq --exit-status '.status == "ok"' >/dev/null; then
-            echo "::error::The configured music relay health check failed. Deploy the relay before publishing the app release."
+          if ! curl --fail --silent --show-error "$RIDE_COMPANION_MUSIC_RELAY_URL/health" | jq --exit-status '.status == "ok" and .capabilities.carJamVersion == 1 and .capabilities.carJamMaxGuests == 5' >/dev/null; then
+            echo "::error::The configured music relay lacks the verified Car Jam capability. Deploy the compatible relay before publishing the app release."
             exit 1
           fi
 
@@ -98,8 +132,8 @@ jobs:
           test -s "$apk"
           version_name="$(jq -r '.elements[0].versionName' "$metadata")"
           version_code="$(jq -r '.elements[0].versionCode' "$metadata")"
-          if [ "$GITHUB_REF_NAME" != "v$version_name" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match APK version $version_name."
+          if [ "$RELEASE_TAG" != "v$version_name" ] || [ "$version_name" != "$EXPECTED_VERSION_NAME" ] || [ "$version_code" != "$EXPECTED_VERSION_CODE" ]; then
+            echo "::error::Resolved release tag/version does not match APK version metadata."
             exit 1
           fi
           case "$version_code" in
@@ -110,10 +144,16 @@ jobs:
             local candidate="$1"
             local expected_digest="$2"
             local signer_digest
+            local verify_report
             local package_line
             local package_prefix
 
-            signer_digest="$("$apksigner" verify --print-certs "$candidate" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ { print tolower($NF); exit }')"
+            verify_report="$("$apksigner" verify --verbose --print-certs "$candidate")"
+            if ! grep -Fxq 'Number of signers: 1' <<< "$verify_report"; then
+              echo "::error::Expected exactly one APK signer for $candidate."
+              exit 1
+            fi
+            signer_digest="$(awk -F': ' '/Signer #1 certificate SHA-256 digest:/ { print tolower($NF); exit }' <<< "$verify_report")"
             if [ "$signer_digest" != "$expected_digest" ]; then
               echo "::error::APK signer mismatch for $candidate (expected $expected_digest, received $signer_digest)."
               exit 1
@@ -128,6 +168,7 @@ jobs:
                 exit 1
                 ;;
             esac
+            printf 'Verified APK package/version %s/%s, signer SHA-256 %s\n' "$version_name" "$version_code" "$signer_digest"
           }
 
           verify_apk "$apk" "$primary_digest"
@@ -144,16 +185,36 @@ jobs:
           cp "$apk" "$alternate_asset"
           echo "version_name=$version_name" >> "$GITHUB_OUTPUT"
 
-      - name: Publish GitHub Release
+      - name: Create exact tag only after signed APK verification
+        if: steps.preflight.outputs.skip != 'true' && steps.apks.outcome == 'success'
+        id: tag
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.plan.outputs.tag }}
+          RELEASE_SOURCE: ${{ steps.plan.outputs.source }}
+          ALLOW_CREATE: ${{ steps.plan.outputs.allow_create }}
+        run: python3 scripts/release_plan.py tag --tag "$RELEASE_TAG" --source "$RELEASE_SOURCE" --allow-create "$ALLOW_CREATE"
+
+      - name: Publish GitHub Release without overwriting assets
+        if: steps.preflight.outputs.skip != 'true' && steps.tag.outputs.skip == 'false' && steps.apks.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.plan.outputs.tag }}
+          RELEASE_SOURCE: ${{ steps.plan.outputs.source }}
           VERSION_NAME: ${{ steps.apks.outputs.version_name }}
         run: |
+          set -euo pipefail
           asset_5389="$RUNNER_TEMP/app-release-5389603d33d0972a46fd9a89bead147668147d509268a79416693216f9e5593a.apk#Ride Companion APK (5389 signing key)"
           asset_0bc8="$RUNNER_TEMP/app-release-0bc826aa0617155349786f1b0669f8f1e9aaa0613456d21295a0cdfa469e9cde.apk#Ride Companion APK (0bc8 signing key)"
-          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "$asset_5389" "$asset_0bc8" --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" "$asset_5389" "$asset_0bc8" \
-              --repo "$GITHUB_REPOSITORY" --verify-tag --title "Ride Companion $VERSION_NAME" --generate-notes
-          fi
+          # Private draft until both verified APKs are uploaded; never clobber an existing release.
+          gh release create "$RELEASE_TAG" "$asset_5389" "$asset_0bc8" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --target "$RELEASE_SOURCE" --draft \
+            --title "Ride Companion $VERSION_NAME" --generate-notes
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,assets | jq -e \
+            --arg tag "$RELEASE_TAG" \
+            --arg first "$(basename "${asset_5389%%#*}")" \
+            --arg second "$(basename "${asset_0bc8%%#*}")" \
+            '.tagName == $tag and .isDraft == true and ([.assets[] | select(.size > 0) | .name] | index($first) != null and index($second) != null)'
+          python3 scripts/release_plan.py verify --tag "$RELEASE_TAG" --source "$RELEASE_SOURCE"
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,url | jq -e --arg tag "$RELEASE_TAG" '.tagName == $tag and .isDraft == false'
