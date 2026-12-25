@@ -17,13 +17,17 @@ interface SocketAttachment {
 
 type AuthorizationResult =
     | { ok: true; expiresAt: number; created: boolean; mode: RoomMode }
-    | { ok: false; status: 400 | 401 | 404 | 410; message: string };
+    | { ok: false; status: 400 | 401 | 404 | 409 | 410; message: string };
 
 const EXPIRY_KEY = "expiresAt";
 const REVOKED_KEY = "revoked";
 const REVOKED_AT_KEY = "revokedAt";
 const OWNER_HASH_KEY = "ownerCapabilityHash";
 const ROOM_MODE_KEY = "musicRoomMode";
+const SHARE_DATA_KEY = "shareData";
+const SHARE_OWNER_KEY = "shareOwnerHash";
+const SHARE_EXPIRY_KEY = "shareExpiresAt";
+const SHARE_TTL_MS = 6 * 60 * 60 * 1000;
 const MAX_JAM_GUESTS = 5;
 const MIN_SESSION_TTL_MS = 5 * 60 * 1000;
 const MAX_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
@@ -222,6 +226,14 @@ export class RemoteRoom extends DurableObject<Env> {
             const expiresAt = await transaction.get<number>(EXPIRY_KEY);
             const savedOwnerHash = await transaction.get<string>(OWNER_HASH_KEY);
             const mode = (await transaction.get<RoomMode>(ROOM_MODE_KEY)) === "jam" ? "jam" : "legacy";
+            // The public URL paths share the same Durable Object ID. A known
+            // music invitation must never become a writable tracking room.
+            // Check and claim the purpose within the same storage transaction.
+            if ((await transaction.get(SHARE_OWNER_KEY)) !== undefined ||
+                (await transaction.get(SHARE_DATA_KEY)) !== undefined ||
+                (await transaction.get(SHARE_EXPIRY_KEY)) !== undefined) {
+                return { ok: false, status: 409, message: "Room ID is reserved for ride tracking." };
+            }
 
             if (revoked) return { ok: false, status: 410, message: "Ride session has ended." };
             if (expiresAt !== undefined && expiresAt <= now) {
@@ -408,48 +420,50 @@ export class RemoteRoom extends DurableObject<Env> {
     }
 
     private async handleShare(request: Request): Promise<Response> {
-        const SHARE_DATA_KEY = "shareData";
-        const SHARE_OWNER_KEY = "shareOwnerHash";
-        const SHARE_EXPIRY_KEY = "shareExpiresAt";
-        const SHARE_TTL_MS = 6 * 60 * 60 * 1000;
         const now = Date.now();
-        const revoked = await this.ctx.storage.get<boolean>(REVOKED_KEY);
-        const shareExpiresAt = await this.ctx.storage.get<number>(SHARE_EXPIRY_KEY);
-
-        if (revoked || (typeof shareExpiresAt === "number" && shareExpiresAt <= now)) {
-            if (request.method === "GET") return response(410, "This tracking link has expired.");
+        const readShare = async (store: DurableObjectStorage | DurableObjectTransaction) => ({
+            music: (await store.get(EXPIRY_KEY)) !== undefined || (await store.get(OWNER_HASH_KEY)) !== undefined,
+            revoked: await store.get<boolean>(REVOKED_KEY),
+            expiresAt: await store.get<number>(SHARE_EXPIRY_KEY),
+            ownerHash: await store.get<string>(SHARE_OWNER_KEY),
+        });
+        // Fast rejection for music IDs; repeat transactionally for every mutation
+        // to prevent races between initial music and tracking creation.
+        const initial = await readShare(this.ctx.storage);
+        if (initial.music) return response(409, "Room ID is reserved for music.");
+        if (initial.revoked || (typeof initial.expiresAt === "number" && initial.expiresAt <= now)) {
             if (request.method === "DELETE") return new Response(null, { status: 204 });
             return response(410, "This tracking link has expired.");
         }
 
         if (request.method === "GET") {
-            const payload = await this.ctx.storage.get<Record<string, unknown>>(SHARE_DATA_KEY);
-            if (!payload) return response(404, "Ride tracking not found.");
-            return new Response(JSON.stringify(payload), {
-                status: 200,
-                headers: {
-                    "Content-Type": "application/json; charset=utf-8",
-                    "Cache-Control": "no-store",
-                    "X-Content-Type-Options": "nosniff",
-                },
+            return this.ctx.storage.transaction(async (transaction) => {
+                const current = await readShare(transaction);
+                if (current.music) return response(409, "Room ID is reserved for music.");
+                if (current.revoked || (typeof current.expiresAt === "number" && current.expiresAt <= Date.now())) return response(410, "This tracking link has expired.");
+                const payload = await transaction.get<Record<string, unknown>>(SHARE_DATA_KEY);
+                if (!payload) return response(404, "Ride tracking not found.");
+                return new Response(JSON.stringify(payload), { status: 200, headers: {
+                    "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                } });
             });
         }
 
         const bearer = readBearer(request);
         if (!bearer) return response(401, "Share write authorization required.");
         const providedHash = await sha256Hex(bearer);
-        const storedHash = await this.ctx.storage.get<string>(SHARE_OWNER_KEY);
-
-        if (storedHash && !constantTimeEqual(providedHash, storedHash)) {
-            return response(403, "Invalid share authorization.");
-        }
-
         if (request.method === "DELETE") {
-            if (!storedHash) return response(404, "Ride tracking not found.");
-            await this.ctx.storage.delete([SHARE_DATA_KEY, SHARE_OWNER_KEY, SHARE_EXPIRY_KEY]);
-            await this.ctx.storage.put(REVOKED_KEY, true);
-            await this.ctx.storage.put(REVOKED_AT_KEY, now);
-            return new Response(null, { status: 204 });
+            return this.ctx.storage.transaction(async (transaction) => {
+                const current = await readShare(transaction);
+                if (current.music) return response(409, "Room ID is reserved for music.");
+                if (current.revoked || (typeof current.expiresAt === "number" && current.expiresAt <= Date.now())) return new Response(null, { status: 204 });
+                if (!current.ownerHash) return response(404, "Ride tracking not found.");
+                if (!constantTimeEqual(providedHash, current.ownerHash)) return response(403, "Invalid share authorization.");
+                await transaction.delete([SHARE_DATA_KEY, SHARE_OWNER_KEY, SHARE_EXPIRY_KEY]);
+                await transaction.put(REVOKED_KEY, true);
+                await transaction.put(REVOKED_AT_KEY, Date.now());
+                return new Response(null, { status: 204 });
+            });
         }
 
         if (request.method !== "PUT") return methodNotAllowed("GET, PUT, DELETE");
@@ -503,9 +517,17 @@ export class RemoteRoom extends DurableObject<Env> {
             routePoints,
         };
         const expiresAt = now + SHARE_TTL_MS;
-        await this.ctx.storage.put(SHARE_OWNER_KEY, providedHash);
-        await this.ctx.storage.put(SHARE_DATA_KEY, sanitized);
-        await this.ctx.storage.put(SHARE_EXPIRY_KEY, expiresAt);
+        const saved = await this.ctx.storage.transaction(async (transaction) => {
+            const current = await readShare(transaction);
+            if (current.music) return response(409, "Room ID is reserved for music.");
+            if (current.revoked || (typeof current.expiresAt === "number" && current.expiresAt <= Date.now())) return response(410, "This tracking link has expired.");
+            if (current.ownerHash && !constantTimeEqual(providedHash, current.ownerHash)) return response(403, "Invalid share authorization.");
+            await transaction.put(SHARE_OWNER_KEY, providedHash);
+            await transaction.put(SHARE_DATA_KEY, sanitized);
+            await transaction.put(SHARE_EXPIRY_KEY, expiresAt);
+            return null;
+        });
+        if (saved !== null) return saved;
         await this.ctx.storage.setAlarm(expiresAt);
 
         return new Response(JSON.stringify({ ok: true, active, expiresAt }), {

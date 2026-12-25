@@ -1685,7 +1685,17 @@ class MainActivity : ComponentActivity() {
             )
         val serializedState = state.toString()
         if (!force && serializedState == lastPassengerMusicRemoteState) return
-        if (client.send(state)) lastPassengerMusicRemoteState = serializedState
+        if (client.send(state)) {
+            lastPassengerMusicRemoteState = serializedState
+        } else if (carJamMode) {
+            // Confirmed request history must never be lost because artwork pushes
+            // the encrypted envelope over its bound. Retrying a state is idempotent.
+            val payload = state.optJSONObject("payload") ?: return
+            payload.optJSONObject("nowPlaying")?.remove("artwork")
+            val items = payload.optJSONArray("items")
+            if (items != null) for (index in 0 until items.length()) items.optJSONObject(index)?.remove("artwork")
+            if (client.send(state)) lastPassengerMusicRemoteState = serializedState
+        }
     }
 
     private fun handlePassengerMusicRemotePayload(payload: JSONObject) {
@@ -1817,11 +1827,11 @@ class MainActivity : ComponentActivity() {
                     return
                 }
                 if (carJamMode) {
-                    if (id.length > 512) {
+                    if (id.toByteArray(Charsets.UTF_8).size > 512) {
                         sendPassengerMusicRemoteAck(commandId, false, "This song cannot be requested from a browser.")
                         return
                     }
-                    val request = CarJamPolicy.Request(id, item.optString("title").take(MAX_REMOTE_TEXT_CHARS), item.optString("subtitle").take(MAX_REMOTE_SUBTITLE_CHARS))
+                    val request = CarJamPolicy.Request(id, item.optString("title").take(120), item.optString("subtitle").take(120))
                     val rejection = carJamPolicy.beginRequest(request)
                     if (rejection != null) {
                         sendPassengerMusicRemoteAck(commandId, false, rejection)
@@ -5599,6 +5609,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun browseHome() {
+        carJamSearchActive = false
         if (!playerConnected) return Toast.makeText(this, tr("Music is unavailable right now."), Toast.LENGTH_SHORT).show()
         expressiveMusicSearchError = null
         expressiveMusicMessage = null
@@ -5630,6 +5641,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun searchMusic(queryOverride: String? = null, rememberSearch: Boolean = true) {
+        // A separate tablet-local search is not part of the current guest search.
+        if (carJamMode && rememberSearch) carJamSearchActive = false
         val rawQuery = queryOverride?.trim().orEmpty().ifBlank { searchField?.text?.toString()?.trim().orEmpty() }
         val query = rawQuery.replace(Regex("\\s+"), " ").take(MAX_MUSIC_SEARCH_LENGTH)
         if (query.isBlank()) return Toast.makeText(this, tr("Enter a song, artist, album, or playlist."), Toast.LENGTH_SHORT).show()

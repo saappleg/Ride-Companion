@@ -56,6 +56,11 @@
     h1 { margin:0; font-size:clamp(2rem,9vw,3.2rem); font-weight:810; letter-spacing:-.055em; line-height:1.04; }
     h2 { margin:0; font-size:1.13rem; letter-spacing:-.025em; line-height:1.25; }
     .intro { font-size:.95rem;margin:10px 0 18px;max-width:48ch; }
+    .hero.has-results { padding-top:16px; padding-bottom:15px; }
+    .hero.has-results h1 { font-size:clamp(1.6rem,6vw,2.2rem); letter-spacing:-.04em; margin-bottom:13px; }
+    .hero.has-results .eyebrow, .hero.has-results .intro { display:none; }
+    .hero.has-results .category-label { margin-top:9px; }
+    .hero.has-results .shared-note { margin-top:8px; }
     form { display:grid; gap:7px; }
     label { font-size:.79rem;font-weight:720; }
     .search-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px; align-items:center; padding:5px 5px 5px 13px; background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:17px; }
@@ -66,6 +71,7 @@
     #search-button { min-width:72px; padding:8px 13px; border:none; border-radius:12px; background:var(--accent);color:var(--accent-ink); }
     .category-label { margin:15px 0 6px; font-size:.78rem; font-weight:680; }
     .categories { display:flex; flex-wrap:wrap; gap:6px; }
+    @media (min-width:355px) { .categories { flex-wrap:nowrap; } .categories .category-button { flex:1 1 auto; min-width:0; padding:7px 7px; font-size:.78rem; } }
     .category-button { min-height:44px;padding:8px 13px;border-radius:999px;font-size:.82rem; border-color:color-mix(in srgb,var(--hero-ink) 23%,transparent); color:var(--hero-ink); }
     .category-button[aria-pressed="true"] { border-color:transparent;background:var(--hero-ink);color:var(--hero); }
     .shared-note { margin:10px 0 0; font-size:.76rem; line-height:1.48; color:var(--hero-ink); }
@@ -175,7 +181,7 @@
       };
       const COPY = {
         en: {
-          jamTitle: 'Car Jam', jamIntro: 'Find something you love and add it to the ride’s music.', jamSearch: 'Your next song', jamHelp: 'Search and request music. Playback stays on the host device.', sharedSearch: 'This search is shared with everyone in this Jam. No account or app needed.', privateSearch: 'Your search is private to this session. No account or app needed.', requestsHeading: 'Added this ride', requestsHelp: 'Confirmed requests, not the order of playback.', request: '+ Request', requested: '✓ Added', requesting: 'Sending…', back: 'Back', jamChoose: 'Choose a song to request or browse a collection.', jamConnected: 'Jam connected', searchAbove: 'Find a song above.',
+          jamTitle: 'Car Jam', remoteTitle: 'Remote Jam', remoteIntro: 'Find something you love and add it to the host’s music.', remoteRequests: 'Added this Jam', jamIntro: 'Find something you love and add it to the ride’s music.', jamSearch: 'Your next song', jamHelp: 'Search and request music. Playback stays on the host device.', sharedSearch: 'This search is shared with everyone in this Jam. No account or app needed.', privateSearch: 'Your search is private to this session. No account or app needed.', requestsHeading: 'Added this ride', requestsHelp: 'Confirmed requests, not the order of playback.', request: '+ Request', requested: '✓ Added', requesting: 'Sending…', back: 'Back', jamChoose: 'Choose a song to request or browse a collection.', jamConnected: 'Jam connected', searchAbove: 'Find a song above.',
           title: 'Music remote', intro: 'Search music on the in-car player and choose what to play.',
           full: 'Jam full · retrying', connected: 'Connected to the player', waiting: 'Waiting for the player…', disconnected: 'Connection lost. Reconnecting…',
           linkError: 'This music remote could not connect. Check the connection and scan the ride QR again.',
@@ -202,7 +208,7 @@
           artworkAlt: 'Album artwork',
         },
         es: {
-          jamTitle: 'Car Jam', jamIntro: 'Encuentra algo que te guste y añádelo a la música del viaje.', jamSearch: 'Tu próxima canción', jamHelp: 'Busca y solicita música. La reproducción queda en el dispositivo anfitrión.', sharedSearch: 'La búsqueda es compartida por todos en este Jam. No necesitas una cuenta ni una aplicación.', privateSearch: 'Tu búsqueda es privada para esta sesión. No necesitas una cuenta ni una aplicación.', requestsHeading: 'Añadidas este viaje', requestsHelp: 'Solicitudes confirmadas, no el orden de reproducción.', request: '+ Pedir', requested: '✓ Añadida', requesting: 'Enviando…', back: 'Atrás', jamChoose: 'Elige una canción o explora una colección.', jamConnected: 'Jam conectado', searchAbove: 'Busca una canción arriba.',
+          jamTitle: 'Car Jam', remoteTitle: 'Jam remoto', remoteIntro: 'Encuentra algo que te guste y añádelo a la música del anfitrión.', remoteRequests: 'Añadidas a este Jam', jamIntro: 'Encuentra algo que te guste y añádelo a la música del viaje.', jamSearch: 'Tu próxima canción', jamHelp: 'Busca y solicita música. La reproducción queda en el dispositivo anfitrión.', sharedSearch: 'La búsqueda es compartida por todos en este Jam. No necesitas una cuenta ni una aplicación.', privateSearch: 'Tu búsqueda es privada para esta sesión. No necesitas una cuenta ni una aplicación.', requestsHeading: 'Añadidas este viaje', requestsHelp: 'Solicitudes confirmadas, no el orden de reproducción.', request: '+ Pedir', requested: '✓ Añadida', requesting: 'Enviando…', back: 'Atrás', jamChoose: 'Elige una canción o explora una colección.', jamConnected: 'Jam conectado', searchAbove: 'Busca una canción arriba.',
           title: 'Control de música', intro: 'Busca música en el reproductor del vehículo y elige qué escuchar.',
           full: 'Jam lleno · reintentando', connected: 'Conectado al reproductor', waiting: 'Esperando al reproductor…', disconnected: 'Conexión perdida. Reconectando…',
           linkError: 'No se pudo conectar el control de música. Revisa la conexión y vuelve a escanear el código QR del viaje.',
@@ -264,11 +270,13 @@
       let currentCategory = 'all';
       let queryWasEdited = false;
       let expectedQuery = null;
+      let expectedSearchTimer = null;
       let optimisticLoading = false;
       let optimisticLoadingKey = 'searching';
       let lastResultsSignature = '';
       let lastNowPlayingSignature = '';
       let feedbackTimer = null;
+      let feedbackAction = "";
       const pendingCommands = new Map();
       const categoryButtons = new Map();
 
@@ -292,14 +300,16 @@
       function applyLanguage() {
         document.documentElement.lang = language === 'es' ? 'es' : 'en';
         document.body.classList.toggle('jam', jamMode);
-        document.title = `Ride Companion · ${t(jamMode ? 'jamTitle' : 'title')}`;
-        setText(elements.title, t(jamMode ? 'jamTitle' : 'title'));
-        setText(elements.intro, t(jamMode ? 'jamIntro' : 'intro'));
+        const remoteJam = jamMode && ((currentState && currentState.sharedSearch === false) || new URLSearchParams(window.location.search).get('kind') === 'remote');
+        const headingKey = jamMode ? (remoteJam ? 'remoteTitle' : 'jamTitle') : 'title';
+        document.title = `Ride Companion · ${t(headingKey)}`;
+        setText(elements.title, t(headingKey));
+        setText(elements.intro, t(jamMode ? (remoteJam ? 'remoteIntro' : 'jamIntro') : 'intro'));
         elements.sharedNote.hidden = !jamMode;
         setText(elements.sharedNote, t(currentState && currentState.sharedSearch === false ? 'privateSearch' : 'sharedSearch'));
         elements.transport.hidden = jamMode || !currentState;
         setText(elements.back, t('back'));
-        setText(elements.requestHeading, t('requestsHeading'));
+        setText(elements.requestHeading, t(remoteJam ? 'remoteRequests' : 'requestsHeading'));
         setText(elements.requestHelp, t('requestsHelp'));
         setText(elements.nowHeading, t('nowPlaying'));
         setText(elements.searchHeading, t(jamMode ? 'jamSearch' : 'searchHeading'));
@@ -373,7 +383,7 @@
         }
         const hasContent = Boolean(elements.query.value.trim());
         elements.query.disabled = !socketIsOpen;
-        elements.searchButton.disabled = !canControl() || !hasContent;
+        elements.searchButton.disabled = !canControl() || !hasContent || expectedQuery !== null;
         renderCategories();
         renderResults();
         renderRequests();
@@ -595,7 +605,8 @@
         }
       }
 
-      function showFeedback(message, isError = false) {
+      function showFeedback(message, isError = false, action = '') {
+        feedbackAction = action;
         setText(elements.feedback, message);
         elements.feedback.dataset.kind = isError ? 'error' : '';
         clearTimeout(feedbackTimer);
@@ -613,9 +624,10 @@
           const stateQuery = text(payload.query, MAX_QUERY_LENGTH);
           if (expectedQuery !== null) {
             if (stateQuery.trim().toLowerCase() === expectedQuery.trim().toLowerCase()) {
-              elements.query.value = stateQuery;
+              if (!queryWasEdited) elements.query.value = stateQuery;
               expectedQuery = null;
-              queryWasEdited = false;
+              clearTimeout(expectedSearchTimer);
+              expectedSearchTimer = null;
               optimisticLoading = false;
             }
           } else if (!queryWasEdited && document.activeElement !== elements.query) {
@@ -623,8 +635,10 @@
           }
         }
         if (!payload.loading && (!expectedQuery || payload.error)) optimisticLoading = false;
-        if (payload.error && !payload.loading) expectedQuery = null;
+        if (payload.error && !payload.loading) clearExpectedSearch();
         if (!optimisticLoading) optimisticLoadingKey = 'searching';
+        document.querySelector('.hero').classList.toggle('has-results', Boolean(text(payload.query, MAX_QUERY_LENGTH).trim()) || Boolean(payload.loading));
+        if (!payload.loading && !optimisticLoading && ['search','category','more','browse','browseback'].includes(feedbackAction) && elements.feedback.dataset.kind !== 'error') showFeedback('');
         applyLanguage();
         renderCategories();
         renderConnection();
@@ -677,6 +691,12 @@
         return JSON.parse(new TextDecoder().decode(plaintext));
       }
 
+      function clearExpectedSearch() {
+        expectedQuery = null;
+        clearTimeout(expectedSearchTimer);
+        expectedSearchTimer = null;
+      }
+
       function settlePendingAsFailed(message) {
         const hadPending = pendingCommands.size > 0;
         const hadPendingSearch = Array.from(pendingCommands.values()).some((pending) => pending.action === 'search');
@@ -684,8 +704,8 @@
           clearTimeout(pending.timer);
           pendingCommands.delete(id);
         }
-        if (hadPendingSearch) {
-          expectedQuery = null;
+        if (hadPendingSearch || expectedQuery !== null) {
+          clearExpectedSearch();
           optimisticLoading = false;
           optimisticLoadingKey = 'searching';
         }
@@ -698,9 +718,9 @@
         if (!canControl() || !socket || socket.readyState !== WebSocket.OPEN) {
           optimisticLoading = false;
           optimisticLoadingKey = 'searching';
-          expectedQuery = null;
+          clearExpectedSearch();
           lastResultsSignature = '';
-          renderResults();
+          renderConnection();
           showFeedback(t('notReady'), true);
           return false;
         }
@@ -712,16 +732,16 @@
           if (!pending) return;
           pendingCommands.delete(id);
           if (pending.action === 'search') {
-            expectedQuery = null;
+            clearExpectedSearch();
             optimisticLoading = false;
             optimisticLoadingKey = 'searching';
           }
           lastResultsSignature = '';
-          renderResults();
+          renderConnection();
           showFeedback(t('commandTimeout'), true);
         }, COMMAND_TIMEOUT_MS);
         pendingCommands.set(id, { action, targetId, timer });
-        if (pendingMessage) showFeedback(pendingMessage);
+        if (pendingMessage) showFeedback(pendingMessage, false, action);
         renderResults();
         const activeSocket = socket;
         try {
@@ -730,12 +750,12 @@
             clearTimeout(timer);
             pendingCommands.delete(id);
             if (action === 'search') {
-              expectedQuery = null;
+              clearExpectedSearch();
               optimisticLoading = false;
               optimisticLoadingKey = 'searching';
             }
             lastResultsSignature = '';
-            renderResults();
+            renderConnection();
             showFeedback(t('sendFailed'), true);
             return false;
           }
@@ -745,12 +765,12 @@
           clearTimeout(timer);
           pendingCommands.delete(id);
           if (action === 'search') {
-            expectedQuery = null;
+            clearExpectedSearch();
             optimisticLoading = false;
             optimisticLoadingKey = 'searching';
           }
           lastResultsSignature = '';
-          renderResults();
+          renderConnection();
           showFeedback(t('sendFailed'), true);
           return false;
         }
@@ -767,21 +787,16 @@
         if (!pending) return;
         clearTimeout(pending.timer);
         pendingCommands.delete(message.id);
-        if (pending.action === 'search' && message.ok && expectedQuery && currentState &&
-            text(currentState.query, MAX_QUERY_LENGTH).trim().toLowerCase() !== expectedQuery.trim().toLowerCase()) {
-          expectedQuery = null;
-          optimisticLoading = Boolean(currentState.loading);
-        }
         if (pending.action === 'search' && !message.ok) {
-          expectedQuery = null;
+          clearExpectedSearch();
           optimisticLoading = false;
         }
         if (!optimisticLoading) optimisticLoadingKey = 'searching';
         lastResultsSignature = '';
-        renderResults();
+        renderConnection();
         const ackMessage = text(message.message, 500);
         if (message.ok) {
-          if (ackMessage) showFeedback(ackMessage);
+          if (ackMessage && (pending.action === 'queue' || pending.action === 'play' || !['search','category','more','browse','browseback'].includes(pending.action))) showFeedback(ackMessage, false, pending.action);
         } else {
           showFeedback(ackMessage || t('commandFailed'), true);
         }
@@ -879,14 +894,14 @@
           renderConnection();
           requestSnapshot(activeSocket);
         });
-        activeSocket.addEventListener('message', async (event) => {
-          if (socket !== activeSocket) return;
-          try {
+        let incoming = Promise.resolve();
+        activeSocket.addEventListener('message', (event) => {
+          // WebSocket order is authoritative. Preserve it across async decryption.
+          incoming = incoming.then(async () => {
+            if (socket !== activeSocket) return;
             const message = await decryptFrame(event.data);
             if (socket === activeSocket) handleMessage(message);
-          } catch (_) {
-            if (socket === activeSocket) showFeedback(t('commandFailed'), true);
-          }
+          }).catch(() => { if (socket === activeSocket) showFeedback(t('commandFailed'), true); });
         });
         activeSocket.addEventListener('error', () => {
           if (socket === activeSocket) renderConnection();
@@ -924,13 +939,24 @@
           elements.query.focus();
           return;
         }
+        if (expectedQuery !== null) return;
         elements.query.value = normalized;
         queryWasEdited = false;
         expectedQuery = normalized;
+        expectedSearchTimer = setTimeout(() => {
+          if (expectedQuery === null) return;
+          clearExpectedSearch();
+          if (currentState) currentState = {...currentState, items: [], query: '', hasMore:false};
+          optimisticLoading = false;
+          optimisticLoadingKey = 'searching';
+          lastResultsSignature = '';
+          showFeedback(t('commandTimeout'), true);
+          renderConnection();
+        }, COMMAND_TIMEOUT_MS);
         optimisticLoading = true;
         optimisticLoadingKey = 'searching';
         lastResultsSignature = '';
-        renderResults();
+        renderConnection();
         sendCommand('search', { query: normalized, category: currentCategory, offset: 0 }, t('searchSent'));
       }
 
@@ -1016,7 +1042,7 @@
         });
         elements.query.addEventListener('input', () => {
           queryWasEdited = true;
-          elements.searchButton.disabled = !canControl() || !elements.query.value.trim();
+          elements.searchButton.disabled = !canControl() || !elements.query.value.trim() || expectedQuery !== null;
         });
         elements.previous.addEventListener('click', () => sendCommand('previous', {}, t('previousSent')));
         elements.toggle.addEventListener('click', () => sendCommand('toggle', {}, t('toggleSent')));

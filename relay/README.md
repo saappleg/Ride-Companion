@@ -2,7 +2,7 @@
 
 This Worker provides the internet path for the passenger phone remote. The tablet creates a short-lived room, displays its HTTPS link as a QR code, and keeps an outbound WebSocket open while Ride Companion is in use. The passenger page connects over cellular; encrypted commands and state travel through the relay to the tablet, which forwards supported music actions through the existing paired phone bridge to BitChord.
 
-The relay does not call BitChord, Uber, Lyft, or any music provider. It forwards encrypted messages only. It does not store search terms, track metadata, artwork, rider names, or playback state.
+The relay does not call BitChord, Uber, Lyft, or any music provider. Music and tracking room IDs are mutually exclusive, even when a guest knows the music room path; neither API may repurpose the other’s active room. It forwards encrypted messages only. It does not store search terms, track metadata, artwork, rider names, or playback state.
 
 ## Session protocol
 
@@ -45,12 +45,12 @@ Wrangler provides local Durable Object and static-asset emulation. In local deve
 The local-only Car Jam smoke fixture exercises the real Worker/Python WebSocket connection and Chromium guest UX using synthetic metadata (no playback or provider calls). Run it against the loopback Wrangler server only:
 
 ```bash
-python -m pip install websockets cryptography playwright pillow
+python -m pip install -r tests/requirements.txt
 python -m playwright install chromium
 CAR_JAM_TEST_URL=http://127.0.0.1:8787 python tests/car-jam-smoke.py
 ```
 
-`CAR_JAM_SCREENSHOTS` chooses the screenshot directory. The fixture checks legacy and multi-guest mode, five-guest capacity, directional encrypted forwarding, authenticated mode, host and rider reconnect, revocation, mobile keyboard/search, confirmed requests, and light/dark layouts. The tablet's actual Android/BLE queue callback still needs a paired-device test with a permitted media fixture.
+`CAR_JAM_SCREENSHOTS` chooses the screenshot directory. The fixture checks legacy and multi-guest mode, five-guest capacity, directional encrypted forwarding, authenticated mode, host and rider reconnect, revocation, mobile keyboard/search, confirmed requests, and light/dark layouts. The Android CI Worker job runs it locally and captures synthetic screenshots; no deployment credentials are used. The tablet's actual Android/BLE queue callback still needs a paired-device test with a permitted media fixture.
 
 ## GitHub deployment
 
