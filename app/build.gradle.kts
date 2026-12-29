@@ -90,7 +90,7 @@ dependencies {
     implementation("androidx.work:work-runtime:2.12.0")
     // Media3 provides the Android Auto library and playback interface used by BitChord.
     implementation("androidx.media3:media3-session:1.11.1")
-    implementation("com.google.zxing:core:3.5.4")
+    implementation("com.google.zxing:core:3.6.0")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
 
     val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
