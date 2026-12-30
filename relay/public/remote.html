@@ -277,6 +277,39 @@
       let socketIsOpen = false;
       let hasTriedConnect = false;
       let reconnectTimer = null;
+      let lastRelayFrame = 0;
+      let probeStarted = 0;
+      let openingAt = 0;
+
+      function recoverLink(wake = false) {
+        if (sessionEnded || !navigator.onLine || document.hidden || !cryptoKey) return;
+        const now = Date.now();
+        const old = socket;
+        if (old && old.readyState === WebSocket.OPEN) {
+          if (!probeStarted && (wake || now - lastRelayFrame > 65000)) {
+            probeStarted = now;
+            socketIsOpen = false;
+            renderConnection();
+            requestSnapshot(old);
+            return;
+          }
+          if (!probeStarted || now - probeStarted < 15000) return;
+        } else if (old && old.readyState === WebSocket.CONNECTING && now - openingAt < 18000) return;
+        else if (connectingToRoom && now - openingAt < 15000) return;
+        else if (!wake && reconnectTimer) return;
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+        connectAttemptGeneration++;
+        connectingToRoom = false;
+        socket = null;
+        socketIsOpen = false;
+        probeStarted = 0;
+        currentState = null;
+        if (old && old.readyState !== WebSocket.CLOSED) old.close(1000, 'Refresh link');
+        settlePendingAsFailed(t('disconnected'));
+        renderConnection();
+        connectSocket();
+      }
       let reconnectAttempt = 0;
       let connectingToRoom = false;
       let roomFull = false;
@@ -913,6 +946,9 @@
         if (oldSocket && oldSocket.readyState !== WebSocket.CLOSED) {
           oldSocket.close(1000, 'Ride session ended');
         }
+        renderConnection();
+        renderNowPlaying();
+        elements.query.value = '';
         showInitialError(t('sessionEnded'));
       }
 
@@ -924,6 +960,7 @@
           scheduleReconnect();
           return;
         }
+        openingAt = Date.now();
         const attempt = ++connectAttemptGeneration;
         connectingToRoom = true;
         hasTriedConnect = true;
@@ -973,9 +1010,12 @@
         }
         connectingToRoom = false;
         socket = activeSocket;
+        openingAt = Date.now();
         activeSocket.addEventListener('open', () => {
           if (socket !== activeSocket) return;
           socketIsOpen = true;
+          currentState = null;
+          lastRelayFrame = probeStarted = Date.now();
           reconnectAttempt = 0;
           renderConnection();
           requestSnapshot(activeSocket);
@@ -986,7 +1026,14 @@
           incoming = incoming.then(async () => {
             if (socket !== activeSocket) return;
             const message = await decryptFrame(event.data);
-            if (socket === activeSocket) handleMessage(message);
+            if (socket === activeSocket && message) {
+              lastRelayFrame = Date.now();
+              if (message.type === 'state') {
+                probeStarted = 0;
+                socketIsOpen = true;
+              }
+              handleMessage(message);
+            }
           }).catch(() => { if (socket === activeSocket) showFeedback(t('commandFailed'), true); });
         });
         activeSocket.addEventListener('error', () => {
@@ -1148,17 +1195,14 @@
         elements.next.addEventListener('click', () => sendCommand('next', {}, t('nextSent')));
         elements.more.addEventListener('click', chooseMore);
         elements.back.addEventListener('click', () => sendCommand('browseback', {}, t('backSent')));
-        window.addEventListener('online', () => {
-          if (sessionEnded) return;
-          if (reconnectTimer) clearTimeout(reconnectTimer);
-          reconnectTimer = null;
-          if (socket && socket.readyState === WebSocket.CLOSED) socket = null;
-          if (socket && socket.readyState === WebSocket.OPEN) {
-            socketIsOpen = true;
-            renderConnection();
-          } else if (!socket || socket.readyState === WebSocket.CLOSED) connectSocket();
+        window.addEventListener('online', () => recoverLink(true));
+        window.addEventListener('pageshow', event => { if (event.persisted) recoverLink(true); });
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden) recoverLink(true);
         });
+        setInterval(() => recoverLink(), 5000);
         window.addEventListener('offline', () => {
+          probeStarted = 0;
           socketIsOpen = false;
           renderConnection();
         });

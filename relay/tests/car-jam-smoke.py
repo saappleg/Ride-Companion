@@ -111,6 +111,13 @@ async def protocol_test():
         raise AssertionError('mode downgrade was allowed')
     except websockets.exceptions.InvalidStatus as ex:
         assert ex.response.status_code == 401
+    # A real gap between tablet sockets must preserve the original rider sockets.
+    await newer.close()
+    await asyncio.sleep(.4)
+    assert (await http(f'/status/{room}'))[0] == 503
+    newer = await tablet(room, owner, expiry)
+    await newer.send(state)
+    assert all(frame == state for frame in await asyncio.gather(*(receive(ws) for ws in clients)))
     await clients[4].close()
     await asyncio.sleep(.2)
     assert (await http(f'/status/{room}'))[0] == 200
@@ -226,6 +233,12 @@ async def browser_test(shared=True, color='dark'):
         await request.press('Enter'); await page.get_by_text('Song added to the queue.',exact=True).wait_for(timeout=12000)
         await page.get_by_text('Added this ride' if shared else 'Added this Jam',exact=True).wait_for()
         assert await page.locator('[data-item-id="song-a"][data-item-action="queue"]').is_disabled()
+        snapshots = [c for c in seen if c['action']=='state']
+        await page.evaluate("window.dispatchEvent(new Event('offline')); window.dispatchEvent(new Event('online'))")
+        await page.get_by_text('Jam connected',exact=True).wait_for(timeout=12000)
+        after = [c for c in seen if c['action']=='state']
+        assert len(after) > len(snapshots)
+        assert after[-1].get('rideGuest') == snapshots[0].get('rideGuest')
         assert len([c for c in seen if c['action']=='queue'])==1
         await page.evaluate('window.scrollTo(0, document.body.scrollHeight)')
         await page.screenshot(path=str(ART_DIR/f'{color}-requested.png'))

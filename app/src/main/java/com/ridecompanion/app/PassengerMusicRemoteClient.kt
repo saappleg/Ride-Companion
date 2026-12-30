@@ -121,6 +121,8 @@ internal class PassengerMusicRemoteClient(
     fun isConnected(): Boolean = remoteStatus == PassengerMusicRemoteStatus.CONNECTED
 
     /** Sends an encrypted state update or command. No payload is written to disk. */
+    private val stateBudget = JamStateBudget(android.os.SystemClock::elapsedRealtime)
+
     fun send(payload: JSONObject): Boolean {
         val activeSocket: WebSocket
         val activeKey: ByteArray
@@ -130,6 +132,7 @@ internal class PassengerMusicRemoteClient(
         }
         val encoded = encrypt(payload, activeKey) ?: return false
         if (encoded.length > MAX_ENVELOPE_CHARACTERS) return false
+        if (jamMode && payload.optString("type") == "state" && !stateBudget.reserve(encoded.length)) return false
         return activeSocket.send(encoded)
     }
 
@@ -214,7 +217,7 @@ internal class PassengerMusicRemoteClient(
             capabilityCheck?.cancel()
             capabilityCheck = candidate
         }
-        fun complete(supported: Boolean) {
+        fun complete(supported: Boolean, retryable: Boolean = false) {
             handler.post {
                 val current = synchronized(lock) {
                     if (closed || generation != expectedGeneration || capabilityCheck !== candidate) false
@@ -222,18 +225,19 @@ internal class PassengerMusicRemoteClient(
                 }
                 if (!current) return@post
                 if (supported) connectSocket(endpoint, room, owner, expiresAtSeconds, expectedGeneration)
+                else if (retryable) handleSocketEnded(null, expectedGeneration)
                 else setStatus(PassengerMusicRemoteStatus.JAM_UNAVAILABLE)
             }
         }
         candidate.enqueue(object : okhttp3.Callback {
-            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) = complete(false)
+            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) = complete(false, retryable = true)
             override fun onResponse(call: okhttp3.Call, response: Response) {
                 val supported = response.use { result ->
                     runCatching {
                         CarJamRelayCapability.supportsHealth(result.code, result.peekBody(4_096).string())
                     }.getOrDefault(false)
                 }
-                complete(supported)
+                complete(supported, retryable = response.code in 500..599 || response.code == 408 || response.code == 429)
             }
         })
     }
@@ -309,7 +313,7 @@ internal class PassengerMusicRemoteClient(
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 Log.d(TAG, "Tablet music relay socket closed ($code).")
-                handleSocketEnded(webSocket, expectedGeneration, terminal = code == SESSION_ENDED_CLOSE_CODE)
+                handleSocketEnded(webSocket, expectedGeneration, terminal = code == SESSION_ENDED_CLOSE_CODE || code == 4001)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -340,11 +344,11 @@ internal class PassengerMusicRemoteClient(
         onPayload(payload)
     }
 
-    private fun handleSocketEnded(webSocket: WebSocket, expectedGeneration: Int, terminal: Boolean = false) {
+    private fun handleSocketEnded(webSocket: WebSocket?, expectedGeneration: Int, terminal: Boolean = false) {
         val delay = synchronized(lock) {
             if (closed || generation != expectedGeneration || socket !== webSocket) return
             socket = null
-            if (terminal) {
+            if (terminal || (sessionExpiresAtSeconds ?: 0L) <= System.currentTimeMillis() / 1000L) {
                 closed = true
                 roomId = null
                 sessionKey?.fill(0)
@@ -462,9 +466,9 @@ internal class PassengerMusicRemoteClient(
         const val CAPABILITY_TIMEOUT_SECONDS = 8L
         const val WRITE_TIMEOUT_SECONDS = 12L
         const val WEBSOCKET_PING_SECONDS = 30L
-        const val HEARTBEAT_INTERVAL_MS = 60_000L
+        const val HEARTBEAT_INTERVAL_MS = 25_000L
         const val INITIAL_RECONNECT_DELAY_MS = 1_000L
-        const val MAX_RECONNECT_DELAY_MS = 30_000L
+        const val MAX_RECONNECT_DELAY_MS = 12_000L
         const val NORMAL_CLOSE_CODE = 1000
         const val SESSION_ENDED_CLOSE_CODE = 4003
         val TERMINAL_HTTP_STATUS_CODES = setOf(400, 401, 403, 404, 410)

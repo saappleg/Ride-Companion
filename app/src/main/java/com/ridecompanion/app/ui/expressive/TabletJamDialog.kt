@@ -26,7 +26,7 @@ data class TabletJam(
 )
 
 @Composable
-internal fun TabletJamDialog(jam: TabletJam, qr: ImageBitmap?, language: String, close: () -> Unit) {
+internal fun TabletJamDialog(jam: TabletJam, qr: ImageBitmap?, language: String, connected: Boolean, close: () -> Unit) {
     val es = language.startsWith("es")
     fun label(en: String, spanish: String) = if (es) spanish else en
     var query by remember(jam.generation) { mutableStateOf("") }
@@ -37,6 +37,8 @@ internal fun TabletJamDialog(jam: TabletJam, qr: ImageBitmap?, language: String,
             Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Car Jam", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                    if (!connected) Text(label("Reconnecting to phone…", "Reconectando al teléfono…"),
+                        style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = close) { Text(label("Done", "Cerrar")) }
                 }
                 Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -76,7 +78,7 @@ internal fun TabletJamDialog(jam: TabletJam, qr: ImageBitmap?, language: String,
                                 OutlinedTextField(query, { query = it.take(100) }, Modifier.weight(1f),
                                     singleLine = true, label = { Text(label("Shared search", "Búsqueda compartida")) })
                                 TextButton(onClick = { jam.send("search", query) },
-                                    enabled = query.isNotBlank() && !jam.loading) { Text(label("Go", "Ir")) }
+                                    enabled = connected && query.isNotBlank() && !jam.loading) { Text(label("Go", "Ir")) }
                             }
                         }
                         Text(when (tab) {
@@ -103,7 +105,7 @@ internal fun TabletJamDialog(jam: TabletJam, qr: ImageBitmap?, language: String,
                                             }
                                         } else {
                                             val added = jam.requests.any { it.id == song.id }
-                                            TextButton(enabled = !added, onClick = { jam.send("queue", song.id) }) {
+                                            TextButton(enabled = connected && !added, onClick = { jam.send("queue", song.id) }) {
                                                 Text(if (added) "✓" else label("Request", "Pedir"))
                                             }
                                         }

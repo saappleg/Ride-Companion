@@ -331,7 +331,11 @@ class MainActivity : ComponentActivity() {
     private var lastPassengerMusicRemoteState: String? = null
     private val processedRemoteMusicCommandResults = linkedMapOf<String, Pair<Boolean, String>>()
     private val passengerMusicRemoteHandler = Handler(Looper.getMainLooper())
-    private val passengerMusicRemoteStateUpdate = Runnable { publishPassengerMusicRemoteState() }
+    private var stateUpdatePending = false
+    private val passengerMusicRemoteStateUpdate = Runnable {
+        stateUpdatePending = false
+        publishPassengerMusicRemoteState()
+    }
     @Volatile private var trackArtworkGeneration = 0
     private var currentTrackPlaying = false
     private var currentTrackPlaybackError = false
@@ -1556,6 +1560,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopPassengerMusicRemoteSession() {
+        passengerMusicRemoteHandler.removeCallbacks(passengerMusicRemoteStateUpdate)
+        stateUpdatePending = false
         carJamMode = false
         remoteSessionGeneration += 1
         passengerMusicRemoteClient?.close()
@@ -1601,8 +1607,10 @@ class MainActivity : ComponentActivity() {
 
     private fun schedulePassengerMusicRemoteState() {
         if (!isTablet || phoneTabletPreviewMode || passengerMusicRemoteClient == null) return
-        passengerMusicRemoteHandler.removeCallbacks(passengerMusicRemoteStateUpdate)
-        passengerMusicRemoteHandler.postDelayed(passengerMusicRemoteStateUpdate, REMOTE_STATE_DEBOUNCE_MS)
+        if (!stateUpdatePending) {
+            stateUpdatePending = true
+            passengerMusicRemoteHandler.postDelayed(passengerMusicRemoteStateUpdate, REMOTE_STATE_DEBOUNCE_MS)
+        }
     }
 
     private fun publishPassengerMusicRemoteState(force: Boolean = false) {
@@ -1724,12 +1732,22 @@ class MainActivity : ComponentActivity() {
             val items = payload.optJSONArray("items")
             if (items != null) for (index in 0 until items.length()) items.optJSONObject(index)?.remove("artwork")
             if (client.send(state)) lastPassengerMusicRemoteState = serializedState
+            else {
+                // Recompute only the latest snapshot when capacity returns. Never replay a request.
+                lastPassengerMusicRemoteState = null
+                passengerMusicRemoteHandler.removeCallbacks(passengerMusicRemoteStateUpdate)
+                stateUpdatePending = true
+                passengerMusicRemoteHandler.postDelayed(passengerMusicRemoteStateUpdate, 2000L)
+            }
         }
     }
 
     private fun handlePassengerMusicRemotePayload(payload: JSONObject) {
         when (payload.optString("type")) {
-            "connected" -> schedulePassengerMusicRemoteState()
+            "connected" -> {
+                lastPassengerMusicRemoteState = null
+                publishPassengerMusicRemoteState(force = true)
+            }
             "command" -> handlePassengerMusicRemoteCommand(payload)
         }
     }

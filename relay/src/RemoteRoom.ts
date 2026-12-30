@@ -9,6 +9,7 @@ type Role = "tablet" | "rider";
 type RoomMode = "legacy" | "jam";
 
 interface SocketAttachment {
+    mode?: RoomMode;
     role: Role;
     windowStartedAt: number;
     messageCount: number;
@@ -116,6 +117,7 @@ export class RemoteRoom extends DurableObject<Env> {
         const server = pair[1];
         const now = Date.now();
         const attachment: SocketAttachment = {
+            mode: authorization.mode,
             role,
             windowStartedAt: now,
             messageCount: 0,
@@ -123,6 +125,7 @@ export class RemoteRoom extends DurableObject<Env> {
         };
         server.serializeAttachment(attachment);
         this.ctx.acceptWebSocket(server);
+        if (role === "tablet") this.hostRevision++;
         return new Response(null, {
             status: 101,
             webSocket: client,
@@ -192,6 +195,25 @@ export class RemoteRoom extends DurableObject<Env> {
         }
     }
 
+    // A brief network change must not evict every passenger. Keep only the
+    // original rider sockets and never buffer commands while the tablet is away.
+    private hostRevision = 0;
+
+    private tabletGone(socket: WebSocket, mode?: RoomMode): void {
+        const connected = () => this.ctx.getWebSockets().some(peer =>
+            peer !== socket && attachmentRole(peer) === "tablet" && peer.readyState === WebSocket.OPEN);
+        if (connected()) return;
+        const revision = ++this.hostRevision;
+        const riders = this.ctx.getWebSockets().filter(peer => attachmentRole(peer) === "rider");
+        if (!riders.length) return;
+        const finish = () => {
+            if (revision !== this.hostRevision || connected()) return;
+            for (const peer of riders) closeSocket(peer, 1013, "Tablet disconnected.");
+        };
+        if (mode !== "jam") return finish();
+        this.ctx.waitUntil(new Promise<void>(resolve => setTimeout(resolve, 20000)).then(finish));
+    }
+
     async webSocketClose(
         socket: WebSocket,
         code: number,
@@ -199,11 +221,7 @@ export class RemoteRoom extends DurableObject<Env> {
         _wasClean: boolean,
     ): Promise<void> {
         const attachment = socket.deserializeAttachment() as SocketAttachment | null;
-        if (attachment?.role === "tablet" && !this.ctx.getWebSockets().some((peer) => peer !== socket && attachmentRole(peer) === "tablet" && peer.readyState === WebSocket.OPEN)) {
-            for (const peer of this.ctx.getWebSockets()) {
-                if (attachmentRole(peer) === "rider") closeSocket(peer, 1013, "Tablet disconnected.");
-            }
-        }
+        if (attachment?.role === "tablet") this.tabletGone(socket, attachment.mode);
         if (isValidCloseCode(code)) closeSocket(socket, code, reason.slice(0, 120));
         else closeSocket(socket, 1000, "Connection closed.");
     }
@@ -211,11 +229,7 @@ export class RemoteRoom extends DurableObject<Env> {
     async webSocketError(socket: WebSocket): Promise<void> {
         const attachment = socket.deserializeAttachment() as SocketAttachment | null;
         closeSocket(socket, 1011, "Connection error.");
-        if (attachment?.role === "tablet" && !this.ctx.getWebSockets().some((peer) => peer !== socket && attachmentRole(peer) === "tablet" && peer.readyState === WebSocket.OPEN)) {
-            for (const peer of this.ctx.getWebSockets()) {
-                if (attachmentRole(peer) === "rider") closeSocket(peer, 1013, "Tablet disconnected.");
-            }
-        }
+        if (attachment?.role === "tablet") this.tabletGone(socket, attachment.mode);
     }
 
     async alarm(): Promise<void> {
