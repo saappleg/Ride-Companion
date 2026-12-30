@@ -60,6 +60,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.activity.ComponentActivity
+import androidx.activity.ComponentDialog
 import androidx.activity.OnBackPressedCallback
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -6660,7 +6661,7 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        val dialog = android.app.Dialog(this)
+        val dialog = ComponentDialog(this)
         val wifiScreen = ComposeView(this).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent {
@@ -6679,9 +6680,11 @@ class MainActivity : ComponentActivity() {
         }
         dialog.setContentView(wifiScreen)
         dialog.setOnDismissListener {
+            passengerDialogs.remove(dialog)
             wifiScreen.disposeComposition()
             if (!qrBitmap.isRecycled) qrBitmap.recycle()
         }
+        if (isTablet) passengerDialogs[dialog] = Unit
         dialog.show()
         dialog.window?.let { wifiWindow ->
             wifiWindow.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
@@ -6699,7 +6702,7 @@ class MainActivity : ComponentActivity() {
         val trackingQrBitmap = if (activeRide.active && activeRide.trackingUrl.isNotBlank()) {
             runCatching { WifiQrCode.createBitmap(activeRide.trackingUrl) }.getOrNull()
         } else null
-        val dialog = android.app.Dialog(this)
+        val dialog = ComponentDialog(this)
         val steadlaneScreen = ComposeView(this).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setContent {
@@ -6715,9 +6718,11 @@ class MainActivity : ComponentActivity() {
         }
         dialog.setContentView(steadlaneScreen)
         dialog.setOnDismissListener {
+            passengerDialogs.remove(dialog)
             steadlaneScreen.disposeComposition()
             if (trackingQrBitmap != null && !trackingQrBitmap.isRecycled) trackingQrBitmap.recycle()
         }
+        if (isTablet) passengerDialogs[dialog] = Unit
         dialog.show()
         dialog.window?.let { steadlaneWindow ->
             steadlaneWindow.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))

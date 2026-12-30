@@ -1,5 +1,10 @@
 # Changelog
 
+## Version 0.5.92
+
+- Fixes the crash when opening the Steadlane direct-booking screen from **Enjoyed this ride?** and applies the same lifecycle fix to Guest Wi-Fi.
+- Closes both passenger screens when starting the next passenger session.
+
 ## Version 0.5.91
 
 - Adds optional Car Jam with QR guest joining and up to five browser guests on a compatible relay; older relays safely retain the legacy remote mode.
