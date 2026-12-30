@@ -203,13 +203,13 @@ class MainActivityResponsiveShellScreenshotTest {
     private fun verifySteadlaneBookingOpensAndCloses() {
         val tileText = "Enjoyed this ride?"
         repeat(4) {
-            if (device.findObject(By.text(tileText)) == null) {
+            if (device.findObject(By.textContains(tileText)) == null) {
                 device.swipe(device.displayWidth / 2, device.displayHeight * 4 / 5,
                     device.displayWidth / 2, device.displayHeight * 2 / 5, 20)
                 device.waitForIdle()
             }
         }
-        val tile = requireNotNull(device.wait(Until.findObject(By.text(tileText)), 5_000)) {
+        val tile = requireNotNull(device.wait(Until.findObject(By.textContains(tileText)), 5_000)) {
             "Steadlane booking tile did not appear on Home"
         }
         tile.click()
