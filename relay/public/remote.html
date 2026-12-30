@@ -121,6 +121,18 @@
     @media (min-width:560px) { body{padding-left:24px;padding-right:24px}.hero{padding:30px}.result{grid-template-columns:64px minmax(0,1fr) auto}.result .cover{width:64px}.transport button{min-width:56px}.brand{font-size:1.1rem} }
     @media (max-width:340px) { body{padding-left:12px;padding-right:12px}.hero{padding:18px 13px}.result{grid-template-columns:45px minmax(0,1fr);gap:9px}.result .cover{width:45px}.result-actions{grid-column:2 / -1;justify-content:flex-start}.transport{gap:3px}.transport button{min-width:44px} }
     @media (max-height:440px) { .player-bar{position:static;margin-top:20px;border-radius:14px}.shell{padding-bottom:0} body{padding-bottom:max(20px,env(safe-area-inset-bottom))} }
+    #ride-social { padding:16px 0; border-bottom:1px solid var(--line); }
+    #ride-social summary { cursor:pointer; font-weight:700; padding:10px 0; }
+    #ride-social button { min-height:44px; min-width:44px; padding:8px 12px; border-radius:24px;
+      color:var(--accent); background:var(--accent-soft); font-weight:700; }
+    #ride-social button[aria-pressed=true] { color:var(--accent-ink); background:var(--accent); }
+    #ride-social button:disabled { opacity:.5; }
+    #ride-social h2 { margin:15px 0 6px; font-size:1.04rem; }
+    .ride-faces { display:flex; flex-wrap:wrap; gap:6px; font-size:1.3rem; }
+    .ride-track { display:flex; align-items:center; gap:10px; padding:9px 0; }
+    .ride-track div { flex:1; min-width:0; }
+    .ride-track strong,.ride-track small { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+    .ride-track small { color:var(--muted); }
   </style>
 </head>
 <body>
@@ -151,6 +163,7 @@
         <button type="button" id="more-button" hidden>More results</button>
         <div id="feedback" role="status" aria-live="polite"></div>
       </section>
+      <section id="ride-social" hidden aria-label="Car Jam"></section>
       <section class="requests" id="requests-section" aria-labelledby="requests-heading" hidden>
         <div class="section-heading"><h2 id="requests-heading">Added this ride</h2><span class="summary" id="requests-count"></span></div>
         <p class="summary" id="requests-help">Confirmed requests, not the order of playback.</p>
@@ -252,6 +265,7 @@
       };
 
       let language = 'en';
+      let rideSignature = '';
       let jamMode = new URLSearchParams(window.location.search).get('mode') === 'jam';
       let requestListSignature = '';
       document.body.classList.toggle('jam', jamMode);
@@ -306,7 +320,9 @@
         setText(elements.title, t(headingKey));
         setText(elements.intro, t(jamMode ? (remoteJam ? 'remoteIntro' : 'jamIntro') : 'intro'));
         elements.sharedNote.hidden = !jamMode;
-        setText(elements.sharedNote, t(currentState && currentState.sharedSearch === false ? 'privateSearch' : 'sharedSearch'));
+        setText(elements.sharedNote, currentState && currentState.rideAvatar
+          ? (language === 'es' ? 'Los pasajeros ven tu avatar y tus pedidos. Tus búsquedas son privadas.' : 'Riders see your avatar and requests. Your search stays private.')
+          : t(currentState && currentState.sharedSearch === false ? 'privateSearch' : 'sharedSearch'));
         elements.transport.hidden = jamMode || !currentState;
         setText(elements.back, t('back'));
         setText(elements.requestHeading, t(remoteJam ? 'remoteRequests' : 'requestsHeading'));
@@ -587,7 +603,65 @@
         return Array.isArray(raw) ? raw.slice(0, 25).map(normalizedItem).filter(r => r && r.id) : [];
       }
 
+      function renderRide() {
+        const root = byId('ride-social');
+        const faces = ['🐱','🐶','🦊','🐼','🐸','🐨','🐯','🐧'];
+        const s = currentState;
+        root.hidden = !(jamMode && canControl() && faces.includes(s.rideAvatar));
+        if (root.hidden) { root.replaceChildren(); rideSignature = ''; return; }
+        const signature = JSON.stringify([s.rideAvatar,s.rideQueue,s.ridePicks,language,Array.from(pendingCommands.keys())]);
+        if (signature === rideSignature) return;
+        rideSignature = signature;
+        const open = root.querySelector('details')?.open;
+        const focus = root.contains(document.activeElement) ? document.activeElement.dataset.key : '';
+        root.replaceChildren();
+        const copy = (en, es) => language === 'es' ? es : en;
+        function add(parent, tag, value, cls) {
+          const el = document.createElement(tag);
+          if (cls) el.className = cls;
+          if (value) el.textContent = value;
+          parent.append(el);
+          return el;
+        }
+        function action(parent, label, kind, id, pressed) {
+          const button = add(parent,'button',label);
+          button.type = 'button';
+          button.dataset.key = (kind === 'unvote' ? 'vote' : kind) + id;
+          if (pressed !== undefined) button.setAttribute('aria-pressed',String(pressed));
+          button.disabled = Array.from(pendingCommands.values()).some(p => p.targetId === id);
+          button.onclick = () => sendCommand(kind, {itemId:id}, kind === 'queue' ? t('queueSent') : '');
+          return button;
+        }
+        const details = add(root,'details');
+        details.open = !!open;
+        add(details,'summary',s.rideAvatar + copy('  Your ride avatar','  Tu avatar del viaje'));
+        const avatars = add(details,'div','','ride-faces');
+        faces.forEach((face,i) => action(avatars,face,'avatar',String(i),face === s.rideAvatar));
+        add(details,'p',copy('Your avatar and requests are visible to others in this ride.','Los demás pasajeros pueden ver tu avatar y tus pedidos.'),'summary');
+        function rows(list, voting) {
+          if (!Array.isArray(list) || !list.length) return;
+          add(root,'h2',voting ? copy('Passenger requests','Pedidos de pasajeros') : copy('Picks for this ride','Sugerencias para el viaje'));
+          if (voting) add(root,'p',copy('Vote for a favorite. The driver decides what plays next.','Vota por tu favorita. El conductor decide qué sigue.'),'summary');
+          for (const song of list.slice(0,25)) {
+            if (!song || typeof song.id !== 'string') continue;
+            const row = add(root,'div','','ride-track');
+            if (voting) add(row,'span',song.avatar);
+            const info = add(row,'div');
+            add(info,'strong',song.title);
+            add(info,'small',song.artist);
+            if (voting) {
+              const btn = action(row,'♥ ' + song.votes,song.mine ? 'unvote' : 'vote',song.id,!!song.mine);
+              btn.setAttribute('aria-label',copy('Vote for ','Votar por ') + song.title + ' · ' + song.votes);
+            } else action(row,t('request'),'queue',song.id);
+          }
+        }
+        rows(s.rideQueue,true);
+        rows(s.ridePicks,false);
+        if (focus) Array.from(root.querySelectorAll('button')).find(b => b.dataset.key === focus)?.focus({preventScroll:true});
+      }
+
       function renderRequests() {
+        renderRide();
         const requests = confirmedRequests();
         elements.requestSection.hidden = !jamMode || !requests.length;
         const signature = JSON.stringify([language, requests]);
@@ -714,7 +788,7 @@
       }
 
       async function sendCommand(action, fields = {}, pendingMessage = '') {
-        if (jamMode && !['state', 'search', 'category', 'more', 'browse', 'browseback', 'queue'].includes(action)) return false;
+        if (jamMode && !['state', 'search', 'category', 'more', 'browse', 'browseback', 'queue', 'avatar', 'vote', 'unvote'].includes(action)) return false;
         if (!canControl() || !socket || socket.readyState !== WebSocket.OPEN) {
           optimisticLoading = false;
           optimisticLoadingKey = 'searching';
@@ -741,6 +815,7 @@
           showFeedback(t('commandTimeout'), true);
         }, COMMAND_TIMEOUT_MS);
         pendingCommands.set(id, { action, targetId, timer });
+        renderRide();
         if (pendingMessage) showFeedback(pendingMessage, false, action);
         renderResults();
         const activeSocket = socket;
