@@ -271,6 +271,8 @@
       document.body.classList.toggle('jam', jamMode);
       let cryptoKey = null;
       let roomId = '';
+      let rideGuest = '';
+      let rideAlias = '';
       let socket = null;
       let socketIsOpen = false;
       let hasTriedConnect = false;
@@ -606,7 +608,13 @@
       function renderRide() {
         const root = byId('ride-social');
         const faces = ['🐱','🐶','🦊','🐼','🐸','🐨','🐯','🐧'];
-        const s = currentState;
+        const s = currentState?.rideProfiles ? {
+          ...currentState,
+          rideAvatar: currentState.rideProfiles[rideAlias],
+          rideQueue: (Array.isArray(currentState.rideQueue) ? currentState.rideQueue : []).map(song => ({
+            ...song, mine: Array.isArray(song.supporters) && song.supporters.includes(rideAlias)
+          }))
+        } : currentState;
         root.hidden = !(jamMode && canControl() && faces.includes(s.rideAvatar));
         if (root.hidden) { root.replaceChildren(); rideSignature = ''; return; }
         const signature = JSON.stringify([s.rideAvatar,s.rideQueue,s.ridePicks,language,Array.from(pendingCommands.keys())]);
@@ -641,7 +649,9 @@
         function rows(list, voting) {
           if (!Array.isArray(list) || !list.length) return;
           add(root,'h2',voting ? copy('Passenger requests','Pedidos de pasajeros') : copy('Picks for this ride','Sugerencias para el viaje'));
-          if (voting) add(root,'p',copy('Vote for a favorite. The driver decides what plays next.','Vota por tu favorita. El conductor decide qué sigue.'),'summary');
+          if (voting) add(root,'p',s.rideProfiles
+            ? copy('Requests this ride, including songs already played. Hearts help shape suggestions.', 'Pedidos del viaje, incluso los ya reproducidos. Los votos mejoran las sugerencias.')
+            : copy('Vote for a favorite. The driver decides what plays next.','Vota por tu favorita. El conductor decide qué sigue.'),'summary');
           for (const song of list.slice(0,25)) {
             if (!song || typeof song.id !== 'string') continue;
             const row = add(root,'div','','ride-track');
@@ -663,7 +673,7 @@
       function renderRequests() {
         renderRide();
         const requests = confirmedRequests();
-        elements.requestSection.hidden = !jamMode || !requests.length;
+        elements.requestSection.hidden = !jamMode || !requests.length || !!currentState?.rideProfiles?.[rideAlias];
         const signature = JSON.stringify([language, requests]);
         if (signature === requestListSignature) return;
         requestListSignature = signature;
@@ -800,6 +810,7 @@
         }
         const id = uuid();
         const command = { v: 1, type: 'command', id, action, ...fields };
+        if (jamMode && rideGuest) command.rideGuest = rideGuest;
         const targetId = typeof fields.itemId === 'string' ? fields.itemId : '';
         const timer = setTimeout(() => {
           const pending = pendingCommands.get(id);
@@ -999,6 +1010,19 @@
 
       async function requestSnapshot(activeSocket) {
         const command = { v: 1, type: 'command', id: uuid(), action: 'state' };
+        if (jamMode) {
+          if (!rideGuest) {
+            rideGuest = uuid();
+            try {
+              const key = 'car-jam-' + roomId;
+              rideGuest = sessionStorage.getItem(key) || rideGuest;
+              sessionStorage.setItem(key, rideGuest);
+            } catch (_) { /* private browser session */ }
+          }
+          const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rideGuest));
+          rideAlias = btoa(String.fromCharCode(...new Uint8Array(digest))).slice(0,16);
+          command.rideGuest = rideGuest;
+        }
         try {
           const encoded = await encryptPayload(command);
           if (socket === activeSocket && activeSocket.readyState === WebSocket.OPEN) activeSocket.send(encoded);

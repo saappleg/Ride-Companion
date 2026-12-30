@@ -96,6 +96,7 @@ data class PassengerDockState(
     val remoteStatus: String = "",
     val remoteHint: String = "",
     val phoneConnected: Boolean = true,
+    val jam: TabletJam? = null,
 )
 
 /** Current state for the always-visible passenger section rail. */
@@ -789,6 +790,14 @@ fun PassengerMediaSidePanel(
                                     }
                                 }
                             }
+                        }
+                        state.jam?.let { jam ->
+                            var show by remember(jam.generation) { mutableStateOf(false) }
+                            androidx.compose.material3.Button(
+                                onClick = { show = true },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            ) { Text("Car Jam  ·  ♥ " + jam.requests.sumOf { it.votes }) }
+                            if (show) TabletJamDialog(jam, state.remoteQr, state.languageCode) { show = false }
                         }
                         RemoteMusicControlSection(state = state, copy = copy)
                     }

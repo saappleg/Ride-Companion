@@ -6,8 +6,8 @@ import org.junit.Test
 class CarJamPolicyTest {
     @Test fun jamGuestsCannotControlPlayback() {
         val policy = CarJamPolicy { 0L }
-        listOf("state", "search", "category", "browse", "browseback", "more", "queue").forEach { assertTrue(policy.allows(it)) }
-        listOf("play", "previous", "toggle", "next", "seek", "volume", "remove", "vote", "unknown").forEach { assertFalse(policy.allows(it)) }
+        listOf("state", "search", "category", "browse", "browseback", "more", "queue", "vote", "unvote", "avatar").forEach { assertTrue(policy.allows(it)) }
+        listOf("play", "previous", "toggle", "next", "seek", "volume", "remove", "unknown").forEach { assertFalse(policy.allows(it)) }
     }
 
     @Test fun requestsCountOnlyWhenConfirmedAndUnknownDeliveryCannotDuplicate() {
@@ -52,5 +52,28 @@ class CarJamPolicyTest {
         assertFalse(policy.allowSearch())
         now += 2_000
         assertTrue(policy.allowSearch())
+    }
+
+    @Test fun rideVotesPicksAndProfilesExpireTogether() {
+        val policy = CarJamPolicy { 10000L }
+        val guest = "0123456789abcdef"
+        val song = CarJamPolicy.Request("a", "A", "Artist", guest)
+        assertTrue(policy.join(guest))
+        assertFalse(policy.react(guest, "avatar", "0"))
+        assertTrue(policy.react(guest, "avatar", "3"))
+        assertNull(policy.beginRequest(song))
+        assertFalse(policy.react(guest, "vote", "a"))
+        policy.finishRequest("a", true)
+        repeat(2) { assertTrue(policy.react(guest, "vote", "a")) }
+        assertTrue(policy.react("tablet", "vote", "a"))
+        assertEquals(2, policy.voters("a").size)
+        assertTrue(policy.react(guest, "unvote", "a"))
+        assertEquals(setOf("tablet"), policy.voters("a"))
+        policy.suggest(song, listOf(song, song.copy(id="b"), song.copy(id="c", subtitle="Other")))
+        assertEquals(listOf("b"), policy.picks().map { it.id })
+        policy.reset()
+        assertTrue(policy.picks().isEmpty())
+        assertTrue(policy.voters("a").isEmpty())
+        assertEquals(setOf("tablet"), policy.profiles().keys)
     }
 }
