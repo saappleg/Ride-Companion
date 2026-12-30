@@ -184,6 +184,7 @@ class MainActivityResponsiveShellScreenshotTest {
             persistScreenshotForHost(name, screenshot)
             screenshot.recycle()
             if (width == 1024 && appearance == "dark") {
+                verifySteadlaneBookingOpensAndCloses()
                 instrumentation.runOnMainSync { invokePrivate(mainActivity, "showDeveloperPanel") }
                 val wifi = requireNotNull(device.wait(Until.findObject(By.text("Guest Wi-Fi").clickable(true)), 5000))
                 device.waitForIdle()
@@ -197,6 +198,31 @@ class MainActivityResponsiveShellScreenshotTest {
             instrumentation.runOnMainSync { mainActivity.finish() }
             device.waitForIdle()
         }
+    }
+
+    private fun verifySteadlaneBookingOpensAndCloses() {
+        val tileText = "Enjoyed this ride?"
+        repeat(4) {
+            if (device.findObject(By.textContains(tileText)) == null) {
+                device.swipe(device.displayWidth / 2, device.displayHeight * 4 / 5,
+                    device.displayWidth / 2, device.displayHeight * 2 / 5, 20)
+                device.waitForIdle()
+            }
+        }
+        val tile = requireNotNull(device.wait(Until.findObject(By.textContains(tileText)), 5_000)) {
+            "Steadlane booking tile did not appear on Home"
+        }
+        tile.click()
+        assertTrue("Steadlane booking QR did not render", device.wait(
+            Until.hasObject(By.desc("QR code for Steadlane: https://steadlane.now")), 5_000,
+        ))
+        val close = requireNotNull(device.wait(Until.findObject(By.text("Close")), 5_000)) {
+            "Steadlane booking close button did not appear"
+        }
+        close.click()
+        assertTrue("Steadlane booking dialog did not close", device.wait(
+            Until.gone(By.desc("QR code for Steadlane: https://steadlane.now")), 5_000,
+        ))
     }
 
     private fun setFictionalPlaybackState(activity: MainActivity) {

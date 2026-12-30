@@ -181,6 +181,7 @@ jobs:
         run: sdkmanager --install "platforms;android-37.2" "build-tools;36.0.0"
 
       - name: Build and verify APKs signed by both existing certificates
+        id: signed
         env:
           RIDE_COMPANION_MUSIC_RELAY_URL: ${{ vars.RIDE_COMPANION_MUSIC_RELAY_URL }}
           ANDROID_SIGNING_KEYSTORE_PATH: ${{ runner.temp }}/ride-companion-5389.keystore
@@ -255,14 +256,21 @@ jobs:
           ./gradlew --no-daemon --stacktrace :app:assembleRelease
           test -s "$metadata"
           test -s "$apk"
-          version_name="$(jq -r '.elements[0].versionName' "$metadata")"
-          version_code="$(jq -r '.elements[0].versionCode' "$metadata")"
-          if [ "$version_name" != "0.5.83" ] || [ "$version_code" != "89" ]; then
-            echo "::error::Expected 0.5.83 build 89, received $version_name build $version_code."
-            exit 1
-          fi
+          version_name="$(jq -er '.elements[0].versionName | strings' "$metadata")"
+          version_code="$(jq -er '.elements[0].versionCode | numbers' "$metadata")"
+          python3 - "$version_name" "$version_code" <<'PY'
+          import sys
+          from pathlib import Path
+          from scripts.release_plan import resolve
+
+          name, code = sys.argv[1:]
+          plan = resolve("push", "refs/tags/v" + name, Path("app/build.gradle.kts").read_text(), None)
+          if plan["version_code"] != code:
+              raise SystemExit("APK version code does not match the Gradle source.")
+          PY
+          printf 'version_name=%s\nversion_code=%s\n' "$version_name" "$version_code" >> "$GITHUB_OUTPUT"
           verify_apk "$apk" "$primary_digest" "$version_code" "$version_name"
-          cp "$apk" "$output_dir/ride-companion-0.5.83-build-89-5389603d.apk"
+          cp "$apk" "$output_dir/ride-companion-$version_name-build-$version_code-5389603d.apk"
 
           ANDROID_SIGNING_KEYSTORE_PATH="$alternate_keystore" \
           ANDROID_SIGNING_STORE_PASSWORD="$ANDROID_SIGNING_STORE_PASSWORD" \
@@ -271,11 +279,11 @@ jobs:
             ./gradlew --no-daemon --stacktrace --rerun-tasks :app:assembleRelease
           test -s "$apk"
           verify_apk "$apk" "$alternate_digest" "$version_code" "$version_name"
-          cp "$apk" "$output_dir/ride-companion-0.5.83-build-89-0bc826aa.apk"
+          cp "$apk" "$output_dir/ride-companion-$version_name-build-$version_code-0bc826aa.apk"
 
       - name: Upload signed release candidates
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ride-companion-0.5.83-build-89-signed-candidates
+          name: ride-companion-${{ steps.signed.outputs.version_name }}-build-${{ steps.signed.outputs.version_code }}-signed-candidates
           path: ${{ runner.temp }}/ride-companion-signed-candidates/*.apk
           if-no-files-found: error
