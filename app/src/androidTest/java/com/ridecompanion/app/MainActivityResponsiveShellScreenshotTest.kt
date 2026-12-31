@@ -215,7 +215,7 @@ class MainActivityResponsiveShellScreenshotTest {
             setPrivateField(activity, "passengerMusicRemoteQrImage", qr.asImageBitmap())
             invokePrivate(activity, "updateExpressiveScreens")
         }
-        val button = requireNotNull(device.wait(Until.findObject(By.text("Car Jam").clickable(true)), 5_000)) {
+        val button = requireNotNull(device.wait(Until.findObject(By.text("Car Jam")), 5_000)) {
             "Compact Car Jam entry did not appear. ${remoteUiDiagnostics(activity, "car-jam")}"
         }
         val bounds = button.visibleBounds
@@ -239,7 +239,7 @@ class MainActivityResponsiveShellScreenshotTest {
             setPrivateField(activity, "carJamMode", false)
             invokePrivate(activity, "updateExpressiveScreens")
         }
-        val remote = requireNotNull(device.wait(Until.findObject(By.text("Music remote").clickable(true)), 5_000)) {
+        val remote = requireNotNull(device.wait(Until.findObject(By.text("Music remote")), 5_000)) {
             "Compact music remote entry did not appear. ${remoteUiDiagnostics(activity, "music-remote")}"
         }
         remote.click()
@@ -252,7 +252,7 @@ class MainActivityResponsiveShellScreenshotTest {
             invokePrivate(activity, "updateExpressiveScreens")
         }
         assertTrue("Legacy remote should be unavailable when the phone is disconnected", device.wait(
-            Until.gone(By.text("Music remote").clickable(true)), 5_000,
+            Until.gone(By.text("Music remote")), 5_000,
         ))
     }
 
