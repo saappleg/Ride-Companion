@@ -216,7 +216,7 @@ class MainActivityResponsiveShellScreenshotTest {
             invokePrivate(activity, "updateExpressiveScreens")
         }
         val button = requireNotNull(device.wait(Until.findObject(By.desc("Car Jam")), 5_000)) {
-            "Compact Car Jam entry did not appear"
+            "Compact Car Jam entry did not appear. ${remoteUiDiagnostics(activity, "car-jam")}"
         }
         val bounds = button.visibleBounds
         assertTrue("Car Jam target is too small: $bounds", bounds.width() >= 48 && bounds.height() >= 48)
@@ -235,7 +235,7 @@ class MainActivityResponsiveShellScreenshotTest {
             invokePrivate(activity, "updateExpressiveScreens")
         }
         val remote = requireNotNull(device.wait(Until.findObject(By.desc("Music remote")), 5_000)) {
-            "Compact music remote entry did not appear"
+            "Compact music remote entry did not appear. ${remoteUiDiagnostics(activity, "music-remote")}"
         }
         remote.click()
         val prompt = By.descContains("Want to control music with your phone?")
@@ -249,6 +249,35 @@ class MainActivityResponsiveShellScreenshotTest {
         assertTrue("Legacy remote should be unavailable when the phone is disconnected", device.wait(
             Until.gone(By.desc("Music remote")), 5_000,
         ))
+    }
+
+    private fun remoteUiDiagnostics(activity: MainActivity, name: String): String {
+        val fields = mutableListOf<String>()
+        instrumentation.runOnMainSync {
+            for (key in listOf("carJamMode", "playerConnected", "passengerMusicRemoteStatus", "passengerRoot", "compactPassengerTabs")) {
+                val value = runCatching {
+                    activity.javaClass.getDeclaredField(key).apply { isAccessible = true }.get(activity)
+                }.getOrNull()
+                fields += "$key=${if (key == "passengerRoot") value != null else value}"
+            }
+        }
+        val hierarchy = File(appContext.filesDir, "qa/$name-hierarchy.xml")
+        runCatching { device.dumpWindowHierarchy(hierarchy) }
+        val xml = runCatching { hierarchy.readText() }.getOrDefault("hierarchy unavailable")
+        // Include the visible accessibility nodes in the test failure as CI may
+        // not collect app-private files when an assertion fails.
+        val nodes = Regex("(?:text|content-desc)=\"[^\"]*\"").findAll(xml)
+            .map { it.value }.filter { !it.endsWith("=\"\"") }.take(100).joinToString(" ")
+        val screenshot = instrumentation.uiAutomation.takeScreenshot()
+        if (screenshot != null) {
+            runCatching {
+                File(appContext.filesDir, "qa/$name-failure.png").outputStream().use {
+                    screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+            }
+            screenshot.recycle()
+        }
+        return "${fields.joinToString()}; nodes=$nodes"
     }
 
     private fun verifySteadlaneBookingOpensAndCloses() {
