@@ -9,6 +9,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.ceil
 
 /**
@@ -28,6 +31,25 @@ internal object SteadlaneApiClient {
     const val PREF_SHARE_WRITE_TOKEN = "steadlane_share_write_token"
     const val PREF_SHARE_BOOKING_ID = "steadlane_share_booking_id"
 
+    private const val PREF_GENERATION = "steadlane_sync_generation"
+    private const val PREF_ACTIVE_BOOKING = "steadlane_active_booking_id"
+    private const val PREF_OBSERVED_BOOKING = "steadlane_observed_booking_id"
+    private const val PREF_SUPPRESSED = "steadlane_suppressed_bookings"
+    private const val PREF_SUPPRESS_NEXT = "steadlane_suppress_next_snapshot"
+    private const val PREF_MANUAL_RIDE = "steadlane_manual_ride"
+    private const val PREF_MANUAL_NAME_BOOKING = "steadlane_manual_name_booking"
+    private const val PREF_PENDING_REVOKES = "steadlane_pending_share_revokes"
+    private const val SHARE_LIFETIME_MS = 6 * 60 * 60 * 1000L
+    private val stateLock = Any()
+    private val shareWireLock = Any()
+    private val authRefreshLock = Any()
+    private val shareExecutor = Executors.newSingleThreadScheduledExecutor { task ->
+        Thread(task, "steadlane-share").apply { isDaemon = true }
+    }
+    private var revokeScheduled = false
+    private val fetchSequence = AtomicLong()
+    private var lastObservedSequence = 0L
+
     private val ACTIVE_STATUSES = setOf("assigned", "driver_en_route", "arrived", "in_progress")
     private val random = SecureRandom()
 
@@ -40,6 +62,9 @@ internal object SteadlaneApiClient {
         val driverName: String = "",
         val riderName: String = "",
         val message: String = "",
+        val generation: Long = 0L,
+        val suppressed: Boolean = false,
+        val sequence: Long = 0L,
     )
 
     private data class PublicConfig(val supabaseUrl: String, val supabasePublishableKey: String)
@@ -54,20 +79,101 @@ internal object SteadlaneApiClient {
         return prefs.getString(PREF_USER_EMAIL, "").orEmpty()
     }
 
-    fun signOut(context: Context) {
-        val prefs = context.getSharedPreferences(BridgeProtocol.PREFS, Context.MODE_PRIVATE)
-        revokeShareLinkAsync(context)
-        prefs.edit()
+    fun signOut(context: Context) = synchronized(stateLock) {
+        resetRide(context)
+        context.getSharedPreferences(BridgeProtocol.PREFS, Context.MODE_PRIVATE).edit()
             .remove(PREF_ACCESS_TOKEN)
             .remove(PREF_REFRESH_TOKEN)
             .remove(PREF_TOKEN_EXPIRES_AT_MS)
             .remove(PREF_USER_EMAIL)
             .remove(PREF_LAST_SYNC_STATUS)
-            .remove(PREF_SHARE_ROOM_ID)
-            .remove(PREF_SHARE_WRITE_TOKEN)
-            .remove(PREF_SHARE_BOOKING_ID)
             .apply()
     }
+
+    private fun prefs(context: Context) =
+        context.getSharedPreferences(BridgeProtocol.PREFS, Context.MODE_PRIVATE)
+
+    fun isCurrentGeneration(context: Context, generation: Long): Boolean = synchronized(stateLock) {
+        prefs(context).getLong(PREF_GENERATION, 0L) == generation
+    }
+
+    private fun nextGeneration(context: Context): Long {
+        val prefs = prefs(context)
+        val generation = prefs.getLong(PREF_GENERATION, 0L) + 1L
+        prefs.edit().putLong(PREF_GENERATION, generation).apply()
+        return generation
+    }
+
+    private fun suppressedBookings(context: Context): MutableSet<String> =
+        prefs(context).getStringSet(PREF_SUPPRESSED, emptySet()).orEmpty().toMutableSet()
+
+    private fun suppressCurrentBooking(context: Context, editor: android.content.SharedPreferences.Editor) {
+        val prefs = prefs(context)
+        val suppressed = suppressedBookings(context)
+        val known = listOf(PREF_ACTIVE_BOOKING, PREF_OBSERVED_BOOKING)
+            .map { prefs.getString(it, "").orEmpty() }.filter(String::isNotBlank)
+        suppressed.addAll(known)
+        editor.putStringSet(PREF_SUPPRESSED, suppressed)
+            .putBoolean(PREF_SUPPRESS_NEXT, known.isEmpty() && isSignedIn(context))
+            .remove(PREF_ACTIVE_BOOKING)
+            .remove(PREF_OBSERVED_BOOKING)
+            .remove(PREF_MANUAL_NAME_BOOKING)
+    }
+
+    /** Invalidate in-flight polls and shares before clearing the passenger's ride. */
+    fun resetRide(context: Context, clearManualName: Boolean = false) = synchronized(stateLock) {
+        val prefs = prefs(context)
+        nextGeneration(context)
+        queueCurrentShareRevocation(context)
+        val editor = prefs.edit()
+        suppressCurrentBooking(context, editor)
+        val revision = prefs.getLong("current_rider_name_revision", 0L) + 1L
+        editor.remove(SteadlaneRideSupport.PREF_STEADLANE_RIDE)
+            .remove(PREF_MANUAL_RIDE)
+            .remove(PREF_LAST_SYNC_STATUS)
+            .putLong("current_rider_name_revision", revision)
+        if (clearManualName || prefs.getBoolean("steadlane_rider_name_active", false)) {
+            editor.remove("current_rider_name").remove("current_rider_name_manual")
+                .putBoolean("steadlane_rider_name_active", false)
+        }
+        editor.apply()
+    }
+
+    fun setManualRiderName(context: Context, name: String): Long = synchronized(stateLock) {
+        val prefs = prefs(context)
+        val revision = prefs.getLong("current_rider_name_revision", 0L) + 1L
+        val booking = prefs.getString(PREF_ACTIVE_BOOKING, "").orEmpty()
+            .ifBlank { prefs.getString(PREF_OBSERVED_BOOKING, "").orEmpty() }
+        prefs.edit().putString("current_rider_name", name)
+            .putLong("current_rider_name_revision", revision)
+            .putBoolean("steadlane_rider_name_active", false)
+            .putString(PREF_MANUAL_NAME_BOOKING, booking)
+            .remove("current_rider_name_manual").apply()
+        revision
+    }
+
+    fun startManualRide(context: Context, state: SteadlaneRideState): Long = synchronized(stateLock) {
+        val generation = nextGeneration(context)
+        queueCurrentShareRevocation(context)
+        val editor = prefs(context).edit()
+        suppressCurrentBooking(context, editor)
+        editor.remove(PREF_SUPPRESS_NEXT).putBoolean(PREF_MANUAL_RIDE, true)
+            .putString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, SteadlaneRideSupport.encodeJson(state))
+            .apply()
+        generation
+    }
+
+    fun saveManualShareUrl(context: Context, generation: Long, state: SteadlaneRideState, url: String): Boolean =
+        synchronized(stateLock) {
+            if (!isCurrentGeneration(context, generation) || !prefs(context).getBoolean(PREF_MANUAL_RIDE, false)) {
+                return@synchronized false
+            }
+            prefs(context).edit().putString(
+                SteadlaneRideSupport.PREF_STEADLANE_RIDE,
+                SteadlaneRideSupport.encodeJson(state.copy(trackingUrl = url)),
+            ).apply()
+            true
+        }
 
     fun signIn(context: Context, email: String, password: String): SignInResult {
         val cleanEmail = email.trim()
@@ -96,59 +202,93 @@ internal object SteadlaneApiClient {
         return saveAuthResponse(context, cleanEmail, config, response.second)
     }
 
+    @Suppress("UNUSED_PARAMETER")
     fun fetchActiveRide(context: Context, previous: SteadlaneRideState): SyncResult? {
-        val token = validAccessToken(context) ?: return null
+        val snapshot = synchronized(stateLock) {
+            val prefs = prefs(context)
+            schedulePendingRevokes(context)
+            if (!isSignedIn(context) || prefs.getBoolean(PREF_MANUAL_RIDE, false)) return null
+            prefs.getLong(PREF_GENERATION, 0L) to fetchSequence.incrementAndGet()
+        }
+        val (generation, sequence) = snapshot
+        val token = validAccessToken(context, generation) ?: return null
+        val driverId = tokenSubject(token) ?: return null
         val bookingsRes = httpJson(
             url = "$STEADLANE_ORIGIN/api/bookings?limit=20",
             method = "GET",
             headers = mapOf("Authorization" to "Bearer $token"),
         ) ?: return null
         if (bookingsRes.first == 401) {
-            return SyncResult(SteadlaneRideState(), message = "Steadlane session expired. Sign in again on your phone.")
+            synchronized(stateLock) {
+                if (!isCurrentGeneration(context, generation) || sequence < lastObservedSequence) return null
+                lastObservedSequence = sequence
+            }
+            return SyncResult(
+                SteadlaneRideState(), message = "Steadlane session expired. Sign in again on your phone.",
+                generation = generation, sequence = sequence,
+            )
         }
         if (bookingsRes.first !in 200..299) return null
 
-        val bookings = runCatching {
-            JSONObject(bookingsRes.second).optJSONArray("bookings") ?: JSONArray()
-        }.getOrNull() ?: return null
+        val bookings = runCatching { JSONObject(bookingsRes.second).optJSONArray("bookings") }.getOrNull() ?: return null
 
-        var activeBooking: JSONObject? = null
-        for (i in 0 until bookings.length()) {
-            val item = bookings.optJSONObject(i) ?: continue
-            val status = item.optString("status")
-            if (status in ACTIVE_STATUSES) {
-                activeBooking = item
-                break
+        val rows = (0 until bookings.length()).mapNotNull { bookings.optJSONObject(it) }
+        val activeBooking = synchronized(stateLock) {
+            val prefs = prefs(context)
+            if (!isCurrentGeneration(context, generation) || sequence < lastObservedSequence) return null
+            lastObservedSequence = sequence
+            val suppressed = suppressedBookings(context)
+            rows.filter { it.optString("status") in setOf("completed", "cancelled") }
+                .forEach { suppressed.remove(it.optString("id")) }
+            if (prefs.getBoolean(PREF_SUPPRESS_NEXT, false)) {
+                rows.filter { it.optString("status") in ACTIVE_STATUSES }
+                    .map { it.optString("id") }.filter(String::isNotBlank).forEach(suppressed::add)
+                prefs.edit().putBoolean(PREF_SUPPRESS_NEXT, false).apply()
             }
+            prefs.edit().putStringSet(PREF_SUPPRESSED, suppressed).apply()
+            val selected = selectActiveBooking(rows, suppressed, driverId)
+            prefs.edit().also { editor ->
+                if (selected == null) editor.remove(PREF_OBSERVED_BOOKING)
+                else editor.putString(PREF_OBSERVED_BOOKING, selected.optString("id"))
+            }.apply()
+            selected
         }
         if (activeBooking == null) {
-            return SyncResult(SteadlaneRideState(), message = "No active Steadlane ride right now.")
+            return SyncResult(
+                SteadlaneRideState(), message = "No new active Steadlane ride right now.",
+                generation = generation, sequence = sequence,
+            )
         }
 
         val bookingId = activeBooking.optString("id").takeIf(String::isNotBlank) ?: return null
+        val stored = synchronized(stateLock) {
+            val prefs = prefs(context)
+            if (!isCurrentGeneration(context, generation) || sequence != lastObservedSequence) return null
+            if (prefs.getString(PREF_ACTIVE_BOOKING, "") == bookingId) {
+                SteadlaneRideSupport.decodeJson(prefs.getString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, "").orEmpty())
+            } else {
+                SteadlaneRideState()
+            }
+        }
         val status = activeBooking.optString("status").ifBlank { "in_progress" }
         val riderName = PassengerName.normalizeFirstName(
-            activeBooking.optString("passenger_name")
-                .ifBlank { activeBooking.optString("passengerName") }
-                .ifBlank { activeBooking.optString("rider_name") },
+            text(activeBooking, "passenger_name", "passengerName", "rider_name"),
         ).orEmpty()
-        val destination = activeBooking.optString("dropoff_label")
-            .ifBlank { activeBooking.optString("dropoffLabel") }
-            .ifBlank { activeBooking.optString("destination") }
+        val destination = text(activeBooking, "dropoff_label", "dropoffLabel", "destination_label", "destination")
             .trim()
             .take(SteadlaneRideSupport.MAX_DESTINATION_CHARS)
         val startedAtMs = parseIsoMillis(activeBooking.optString("pickup_at").ifBlank { activeBooking.optString("pickupAt") })
             .takeIf { it > 0L }
-            ?: if (previous.active && previous.startedAtMs > 0L) previous.startedAtMs else System.currentTimeMillis()
+            ?: if (stored.active && stored.startedAtMs > 0L) stored.startedAtMs else System.currentTimeMillis()
 
         var nextState = SteadlaneRideState(
             active = true,
-            trackingUrl = previous.trackingUrl,
-            destination = destination.ifBlank { previous.destination },
-            etaMinutes = previous.etaMinutes,
+            trackingUrl = stored.trackingUrl,
+            destination = destination.ifBlank { stored.destination },
+            etaMinutes = stored.etaMinutes,
             startedAtMs = startedAtMs,
             lastUpdatedAtMs = System.currentTimeMillis(),
-            routePoints = if (previous.active) previous.routePoints else emptyList(),
+            routePoints = stored.routePoints,
         )
         var driverName = ""
 
@@ -158,9 +298,9 @@ internal object SteadlaneApiClient {
             headers = mapOf("Authorization" to "Bearer $token"),
         )
         if (trackingRes != null && trackingRes.first in 200..299) {
-            val tracking = runCatching { JSONObject(trackingRes.second) }.getOrNull()
+            val tracking = runCatching { trackingObject(JSONObject(trackingRes.second)) }.getOrNull()
             if (tracking != null) {
-                driverName = tracking.optString("driverName").trim()
+                driverName = text(tracking, "driverName")
                 val etaSeconds = tracking.optInt("etaSeconds", -1)
                 if (etaSeconds > 0) {
                     nextState = nextState.copy(etaMinutes = ceil(etaSeconds / 60.0).toInt().coerceIn(1, 360))
@@ -176,7 +316,7 @@ internal object SteadlaneApiClient {
             }
         }
 
-        val shareUrl = publishShareLink(context, bookingId, status, driverName, nextState)
+        val shareUrl = publishShareLink(context, bookingId, status, driverName, nextState, generation, sequence)
         if (!shareUrl.isNullOrBlank()) {
             nextState = nextState.copy(trackingUrl = shareUrl)
         }
@@ -193,38 +333,68 @@ internal object SteadlaneApiClient {
             driverName = driverName,
             riderName = riderName,
             message = summary,
+            generation = generation,
+            sequence = sequence,
         )
     }
 
-    /** Persists a Steadlane sync result and updates current_rider_name when present. Returns true if tablet state changed. */
-    fun applySyncResult(context: Context, result: SyncResult, previousActive: Boolean): Boolean {
-        val prefs = context.getSharedPreferences(BridgeProtocol.PREFS, Context.MODE_PRIVATE)
+    /** Apply only results from the current ride generation and latest observed poll. */
+    @Suppress("UNUSED_PARAMETER")
+    fun applySyncResult(context: Context, result: SyncResult, previousActive: Boolean): Boolean = synchronized(stateLock) {
+        if (!acceptsResult(result.generation, prefs(context).getLong(PREF_GENERATION, 0L), result.sequence, lastObservedSequence)) {
+            return@synchronized false
+        }
+        val prefs = prefs(context)
         val editor = prefs.edit()
         var changed = false
         val currentName = prefs.getString("current_rider_name", "").orEmpty()
         val nameFromSteadlane = prefs.getBoolean("steadlane_rider_name_active", false)
 
         if (result.state.active) {
+            editor.putString(PREF_ACTIVE_BOOKING, result.bookingId).remove(PREF_MANUAL_RIDE)
+            val manualNameForBooking = prefs.getString(PREF_MANUAL_NAME_BOOKING, "").orEmpty()
+            val hasManualName = prefs.contains(PREF_MANUAL_NAME_BOOKING)
+            val manualForCurrent = hasManualName && (manualNameForBooking.isBlank() || manualNameForBooking == result.bookingId)
+            val staleManualName = hasManualName && !manualForCurrent
+            if (manualForCurrent) editor.putString(PREF_MANUAL_NAME_BOOKING, result.bookingId)
+            if (staleManualName) {
+                editor.remove(PREF_MANUAL_NAME_BOOKING)
+            }
             val encoded = SteadlaneRideSupport.encodeJson(result.state)
             if (prefs.getString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, "") != encoded) {
                 editor.putString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, encoded)
                 changed = true
             }
-            if (result.riderName.isNotBlank() && result.riderName != currentName) {
+            if (!manualForCurrent &&
+                result.riderName.isNotBlank() && (result.riderName != currentName || !nameFromSteadlane)
+            ) {
                 val rev = prefs.getLong("current_rider_name_revision", 0L) + 1L
                 editor.putString("current_rider_name", result.riderName)
                     .putLong("current_rider_name_revision", rev)
                     .putBoolean("steadlane_rider_name_active", true)
                 changed = true
+            } else if (staleManualName) {
+                editor.remove("current_rider_name")
+                    .putLong("current_rider_name_revision", prefs.getLong("current_rider_name_revision", 0L) + 1L)
+                changed = true
+            } else if (result.riderName.isBlank() && nameFromSteadlane) {
+                editor.remove("current_rider_name")
+                    .putLong("current_rider_name_revision", prefs.getLong("current_rider_name_revision", 0L) + 1L)
+                    .putBoolean("steadlane_rider_name_active", false)
+                changed = true
             }
-        } else if (previousActive) {
-            revokeShareLinkAsync(context)
-            editor.remove(SteadlaneRideSupport.PREF_STEADLANE_RIDE)
-            if (nameFromSteadlane) {
+        } else if (prefs.getString(PREF_ACTIVE_BOOKING, "").orEmpty().isNotBlank() ||
+            SteadlaneRideSupport.decodeJson(prefs.getString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, "").orEmpty()).active
+        ) {
+            queueCurrentShareRevocation(context)
+            editor.remove(SteadlaneRideSupport.PREF_STEADLANE_RIDE).remove(PREF_ACTIVE_BOOKING)
+            val manualNameForBooking = prefs.getString(PREF_MANUAL_NAME_BOOKING, "").orEmpty()
+            if (nameFromSteadlane || manualNameForBooking.isNotBlank()) {
                 val rev = prefs.getLong("current_rider_name_revision", 0L) + 1L
                 editor.putString("current_rider_name", "")
                     .putLong("current_rider_name_revision", rev)
                     .putBoolean("steadlane_rider_name_active", false)
+                    .remove(PREF_MANUAL_NAME_BOOKING)
             }
             changed = true
         }
@@ -232,7 +402,7 @@ internal object SteadlaneApiClient {
             editor.putString(PREF_LAST_SYNC_STATUS, result.message)
         }
         editor.apply()
-        return changed
+        changed
     }
 
     fun publishShareLink(
@@ -241,21 +411,30 @@ internal object SteadlaneApiClient {
         status: String,
         driverName: String,
         state: SteadlaneRideState,
+        generation: Long,
+        sequence: Long = 0L,
     ): String? {
+        return synchronized(shareWireLock) {
         val relayOrigin = BuildConfig.MUSIC_REMOTE_RELAY_URL.trim().trimEnd('/')
-        if (relayOrigin.isBlank() || !relayOrigin.startsWith("https://")) return null
-        val prefs = context.getSharedPreferences(BridgeProtocol.PREFS, Context.MODE_PRIVATE)
-        var roomId = prefs.getString(PREF_SHARE_ROOM_ID, "").orEmpty()
-        var writeToken = prefs.getString(PREF_SHARE_WRITE_TOKEN, "").orEmpty()
-        val storedBooking = prefs.getString(PREF_SHARE_BOOKING_ID, "").orEmpty()
-        if (roomId.length != 43 || writeToken.length != 43 || (bookingId.isNotBlank() && storedBooking != bookingId)) {
-            roomId = randomToken()
-            writeToken = randomToken()
-            prefs.edit()
-                .putString(PREF_SHARE_ROOM_ID, roomId)
-                .putString(PREF_SHARE_WRITE_TOKEN, writeToken)
-                .putString(PREF_SHARE_BOOKING_ID, bookingId)
-                .apply()
+        if (!relayOrigin.startsWith("https://")) return@synchronized null
+        val (roomId, writeToken) = synchronized(stateLock) {
+            val prefs = prefs(context)
+            if (!isCurrentGeneration(context, generation) ||
+                (sequence > 0 && sequence != lastObservedSequence) ||
+                (bookingId.isBlank() && !prefs.getBoolean(PREF_MANUAL_RIDE, false))
+            ) return null
+            var room = prefs.getString(PREF_SHARE_ROOM_ID, "").orEmpty()
+            var token = prefs.getString(PREF_SHARE_WRITE_TOKEN, "").orEmpty()
+            val storedBooking = prefs.getString(PREF_SHARE_BOOKING_ID, "").orEmpty()
+            if (room.length != 43 || token.length != 43 || storedBooking != bookingId) {
+                queueCurrentShareRevocation(context)
+                room = randomToken()
+                token = randomToken()
+                prefs.edit().putString(PREF_SHARE_ROOM_ID, room)
+                    .putString(PREF_SHARE_WRITE_TOKEN, token)
+                    .putString(PREF_SHARE_BOOKING_ID, bookingId).apply()
+            }
+            room to token
         }
         val points = JSONArray()
         state.routePoints.takeLast(SteadlaneRideSupport.MAX_ROUTE_POINTS).forEach { pt ->
@@ -276,47 +455,141 @@ internal object SteadlaneApiClient {
             headers = mapOf("Authorization" to "Bearer $writeToken"),
             body = payload,
         )
-        return if (res != null && res.first in 200..299) "$relayOrigin/follow/$roomId" else null
+        synchronized(stateLock) {
+            if (!isCurrentGeneration(context, generation) ||
+                (sequence > 0 && sequence != lastObservedSequence) ||
+                prefs(context).getString(PREF_SHARE_ROOM_ID, "") != roomId
+            ) return null
+        }
+            if (res != null && res.first in 200..299) "$relayOrigin/follow/$roomId" else null
+        }
     }
 
-    fun revokeShareLinkAsync(context: Context) {
-        val relayOrigin = BuildConfig.MUSIC_REMOTE_RELAY_URL.trim().trimEnd('/')
-        val prefs = context.getSharedPreferences(BridgeProtocol.PREFS, Context.MODE_PRIVATE)
-        val roomId = prefs.getString(PREF_SHARE_ROOM_ID, "").orEmpty()
-        val writeToken = prefs.getString(PREF_SHARE_WRITE_TOKEN, "").orEmpty()
-        prefs.edit()
-            .remove(PREF_SHARE_ROOM_ID)
-            .remove(PREF_SHARE_WRITE_TOKEN)
-            .remove(PREF_SHARE_BOOKING_ID)
-            .apply()
-        if (relayOrigin.isBlank() || roomId.length != 43 || writeToken.length != 43) return
-        Thread({
-            httpJson(
-                url = "$relayOrigin/share/$roomId",
-                method = "DELETE",
-                headers = mapOf("Authorization" to "Bearer $writeToken"),
-            )
-        }, "steadlane-revoke-share").start()
+    /**
+     * Save the credentials before clearing them. A failed DELETE (including 404 after a
+     * timed-out first PUT) is retried until the relay's six hour share lifetime passes.
+     */
+    private fun queueCurrentShareRevocation(context: Context) {
+        val prefs = prefs(context)
+        val room = prefs.getString(PREF_SHARE_ROOM_ID, "").orEmpty()
+        val token = prefs.getString(PREF_SHARE_WRITE_TOKEN, "").orEmpty()
+        val pending = runCatching { JSONArray(prefs.getString(PREF_PENDING_REVOKES, "[]") ?: "[]") }.getOrElse { JSONArray() }
+        if (room.length == 43 && token.length == 43) {
+            var alreadyQueued = false
+            for (i in 0 until pending.length()) {
+                if (pending.optJSONObject(i)?.optString("room") == room) alreadyQueued = true
+            }
+            if (!alreadyQueued) pending.put(JSONObject().put("room", room).put("token", token)
+                .put("until", System.currentTimeMillis() + SHARE_LIFETIME_MS + 60_000L))
+        }
+        prefs.edit().putString(PREF_PENDING_REVOKES, pending.toString())
+            .remove(PREF_SHARE_ROOM_ID).remove(PREF_SHARE_WRITE_TOKEN).remove(PREF_SHARE_BOOKING_ID).apply()
+        schedulePendingRevokes(context)
     }
 
-    private fun validAccessToken(context: Context): String? {
-        val prefs = context.getSharedPreferences(BridgeProtocol.PREFS, Context.MODE_PRIVATE)
+    private fun schedulePendingRevokes(context: Context) {
+        if (revokeScheduled || prefs(context).getString(PREF_PENDING_REVOKES, "[]") == "[]") return
+        revokeScheduled = true
+        val app = context.applicationContext
+        shareExecutor.execute { retryPendingRevokes(app) }
+    }
+
+    /** Resume persisted revocations even when the driver has signed out. */
+    fun resumePendingRevokes(context: Context) = synchronized(stateLock) {
+        schedulePendingRevokes(context)
+    }
+
+    private fun retryPendingRevokes(context: Context) {
+        val origin = BuildConfig.MUSIC_REMOTE_RELAY_URL.trim().trimEnd('/')
+        val snapshot = synchronized(stateLock) {
+            val raw = prefs(context).getString(PREF_PENDING_REVOKES, "[]").orEmpty()
+            runCatching { JSONArray(raw) }.getOrElse { JSONArray() }
+        }
+        val finished = mutableSetOf<String>()
+        for (i in 0 until snapshot.length()) {
+            val entry = snapshot.optJSONObject(i) ?: continue
+            val room = entry.optString("room")
+            val token = entry.optString("token")
+            if (room.length != 43 || token.length != 43 || entry.optLong("until") <= System.currentTimeMillis()) {
+                finished.add(room)
+                continue
+            }
+            val response = synchronized(shareWireLock) {
+                if (!origin.startsWith("https://")) null else httpJson(
+                    "$origin/share/$room", "DELETE", mapOf("Authorization" to "Bearer $token"),
+                )
+            }
+            if (response != null && response.first in 200..299) finished.add(room)
+        }
+        synchronized(stateLock) {
+            val prefs = prefs(context)
+            val current = runCatching { JSONArray(prefs.getString(PREF_PENDING_REVOKES, "[]") ?: "[]") }.getOrElse { JSONArray() }
+            val remaining = JSONArray()
+            for (i in 0 until current.length()) {
+                val entry = current.optJSONObject(i) ?: continue
+                if (entry.optString("room") !in finished) remaining.put(entry)
+            }
+            prefs.edit().putString(PREF_PENDING_REVOKES, remaining.toString()).apply()
+            revokeScheduled = false
+            if (remaining.length() > 0) {
+                revokeScheduled = true
+                shareExecutor.schedule({ retryPendingRevokes(context) }, 60, TimeUnit.SECONDS)
+            }
+        }
+    }
+
+    fun revokeShareLinkAsync(context: Context) = synchronized(stateLock) {
+        queueCurrentShareRevocation(context)
+    }
+
+    internal fun trackingObject(response: JSONObject): JSONObject =
+        response.optJSONObject("tracking") ?: response
+
+    internal fun text(json: JSONObject, vararg keys: String): String =
+        keys.firstNotNullOfOrNull { key -> (json.opt(key) as? String)?.trim()?.takeIf(String::isNotBlank) }.orEmpty()
+
+    // The server validates the bearer token. Its subject filters the mixed
+    // passenger/driver booking list to rides assigned to this driver.
+    internal fun tokenSubject(token: String): String? = runCatching {
+        val payload = token.split('.').takeIf { it.size == 3 }?.get(1) ?: return null
+        val decoded = java.util.Base64.getUrlDecoder().decode(payload).toString(StandardCharsets.UTF_8)
+        text(JSONObject(decoded), "sub").takeIf(String::isNotBlank)
+    }.getOrNull()
+
+    internal fun selectActiveBooking(rows: List<JSONObject>, suppressed: Set<String>, driverId: String): JSONObject? =
+        rows.filter {
+            it.optString("status") in ACTIVE_STATUSES &&
+                text(it, "assigned_driver_id") == driverId &&
+                text(it, "id").isNotBlank() && text(it, "id") !in suppressed
+        }.minByOrNull { listOf("in_progress", "arrived", "driver_en_route", "assigned").indexOf(it.optString("status")) }
+
+    internal fun acceptsResult(generation: Long, currentGeneration: Long, sequence: Long, latestSequence: Long): Boolean =
+        generation == currentGeneration && sequence >= latestSequence
+
+    private fun validAccessToken(context: Context, generation: Long): String? = synchronized(authRefreshLock) {
+        val prefs = prefs(context)
+        if (!isCurrentGeneration(context, generation) || !isSignedIn(context)) return@synchronized null
         val access = prefs.getString(PREF_ACCESS_TOKEN, "").orEmpty()
         val expiresAt = prefs.getLong(PREF_TOKEN_EXPIRES_AT_MS, 0L)
-        if (access.isNotBlank() && System.currentTimeMillis() + 60_000L < expiresAt) return access
+        if (access.isNotBlank() && System.currentTimeMillis() + 60_000L < expiresAt) return@synchronized access
         val refresh = prefs.getString(PREF_REFRESH_TOKEN, "").orEmpty()
-        if (refresh.isBlank()) return null
-        val config = fetchPublicConfig(context) ?: return null
+        if (refresh.isBlank()) return@synchronized null
+        val config = fetchPublicConfig(context) ?: return@synchronized null
         val res = httpJson(
             url = "${config.supabaseUrl.trimEnd('/')}/auth/v1/token?grant_type=refresh_token",
             method = "POST",
             headers = mapOf("apikey" to config.supabasePublishableKey),
             body = JSONObject().put("refresh_token", refresh).toString(),
-        ) ?: return null
-        if (res.first !in 200..299) return null
+        ) ?: return@synchronized null
+        if (res.first !in 200..299) return@synchronized null
         val email = prefs.getString(PREF_USER_EMAIL, "").orEmpty()
-        val saved = saveAuthResponse(context, email, config, res.second)
-        return if (saved.ok) prefs.getString(PREF_ACCESS_TOKEN, "").orEmpty().takeIf(String::isNotBlank) else null
+        synchronized(stateLock) {
+            if (!isCurrentGeneration(context, generation) || prefs.getString(PREF_REFRESH_TOKEN, "") != refresh) {
+                return@synchronized null
+            }
+            val saved = saveAuthResponse(context, email, config, res.second)
+            if (saved.ok) prefs.getString(PREF_ACCESS_TOKEN, "").orEmpty().takeIf(String::isNotBlank) else null
+        }
     }
 
     private fun fetchPublicConfig(context: Context): PublicConfig? {

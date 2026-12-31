@@ -451,6 +451,7 @@ class PixelBridgeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        SteadlaneApiClient.resumePendingRevokes(applicationContext)
         ensurePairingCode()
         getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(passengerInfoPrefsListener)
         createNotificationChannel()
@@ -693,13 +694,7 @@ class PixelBridgeService : Service() {
             return
         }
 
-        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
-        val nameRevision = nextRiderNameRevision(prefs.getLong(PREF_RIDER_NAME_REVISION, 0L))
-        prefs.edit()
-            .putString(PREF_CURRENT_RIDER_NAME, riderName)
-            .putLong(PREF_RIDER_NAME_REVISION, nameRevision)
-            .remove(PREF_LEGACY_MANUAL_RIDER_NAME)
-            .apply()
+        val nameRevision = SteadlaneApiClient.setManualRiderName(this, riderName)
         sendBroadcast(
             Intent(ACTION_RIDER_NAME_UPDATED)
                 .setPackage(packageName)
@@ -713,9 +708,6 @@ class PixelBridgeService : Service() {
             },
         )
     }
-
-    private fun nextRiderNameRevision(current: Long): Long =
-        if (current >= Long.MAX_VALUE - 1L) 1L else current + 1L
 
     private var pendingNameConfirmation: Long? = null
 
@@ -759,6 +751,9 @@ class PixelBridgeService : Service() {
             publishPixelDriverStatus("A tablet reset is already waiting for confirmation.")
             return
         }
+        // Stop the phone's booking poll from restoring the old rider while the
+        // tablet reset is in flight, including when the tablet is offline.
+        SteadlaneApiClient.resetRide(this, clearManualName = true)
         if (subscribers.isEmpty()) {
             if (automatic) {
                 prefs.edit().putBoolean("auto_reset_pending", true).apply()
@@ -780,6 +775,7 @@ class PixelBridgeService : Service() {
             .put("kind", "driverCommand")
             .put("action", "resetForNextPassenger")
             .put("commandId", commandId)
+            .put("riderNameRevision", pendingTabletResetNameRevision)
             .put("expiresAtMs", System.currentTimeMillis() + TABLET_RESET_COMMAND_TTL_MS)
         val resetBytes = resetCommand.toString().toByteArray(StandardCharsets.UTF_8)
         subscribers.toList().forEach { device ->
@@ -802,16 +798,13 @@ class PixelBridgeService : Service() {
             val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
             val riderNameChangedDuringReset = resetNameRevision != null &&
                 prefs.getLong(PREF_RIDER_NAME_REVISION, 0L) != resetNameRevision
-            val editor = prefs.edit()
+            prefs.edit()
                 .putBoolean("auto_reset_pending", false)
                 .remove("auto_reset_pending_at_ms")
-            if (resetNameRevision != null && prefs.getLong(PREF_RIDER_NAME_REVISION, 0L) == resetNameRevision) {
-                editor.putLong(PREF_RIDER_NAME_REVISION, nextRiderNameRevision(resetNameRevision))
-                    .remove(PREF_CURRENT_RIDER_NAME)
-                    .remove(PREF_LEGACY_MANUAL_RIDER_NAME)
-            }
-            editor.apply()
-            if (riderNameChangedDuringReset) publishPassengerInfo()
+                .apply()
+            // The phone cleared its old rider when it sent the command. Send
+            // the latest snapshot even if a new rider was entered before ACK.
+            publishPassengerInfo()
             val manager = getSystemService(NotificationManager::class.java)
             for (id in REQUEST_NOTIFICATION_ID until nextRequestNotificationId) manager.cancel(id)
             publishPixelDriverStatus(
@@ -3568,7 +3561,6 @@ class PixelBridgeService : Service() {
         private const val EXTRA_REMOTE_RIDER_NAME = "passenger_first_name"
         private const val PREF_CURRENT_RIDER_NAME = "current_rider_name"
         private const val PREF_RIDER_NAME_REVISION = "current_rider_name_revision"
-        private const val PREF_LEGACY_MANUAL_RIDER_NAME = "current_rider_name_manual"
         private const val SET_RIDER_NAME_ACTION_REQUEST_CODE = 713
         private const val MAX_REMOTE_RIDER_NAME_INPUT_CHARS = 96
         private const val MAX_DRIVER_REPLY_LENGTH = 500

@@ -488,6 +488,15 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+    private val steadlanePrefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == SteadlaneRideSupport.PREF_STEADLANE_RIDE ||
+            key == SteadlaneApiClient.PREF_LAST_SYNC_STATUS ||
+            key == SteadlaneApiClient.PREF_REFRESH_TOKEN
+        ) {
+            updateSteadlaneRideUi()
+        }
+        if (key == "current_rider_name") updateCurrentRiderNameUi()
+    }
     private val weatherExecutor = Executors.newSingleThreadExecutor()
     private val adMediaAuditExecutor = Executors.newSingleThreadExecutor()
     private var adMediaAuditGeneration = 0
@@ -511,6 +520,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!isTablet) SteadlaneApiClient.resumePendingRevokes(applicationContext)
         if (isTablet && loadAdUris().isNotEmpty()) auditSelectedAdMedia()
         onBackPressedDispatcher.addCallback(this, phoneTabletPreviewBackCallback)
         onBackPressedDispatcher.addCallback(this, karaokeBackCallback)
@@ -763,23 +773,7 @@ class MainActivity : ComponentActivity() {
                     CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, baseDensity.fontScale * textScale)) {
                         RideCompanionExpressiveTheme(isDark = PassengerDisplaySettings.isNightMode(this@MainActivity)) {
                             PassengerMediaSidePanel(
-                                state = PassengerDockState(
-                                    phoneConnected = playerConnected,
-                                    media = media,
-                                    isNightMode = PassengerDisplaySettings.isNightMode(this@MainActivity),
-                                    languageCode = currentLanguageCode(),
-                                    compact = compact,
-                                    remoteQr = passengerMusicRemoteQrImage.takeIf {
-                                        passengerMusicRemoteStatus == PassengerMusicRemoteStatus.CONNECTED
-                                    },
-                                    remoteStatus = passengerMusicRemoteStatusText(),
-                                    remoteHint = passengerMusicRemoteHintText(),
-                                    jam = if (carJamMode) com.ridecompanion.app.ui.expressive.TabletJam(
-                                        remoteSessionGeneration, carJamPolicy.avatars, carJamPolicy.face("tablet"),
-                                        carJamPolicy.requests().map(::jamRow), carJamPolicy.picks().map(::jamRow),
-                                        jamResults().map(::jamRow), catalogLoading, ::tabletJamAction,
-                                    ) else null,
-                                ),
+                                state = passengerDockState(media, compact),
                                 copy = expressiveDockCopy(),
                                 actions = PassengerDockActions(
                                     onOpenMediaControls = { if (!phoneTabletPreviewMode) showMediaPopup() },
@@ -871,13 +865,7 @@ class MainActivity : ComponentActivity() {
                     CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, baseDensity.fontScale * textScale)) {
                         RideCompanionExpressiveTheme(isDark = PassengerDisplaySettings.isNightMode(this@MainActivity)) {
                             PassengerCompactNowPlayingBar(
-                                state = PassengerDockState(
-                                    media = media,
-                                    isNightMode = PassengerDisplaySettings.isNightMode(this@MainActivity),
-                                    languageCode = currentLanguageCode(),
-                                    compact = true,
-                                    phoneConnected = playerConnected,
-                                ),
+                                state = passengerDockState(media, compact = true),
                                 copy = expressiveDockCopy(),
                                 actions = PassengerDockActions(
                                     onOpenMediaControls = { if (!phoneTabletPreviewMode) showMediaPopup() },
@@ -2052,6 +2040,24 @@ class MainActivity : ComponentActivity() {
         "Info" -> PassengerDockTab.INFO
         else -> PassengerDockTab.HOME
     }
+
+    private fun passengerDockState(media: PassengerDockMediaState, compact: Boolean) = PassengerDockState(
+        phoneConnected = playerConnected,
+        media = media,
+        isNightMode = PassengerDisplaySettings.isNightMode(this),
+        languageCode = currentLanguageCode(),
+        compact = compact,
+        remoteQr = passengerMusicRemoteQrImage.takeIf {
+            passengerMusicRemoteStatus == PassengerMusicRemoteStatus.CONNECTED
+        },
+        remoteStatus = passengerMusicRemoteStatusText(),
+        remoteHint = passengerMusicRemoteHintText(),
+        jam = if (carJamMode) com.ridecompanion.app.ui.expressive.TabletJam(
+            remoteSessionGeneration, carJamPolicy.avatars, carJamPolicy.face("tablet"),
+            carJamPolicy.requests().map(::jamRow), carJamPolicy.picks().map(::jamRow),
+            jamResults().map(::jamRow), catalogLoading, ::tabletJamAction,
+        ) else null,
+    )
 
     private fun expressiveDockCopy() = PassengerDockCopy(
         musicOfflineLabel = tr("Music is temporarily unavailable"),
@@ -4491,6 +4497,9 @@ class MainActivity : ComponentActivity() {
                 ContextCompat.RECEIVER_NOT_EXPORTED,
             )
             pixelResetReceiverRegistered = true
+            getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+                .registerOnSharedPreferenceChangeListener(steadlanePrefsListener)
+            updateSteadlaneRideUi()
         }
     }
 
@@ -4503,6 +4512,8 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         if (pixelResetReceiverRegistered) {
             unregisterReceiver(pixelResetStatusReceiver)
+            getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+                .unregisterOnSharedPreferenceChangeListener(steadlanePrefsListener)
             pixelResetReceiverRegistered = false
         }
         super.onStop()
@@ -4921,18 +4932,30 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 "passengerInfo" -> {
+                    val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+                    val riderNameRevision = data.optLong("riderNameRevision", -1L)
+                    val pairingPin = prefs.getString("tablet_pairing_pin", "").orEmpty()
+                    val resetRevision = if (prefs.getString(PREF_TABLET_RESET_PAIRING_PIN, "").orEmpty() == pairingPin) {
+                        prefs.getLong(PREF_TABLET_RESET_NAME_REVISION, -1L)
+                    } else -1L
+                    // An in-flight Bluetooth snapshot can arrive after the reset
+                    // command. Keep its old rider and trip data off the screen.
+                    val staleRider = resetRevision >= 0L && riderNameRevision < resetRevision
                     val name = data.optString("driverName").ifBlank { "Your driver" }
-                    val riderName = PassengerName.normalizeFirstName(data.optString("riderName")).orEmpty()
+                    val riderName = if (staleRider) prefs.getString("current_rider_name", "").orEmpty()
+                    else PassengerName.normalizeFirstName(data.optString("riderName")).orEmpty()
                     val note = data.optString("driverNote").ifBlank { "Happy to help with bags or a local recommendation." }
                     driverProfileValues = DRIVER_PROFILE_KEYS.associateWith { key -> data.optString(key) }
-                    val syncedSteadlaneJson = data.optString("steadlaneRide")
+                    val syncedSteadlaneJson = if (staleRider) {
+                        prefs.getString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, "").orEmpty()
+                    } else data.optString("steadlaneRide")
                     steadlaneRideState = SteadlaneRideSupport.decodeJson(syncedSteadlaneJson)
                     val weatherUpdatedAt = data.optLong("weatherUpdatedAt", 0L)
                     val weatherFresh = WeatherClient.isCurrentConditionsFresh(weatherUpdatedAt)
                     weatherAreaValue = if (weatherFresh) data.optString("weatherArea") else ""
                     weatherSummaryValue = if (weatherFresh) data.optString("weatherSummary") else ""
                     weatherTipValue = if (weatherFresh) data.optString("weatherTip") else ""
-                    getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
+                    prefs.edit()
                         .putString("current_rider_name", riderName)
                         .putString("driver_display_name", name)
                         .putString("driver_note", note)
@@ -4942,6 +4965,12 @@ class MainActivity : ComponentActivity() {
                         .putString("weather_tip", weatherTipValue)
                         .putLong("weather_updated_at", if (weatherFresh) weatherUpdatedAt else 0L)
                         .putString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, syncedSteadlaneJson)
+                        .also { editor ->
+                            if (!staleRider && riderNameRevision >= 0L && pairingPin.isNotBlank()) {
+                                editor.putLong(PREF_TABLET_RESET_NAME_REVISION, riderNameRevision)
+                                    .putString(PREF_TABLET_RESET_PAIRING_PIN, pairingPin)
+                            }
+                        }
                         .also { editor -> DRIVER_PROFILE_KEYS.forEach { key -> editor.putString(key, driverProfileValues[key].orEmpty()) } }
                         .apply()
                     if (weatherFresh) scheduleWeatherExpiry(weatherUpdatedAt) else weatherExpiryHandler.removeCallbacks(weatherExpiryCheck)
@@ -4955,13 +4984,12 @@ class MainActivity : ComponentActivity() {
                     weatherTipView?.text = tr(weatherTipValue)
                     weatherTipView?.visibility = if (weatherTipValue.isBlank()) View.GONE else View.VISIBLE
                     updateExpressiveScreens()
-                    val riderNameRevision = data.optLong("riderNameRevision", -1L)
                     if (riderNameRevision >= 0L) {
                         tabletBleClient?.send(
                             JSONObject()
                                 .put("action", "riderNameAck")
                                 .put("riderNameRevision", riderNameRevision)
-                                .put("riderNamePresent", riderName.isNotBlank())
+                                .put("riderNamePresent", !staleRider && riderName.isNotBlank())
                                 .toString()
                                 .toByteArray(Charsets.UTF_8),
                         )
@@ -5981,7 +6009,7 @@ class MainActivity : ComponentActivity() {
             tabletBleClient?.send(BridgeProtocol.driverCommandResult(commandId, succeeded = false))
             return
         }
-        if (!resetForNextPassenger(commandId)) {
+        if (!resetForNextPassenger(commandId, data.optLong("riderNameRevision", -1L))) {
             tabletBleClient?.send(BridgeProtocol.driverCommandResult(commandId, succeeded = false))
             return
         }
@@ -6101,7 +6129,7 @@ class MainActivity : ComponentActivity() {
         prefs.edit().putString(DISPLAY_DEFAULTS_KEY, defaults.toString()).apply()
     }
 
-    private fun resetForNextPassenger(commandId: String): Boolean {
+    private fun resetForNextPassenger(commandId: String, riderNameRevision: Long): Boolean {
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
         val defaults = runCatching { JSONObject(prefs.getString(DISPLAY_DEFAULTS_KEY, "{}") ?: "{}") }.getOrNull()
         val edit = prefs.edit()
@@ -6113,13 +6141,26 @@ class MainActivity : ComponentActivity() {
                 else -> edit.remove(key)
             }
         }
+        val pairingPin = prefs.getString("tablet_pairing_pin", "").orEmpty()
+        val seenRevision = if (prefs.getString(PREF_TABLET_RESET_PAIRING_PIN, "").orEmpty() == pairingPin) {
+            prefs.getLong(PREF_TABLET_RESET_NAME_REVISION, -1L)
+        } else -1L
+        val newerRiderAlreadyReceived = riderNameRevision >= 0L && seenRevision > riderNameRevision
+        if (riderNameRevision >= 0L && !newerRiderAlreadyReceived) {
+            edit.putLong(PREF_TABLET_RESET_NAME_REVISION, riderNameRevision)
+                .putString(PREF_TABLET_RESET_PAIRING_PIN, pairingPin)
+        }
+        if (!newerRiderAlreadyReceived) {
+            edit.remove("current_rider_name")
+                .remove(SteadlaneRideSupport.PREF_STEADLANE_RIDE)
+        }
         val resetSaved = edit
-            .remove("current_rider_name")
             .remove(RECENT_SEARCHES_KEY)
             .putString("passenger_language", DEFAULT_PASSENGER_LANGUAGE)
             .putString(PREF_APPLIED_TABLET_RESET_COMMAND_ID, commandId)
             .commit()
         if (!resetSaved) return false
+        if (!newerRiderAlreadyReceived) steadlaneRideState = SteadlaneRideState()
         setKaraokeMode(false)
         passengerGeneration++
         dismissPassengerDialogs()
@@ -7166,6 +7207,7 @@ class MainActivity : ComponentActivity() {
                     Toast.makeText(this, tr("Could not reach Steadlane right now."), Toast.LENGTH_LONG).show()
                     return@runOnUiThread
                 }
+                if (!SteadlaneApiClient.isCurrentGeneration(applicationContext, result.generation)) return@runOnUiThread
                 SteadlaneApiClient.applySyncResult(applicationContext, result, previous.active)
                 updateCurrentRiderNameUi()
                 updateSteadlaneRideUi()
@@ -7217,12 +7259,20 @@ class MainActivity : ComponentActivity() {
             .setNegativeButton(tr("Cancel"), null)
             .setPositiveButton(tr("Save")) { _, _ ->
                 val rawUrl = urlInput.text.toString().trim()
-                val normalizedUrl = if (rawUrl.isBlank()) "" else {
+                val enteredUrl = if (rawUrl.isBlank()) "" else {
                     SteadlaneRideSupport.normalizeTrackingUrl(rawUrl) ?: run {
                         Toast.makeText(this, tr("Enter a valid https:// tracking link."), Toast.LENGTH_LONG).show()
                         return@setPositiveButton
                     }
                 }
+                // Saving a manual ride revokes the old relay room. Replace its
+                // prefilled link with a fresh room instead of sending a dead link.
+                val relayOrigin = BuildConfig.MUSIC_REMOTE_RELAY_URL.trim().trimEnd('/')
+                val roomId = prefs.getString(SteadlaneApiClient.PREF_SHARE_ROOM_ID, "").orEmpty()
+                val isCurrentRelayLink = relayOrigin.startsWith("https://") &&
+                    roomId.matches(Regex("[A-Za-z0-9_-]{43}")) &&
+                    enteredUrl == current.trackingUrl && enteredUrl == "$relayOrigin/follow/$roomId"
+                val normalizedUrl = if (isCurrentRelayLink) "" else enteredUrl
                 val destination = destInput.text.toString().trim().take(SteadlaneRideSupport.MAX_DESTINATION_CHARS)
                 val eta = etaInput.text.toString().trim().toIntOrNull()?.coerceIn(0, 360) ?: 0
                 val now = System.currentTimeMillis()
@@ -7235,7 +7285,7 @@ class MainActivity : ComponentActivity() {
                     lastUpdatedAtMs = now,
                     routePoints = if (current.active) current.routePoints else emptyList(),
                 )
-                prefs.edit().putString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, SteadlaneRideSupport.encodeJson(next)).apply()
+                val generation = SteadlaneApiClient.startManualRide(applicationContext, next)
                 updateSteadlaneRideUi()
                 if (normalizedUrl.isBlank()) {
                     val driverName = prefs.getString("driver_display_name", "").orEmpty()
@@ -7246,12 +7296,11 @@ class MainActivity : ComponentActivity() {
                             status = "in_progress",
                             driverName = driverName,
                             state = next,
+                            generation = generation,
                         )
-                        if (!shareUrl.isNullOrBlank()) {
-                            prefs.edit().putString(
-                                SteadlaneRideSupport.PREF_STEADLANE_RIDE,
-                                SteadlaneRideSupport.encodeJson(next.copy(trackingUrl = shareUrl)),
-                            ).apply()
+                        if (!shareUrl.isNullOrBlank() &&
+                            SteadlaneApiClient.saveManualShareUrl(applicationContext, generation, next, shareUrl)
+                        ) {
                             runOnUiThread { updateSteadlaneRideUi() }
                         }
                     }, "steadlane-publish-share").start()
@@ -7261,10 +7310,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun endSteadlaneRide() {
-        SteadlaneApiClient.revokeShareLinkAsync(applicationContext)
-        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
-            .remove(SteadlaneRideSupport.PREF_STEADLANE_RIDE)
-            .apply()
+        SteadlaneApiClient.resetRide(applicationContext)
         updateSteadlaneRideUi()
     }
 
@@ -7956,7 +8002,6 @@ class MainActivity : ComponentActivity() {
             setPhoneResetStatus("Allow Nearby devices, then tap Next passenger again.")
             return
         }
-        endSteadlaneRide()
         setPhoneResetStatus("Sending next-passenger reset to the tablet…")
         try {
             ContextCompat.startForegroundService(
@@ -8509,6 +8554,8 @@ class MainActivity : ComponentActivity() {
         private const val PREF_LAST_RIDER_REQUEST_ID = "tablet_last_rider_request_id"
         private const val PREF_LAST_DRIVER_REPLY_TEXT = "tablet_last_driver_reply_text"
         private const val PREF_LAST_TABLET_RESET_COMMAND_ID = "tablet_last_reset_command_id"
+        private const val PREF_TABLET_RESET_NAME_REVISION = "tablet_reset_name_revision"
+        private const val PREF_TABLET_RESET_PAIRING_PIN = "tablet_reset_pairing_pin"
         internal const val PREF_PENDING_TABLET_RESET_COMMAND_ID = "tablet_pending_reset_command_id"
         internal const val PREF_APPLIED_TABLET_RESET_COMMAND_ID = "tablet_applied_reset_command_id"
         private const val PREF_COMPLETED_TABLET_RESET_COMMAND_IDS = "tablet_completed_reset_command_ids"
