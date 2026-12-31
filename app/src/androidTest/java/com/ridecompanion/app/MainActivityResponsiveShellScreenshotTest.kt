@@ -13,6 +13,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
+import androidx.compose.ui.graphics.asImageBitmap
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -183,6 +184,10 @@ class MainActivityResponsiveShellScreenshotTest {
             }
             persistScreenshotForHost(name, screenshot)
             screenshot.recycle()
+            if (width == 800 && textScaleLevel == 0) {
+                verifyCompactCarJamOpensAndCloses(mainActivity)
+                verifyCompactLegacyRemoteRequiresConnection(mainActivity)
+            }
             if (width == 1024 && appearance == "dark") {
                 verifySteadlaneBookingOpensAndCloses()
                 instrumentation.runOnMainSync { invokePrivate(mainActivity, "showDeveloperPanel") }
@@ -198,6 +203,91 @@ class MainActivityResponsiveShellScreenshotTest {
             instrumentation.runOnMainSync { mainActivity.finish() }
             device.waitForIdle()
         }
+    }
+
+    private fun verifyCompactCarJamOpensAndCloses(activity: MainActivity) {
+        instrumentation.runOnMainSync {
+            // Supply a local QR without connecting the test to a live passenger music room.
+            invokePrivate(activity, "stopPassengerMusicRemoteSession")
+            val qr = WifiQrCode.createBitmap("https://example.com/car-jam-test", size = 240)
+            setPrivateField(activity, "carJamMode", true)
+            setPrivateField(activity, "passengerMusicRemoteStatus", PassengerMusicRemoteStatus.CONNECTED)
+            setPrivateField(activity, "passengerMusicRemoteQrImage", qr.asImageBitmap())
+            invokePrivate(activity, "updateExpressiveScreens")
+        }
+        val button = requireNotNull(device.wait(Until.findObject(By.text("Car Jam")), 5_000)) {
+            "Compact Car Jam entry did not appear. ${remoteUiDiagnostics(activity, "car-jam")}"
+        }
+        val bounds = button.visibleBounds
+        assertTrue("Car Jam target is too small: $bounds", bounds.width() >= 48 && bounds.height() >= 48)
+        button.click()
+        val qrVisible = device.wait(Until.hasObject(By.desc("Join Car Jam")), 5_000)
+        assertTrue(
+            if (qrVisible) "Car Jam QR is visible" else
+                "Car Jam QR did not appear after clicking $bounds. ${remoteUiDiagnostics(activity, "car-jam-qr")}",
+            qrVisible,
+        )
+        val done = requireNotNull(device.wait(Until.findObject(By.text("Done")), 5_000)) {
+            "Car Jam close button did not appear"
+        }
+        done.click()
+        assertTrue("Car Jam dialog did not close", device.wait(Until.gone(By.desc("Join Car Jam")), 5_000))
+    }
+
+    private fun verifyCompactLegacyRemoteRequiresConnection(activity: MainActivity) {
+        instrumentation.runOnMainSync {
+            setPrivateField(activity, "carJamMode", false)
+            invokePrivate(activity, "updateExpressiveScreens")
+        }
+        val remote = requireNotNull(device.wait(Until.findObject(By.text("Music remote")), 5_000)) {
+            "Compact music remote entry did not appear. ${remoteUiDiagnostics(activity, "music-remote")}"
+        }
+        remote.click()
+        val prompt = By.descContains("Want to control music with your phone?")
+        assertTrue("Legacy music remote QR did not appear", device.wait(Until.hasObject(prompt), 5_000))
+        requireNotNull(device.wait(Until.findObject(By.text("Done")), 5_000)).click()
+        assertTrue("Legacy music remote did not close", device.wait(Until.gone(prompt), 5_000))
+        instrumentation.runOnMainSync {
+            setPrivateField(activity, "playerConnected", false)
+            invokePrivate(activity, "updateExpressiveScreens")
+        }
+        assertTrue("Legacy remote should be unavailable when the phone is disconnected", device.wait(
+            Until.gone(By.text("Music remote")), 5_000,
+        ))
+    }
+
+    private fun remoteUiDiagnostics(activity: MainActivity, name: String): String {
+        val fields = mutableListOf<String>()
+        instrumentation.runOnMainSync {
+            for (key in listOf("carJamMode", "playerConnected", "passengerMusicRemoteStatus", "passengerMusicRemoteQrImage", "remoteSessionGeneration", "passengerRoot", "compactPassengerTabs")) {
+                val value = runCatching {
+                    activity.javaClass.getDeclaredField(key).apply { isAccessible = true }.get(activity)
+                }.getOrNull()
+                fields += "$key=${if (key == "passengerRoot" || key == "passengerMusicRemoteQrImage") value != null else value}"
+            }
+        }
+        val hierarchy = File(appContext.filesDir, "qa/$name-hierarchy.xml")
+        runCatching { device.dumpWindowHierarchy(hierarchy) }
+        val xml = runCatching { hierarchy.readText() }.getOrDefault("hierarchy unavailable")
+        // Include the visible accessibility nodes in the test failure as CI may
+        // not collect app-private files when an assertion fails.
+        val attributes = Regex("([\\w-]+)=\"([^\"]*)\"")
+        val nodes = Regex("<node\\b[^>]*>").findAll(xml).map { node ->
+            attributes.findAll(node.value).associate { it.groupValues[1] to it.groupValues[2] }
+        }.filter { it["text"].orEmpty().isNotBlank() || it["content-desc"].orEmpty().isNotBlank() }
+            .take(100).joinToString(" ") {
+                "[text=${it["text"]}, desc=${it["content-desc"]}, clickable=${it["clickable"]}, bounds=${it["bounds"]}]"
+            }
+        val screenshot = runCatching { instrumentation.uiAutomation.takeScreenshot() }.getOrNull()
+        if (screenshot != null) {
+            runCatching {
+                File(appContext.filesDir, "qa/$name-failure.png").outputStream().use {
+                    screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+            }
+            screenshot.recycle()
+        }
+        return "${fields.joinToString()}; nodes=$nodes"
     }
 
     private fun verifySteadlaneBookingOpensAndCloses() {

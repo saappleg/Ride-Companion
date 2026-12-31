@@ -1,5 +1,11 @@
 # Changelog
 
+## Version 0.5.96
+
+- Restores Car Jam and its phone QR on compact tablet layouts.
+- Prevents a reset Steadlane ride from returning during background sync and keeps booking details and tracking links scoped to the current ride.
+- Reads Steadlane's destination and tracking response fields consistently and adds regression coverage for the reset and compact controls.
+
 ## Version 0.5.95
 
 - Fixes first-tap dismissal of the full-screen Steadlane booking screen by matching the launcher’s immersive system-bar behavior. Guest Wi-Fi uses the same swipe-to-reveal system-bar behavior.

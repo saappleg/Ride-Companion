@@ -30,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.ridecompanion.app.R
 import java.text.DateFormat
 import java.util.Date
@@ -468,12 +470,27 @@ fun PassengerCompactNowPlayingBar(
     val title = if (state.phoneConnected) state.media.title.ifBlank { copy.emptyTrackTitle } else copy.musicOfflineLabel
     val artist = if (state.phoneConnected) state.media.artist.ifBlank { copy.emptyTrackArtist } else copy.offlineHint
     val artwork = state.media.artwork.takeIf { state.phoneConnected }
+    val jam = state.jam
+    var showJam by remember(jam?.generation) { mutableStateOf(false) }
+    var showRemote by remember { mutableStateOf(false) }
+    val showLegacyRemote = jam == null && state.phoneConnected && copy.remoteTitle.isNotBlank()
+    LaunchedEffect(showLegacyRemote) {
+        if (!showLegacyRemote) showRemote = false
+    }
+    val openRemote: (() -> Unit)? = when {
+        jam != null -> ({ showJam = true })
+        showLegacyRemote -> ({ showRemote = true })
+        else -> null
+    }
+    val remoteLabel = if (jam != null) "Car Jam" else copy.remoteTitle
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         // Landscape tablets have enough horizontal room for the compact controls even when
         // passenger text is enlarged. Stacking them here steals the vertical space needed by
         // the Home dashboard; only narrow portrait windows need the taller arrangement.
         val stacked = maxWidth < 480.dp
+        val separateRemoteButton = maxWidth < 360.dp ||
+            (LocalDensity.current.fontScale > 1.25f && maxWidth < 560.dp)
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
@@ -481,11 +498,11 @@ fun PassengerCompactNowPlayingBar(
             contentColor = MaterialTheme.colorScheme.onSurface,
             tonalElevation = 2.dp,
         ) {
-            if (stacked) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (stacked) {
                     CompactNowPlayingSummary(
                         title = title,
                         artist = artist,
@@ -494,26 +511,78 @@ fun PassengerCompactNowPlayingBar(
                         onClick = actions.onOpenMediaControls,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    CompactNowPlayingControls(state, copy, actions, Modifier.fillMaxWidth())
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    CompactNowPlayingSummary(
-                        title = title,
-                        artist = artist,
-                        artwork = artwork,
-                        copy = copy,
-                        onClick = actions.onOpenMediaControls,
-                        modifier = Modifier.weight(1f),
+                    CompactNowPlayingControls(
+                        state, copy, actions,
+                        remoteLabel = remoteLabel,
+                        onOpenRemote = openRemote.takeUnless { separateRemoteButton },
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    CompactNowPlayingControls(state, copy, actions, Modifier)
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        CompactNowPlayingSummary(
+                            title = title,
+                            artist = artist,
+                            artwork = artwork,
+                            copy = copy,
+                            onClick = actions.onOpenMediaControls,
+                            modifier = Modifier.weight(1f),
+                        )
+                        CompactNowPlayingControls(
+                            state, copy, actions, remoteLabel = remoteLabel,
+                            onOpenRemote = openRemote.takeUnless { separateRemoteButton },
+                        )
+                    }
+                }
+                if (separateRemoteButton && openRemote != null) {
+                    CompactRemoteButton(remoteLabel, openRemote, Modifier.fillMaxWidth())
+                }
+                if (jam != null && state.remoteQr == null && state.remoteStatus.isNotBlank()) {
+                    Text(
+                        text = state.remoteStatus,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
         }
+    }
+    if (showJam && jam != null) {
+        TabletJamDialog(jam, state.remoteQr, state.languageCode, state.phoneConnected) { showJam = false }
+    }
+    if (showRemote && showLegacyRemote) {
+        Dialog(onDismissRequest = { showRemote = false }) {
+            Surface(shape = RoundedCornerShape(20.dp), color = DockColors.Bar) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    RemoteMusicControlSection(state, copy)
+                    TextButton(
+                        onClick = { showRemote = false },
+                        modifier = Modifier.align(Alignment.End),
+                        colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = DockColors.Accent),
+                    ) {
+                        Text(if (state.languageCode.startsWith("es")) "Cerrar" else "Done")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactRemoteButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    androidx.compose.material3.Button(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 48.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -573,6 +642,8 @@ private fun CompactNowPlayingControls(
     state: PassengerDockState,
     copy: PassengerDockCopy,
     actions: PassengerDockActions,
+    remoteLabel: String,
+    onOpenRemote: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -601,6 +672,9 @@ private fun CompactNowPlayingControls(
             onClick = actions.onNext,
             iconTint = MaterialTheme.colorScheme.onSurface,
         )
+        if (onOpenRemote != null) {
+            CompactRemoteButton(remoteLabel, onOpenRemote)
+        }
         Surface(
             onClick = actions.onOpenKaraoke,
             enabled = state.phoneConnected,
