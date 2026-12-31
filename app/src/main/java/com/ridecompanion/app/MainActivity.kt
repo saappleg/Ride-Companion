@@ -6789,7 +6789,11 @@ class MainActivity : ComponentActivity() {
                 android.view.WindowManager.LayoutParams.MATCH_PARENT,
             )
             WindowCompat.setDecorFitsSystemWindows(wifiWindow, false)
-            WindowInsetsControllerCompat(wifiWindow, wifiWindow.decorView).hide(WindowInsetsCompat.Type.systemBars())
+            // Keep the first passenger tap available to the dialog instead of waking hidden system bars.
+            WindowInsetsControllerCompat(wifiWindow, wifiWindow.decorView).apply {
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(WindowInsetsCompat.Type.systemBars())
+            }
         }
     }
 
@@ -6827,7 +6831,11 @@ class MainActivity : ComponentActivity() {
                 android.view.WindowManager.LayoutParams.MATCH_PARENT,
             )
             WindowCompat.setDecorFitsSystemWindows(steadlaneWindow, false)
-            WindowInsetsControllerCompat(steadlaneWindow, steadlaneWindow.decorView).hide(WindowInsetsCompat.Type.systemBars())
+            // Keep the first passenger tap available to the dialog instead of waking hidden system bars.
+            WindowInsetsControllerCompat(steadlaneWindow, steadlaneWindow.decorView).apply {
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(WindowInsetsCompat.Type.systemBars())
+            }
         }
     }
 
