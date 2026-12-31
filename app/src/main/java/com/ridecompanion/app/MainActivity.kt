@@ -768,12 +768,13 @@ class MainActivity : ComponentActivity() {
                         isPlaying = currentTrackPlaying,
                         controlsEnabled = playerConnected && musicAvailable && !phoneTabletPreviewMode,
                     )
+                    val dockState = passengerDockState(media, compact)
                     val baseDensity = LocalDensity.current
                     val textScale = PassengerDisplaySettings.textScale(this@MainActivity)
                     CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, baseDensity.fontScale * textScale)) {
                         RideCompanionExpressiveTheme(isDark = PassengerDisplaySettings.isNightMode(this@MainActivity)) {
                             PassengerMediaSidePanel(
-                                state = passengerDockState(media, compact),
+                                state = dockState,
                                 copy = expressiveDockCopy(),
                                 actions = PassengerDockActions(
                                     onOpenMediaControls = { if (!phoneTabletPreviewMode) showMediaPopup() },
@@ -860,12 +861,13 @@ class MainActivity : ComponentActivity() {
                         isPlaying = currentTrackPlaying,
                         controlsEnabled = playerConnected && musicAvailable && !phoneTabletPreviewMode,
                     )
+                    val dockState = passengerDockState(media, compact = true)
                     val baseDensity = LocalDensity.current
                     val textScale = PassengerDisplaySettings.textScale(this@MainActivity)
                     CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, baseDensity.fontScale * textScale)) {
                         RideCompanionExpressiveTheme(isDark = PassengerDisplaySettings.isNightMode(this@MainActivity)) {
                             PassengerCompactNowPlayingBar(
-                                state = passengerDockState(media, compact = true),
+                                state = dockState,
                                 copy = expressiveDockCopy(),
                                 actions = PassengerDockActions(
                                     onOpenMediaControls = { if (!phoneTabletPreviewMode) showMediaPopup() },
