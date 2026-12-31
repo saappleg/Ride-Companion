@@ -1,5 +1,16 @@
 # Changelog
 
+## Version 0.5.95
+
+- Fixes first-tap dismissal of the full-screen Steadlane booking screen by matching the launcher’s immersive system-bar behavior. Guest Wi-Fi uses the same swipe-to-reveal system-bar behavior.
+- The first-touch Steadlane close regression and all emulator instrumentation checks pass; physical-device verification remains pending.
+
+## Version 0.5.94
+
+- Adds a rear-tablet Car Jam panel with shared music search, confirmed requests, guest avatars, voting, and artist-based group suggestions. The browser guest experience includes the corresponding social controls; the driver retains playback authority.
+- Keeps the Car Jam panel and ride requests available across short phone Bluetooth and relay interruptions. Reuses rider identity and suppresses replay of submitted queue requests; retries transient relay availability checks and bounds encrypted state traffic.
+- Extends synthetic Car Jam relay and reconnect regression coverage. Actual paired phone/tablet verification remains pending.
+
 ## Version 0.5.92
 
 - Fixes the crash when opening the Steadlane direct-booking screen from **Enjoyed this ride?** and applies the same lifecycle fix to Guest Wi-Fi.
