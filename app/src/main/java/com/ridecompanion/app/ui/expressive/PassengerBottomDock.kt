@@ -579,7 +579,7 @@ fun PassengerCompactNowPlayingBar(
 private fun CompactRemoteButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     androidx.compose.material3.Button(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 48.dp).semantics { contentDescription = label },
+        modifier = modifier.heightIn(min = 48.dp),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp),
     ) {
         Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
