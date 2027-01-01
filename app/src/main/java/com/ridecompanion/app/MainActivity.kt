@@ -168,6 +168,27 @@ internal fun boundedPassengerResetCommandHistory(
     .takeLast(maxEntries.coerceAtLeast(1))
     .toSet()
 
+/**
+ * A reset command with a phone-side expiry was already checked by the phone's
+ * queue, which drops expired commands. Do not compare it with the tablet clock:
+ * the two devices can differ by more than the short command window, which
+ * rejected valid resets as expired. Older phone builds without an expiry keep
+ * the request-time window.
+ */
+internal fun passengerResetCommandIsFresh(
+    hasExpiry: Boolean,
+    commandId: String,
+    nowMs: Long,
+    legacyMaxAgeMs: Long = 6_000L,
+    clockSkewMs: Long = 1_000L,
+): Boolean {
+    if (hasExpiry) return true
+    val issuedAtMs = commandId.toLongOrNull()
+    return issuedAtMs != null && issuedAtMs > 0L &&
+        issuedAtMs <= nowMs + clockSkewMs &&
+        nowMs - issuedAtMs <= legacyMaxAgeMs
+}
+
 class MainActivity : ComponentActivity() {
     private var tabletBleClient: TabletBridgeClient? = null
     private var activeWebsiteCleanupCommandId: String? = null
@@ -175,6 +196,7 @@ class MainActivity : ComponentActivity() {
     private val resetCompletionHandler = Handler(Looper.getMainLooper())
     private var passengerTextScaleLevel = 0
     private var playerConnected = false
+    private var lastSyncedTabletCrashLog: String? = null
     private var catalogParent = "__root__"
     private var catalogOffset = 0
     private var catalogPageSize = 4
@@ -485,6 +507,12 @@ class MainActivity : ComponentActivity() {
                     ).orEmpty()
                     phoneConsoleState.value = phoneConsoleState.value.copy(currentRiderName = riderName)
                 }
+                PixelBridgeService.ACTION_TABLET_CONNECTION -> {
+                    phoneConsoleState.value = phoneConsoleState.value.copy(
+                        tabletConnectionStatus = intent.getStringExtra(PixelBridgeService.EXTRA_TABLET_CONNECTION_STATUS).orEmpty(),
+                    )
+                }
+                PixelBridgeService.ACTION_CRASH_LOG_UPDATED -> updateCrashLogUi()
             }
         }
     }
@@ -4442,6 +4470,7 @@ class MainActivity : ComponentActivity() {
             updateCurrentRiderNameUi()
             updateLiveUpdatesUi()
             updateCrashLogUi()
+            updateTabletConnectionUi()
             if (notificationAccessSettingsPending) {
                 notificationAccessSettingsPending = false
                 if (notificationAccessEnabled) {
@@ -4509,6 +4538,8 @@ class MainActivity : ComponentActivity() {
                     addAction(BridgeProtocol.ACTION_RESET_STATUS)
                     addAction(PixelBridgeService.ACTION_BRIDGE_STATUS)
                     addAction(PixelBridgeService.ACTION_RIDER_NAME_UPDATED)
+                    addAction(PixelBridgeService.ACTION_TABLET_CONNECTION)
+                    addAction(PixelBridgeService.ACTION_CRASH_LOG_UPDATED)
                 },
                 ContextCompat.RECEIVER_NOT_EXPORTED,
             )
@@ -5062,7 +5093,9 @@ class MainActivity : ComponentActivity() {
                         }
                         editor.apply()
                     }
+                    val wasConnected = playerConnected
                     updateConnection(connected)
+                    if (isTablet && connected && !wasConnected) syncTabletCrashLog()
                     statusMessage?.let { connectionLabel?.text = normalizeLegacyDeviceCopy(it).uppercase() }
                     if (!connected) return@runOnUiThread
                     // Pairing/reconnect messages describe the link, not a new song.
@@ -5971,6 +6004,7 @@ class MainActivity : ComponentActivity() {
             // A failed next-passenger reset must never crash the passenger tablet.
             Log.e(TAG, "Next-passenger reset failed; restoring the passenger screen", error)
             CrashLog.record(this, "Next-passenger reset failed on the tablet", error)
+            syncTabletCrashLog()
             runCatching { rebuildPassengerLauncher() }
             runCatching {
                 tabletBleClient?.send(BridgeProtocol.driverCommandResult(commandId, succeeded = false))
@@ -6002,17 +6036,13 @@ class MainActivity : ComponentActivity() {
             finishResetAfterWebsiteCleanup(prefs, commandId, acknowledgeSuccess, closeActiveWebsite = false)
             return
         }
-        val nowMs = System.currentTimeMillis()
-        val commandIsFresh = if (data.has("expiresAtMs")) {
-            data.optLong("expiresAtMs", 0L) > nowMs
-        } else {
-            // Older phone builds use the request time as commandId. Accept only a
-            // recent legacy reset; reconnect snapshots can otherwise replay it.
-            val issuedAtMs = commandId.toLongOrNull()
-            issuedAtMs != null && issuedAtMs > 0L &&
-                issuedAtMs <= nowMs + RESET_COMMAND_CLOCK_SKEW_MS &&
-                nowMs - issuedAtMs <= LEGACY_RESET_MAX_AGE_MS
-        }
+        // Older phone builds use the request time as commandId. Accept only a
+        // recent legacy reset; reconnect snapshots can otherwise replay it.
+        val commandIsFresh = passengerResetCommandIsFresh(
+            hasExpiry = data.has("expiresAtMs"),
+            commandId = commandId,
+            nowMs = System.currentTimeMillis(),
+        )
         if (!commandIsFresh) {
             tabletBleClient?.send(BridgeProtocol.driverCommandResult(commandId, succeeded = false))
             return
@@ -7081,6 +7111,7 @@ class MainActivity : ComponentActivity() {
         updatePassengerNotificationStatus()
         updateLiveUpdatesUi()
         updateCrashLogUi()
+        updateTabletConnectionUi()
         updateSteadlaneRideUi()
 
         WindowCompat.enableEdgeToEdge(window)
@@ -7574,30 +7605,42 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private fun updateTabletConnectionUi() {
+        val status = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+            .getString(PixelBridgeService.PREF_TABLET_CONNECTION_STATUS, "")
+            .orEmpty()
+        phoneConsoleState.value = phoneConsoleState.value.copy(tabletConnectionStatus = status)
+    }
+
     private fun updateCrashLogUi() {
-        val hasSavedReport = CrashLog.read(this).isNotBlank()
+        val hasPhoneReport = CrashLog.read(this).isNotBlank()
+        val hasTabletReport = CrashLog.readTablet(this).isNotBlank()
         phoneConsoleState.value = phoneConsoleState.value.copy(
-            crashLogStatus = if (hasSavedReport) {
-                "A saved error report is ready to share. It stays on this phone until you share it."
-            } else {
-                "No saved app errors. If Ride Companion closes by itself, the last error is saved here for you to share."
+            crashLogStatus = when {
+                hasPhoneReport && hasTabletReport -> "Saved error reports from this phone and the tablet are ready to share."
+                hasPhoneReport -> "A saved error report from this phone is ready to share."
+                hasTabletReport -> "A saved error report from the tablet is ready to share."
+                else -> "No saved app errors. If Ride Companion closes by itself, the last error is saved here for you to share."
             },
         )
     }
 
     private fun shareCrashLog() {
-        val log = CrashLog.read(this)
-        if (log.isBlank()) {
+        val phoneLog = CrashLog.read(this)
+        val tabletLog = CrashLog.readTablet(this)
+        if (phoneLog.isBlank() && tabletLog.isBlank()) {
             updateCrashLogUi()
             return
+        }
+        val body = buildString {
+            append("Ride Companion ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})\n")
+            if (phoneLog.isNotBlank()) append("\n=== Phone crash log ===\n").append(phoneLog.trim()).append('\n')
+            if (tabletLog.isNotBlank()) append("\n=== Tablet crash log (synced to this phone) ===\n").append(tabletLog.trim()).append('\n')
         }
         val share = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, "Ride Companion crash log")
-            putExtra(
-                Intent.EXTRA_TEXT,
-                "Ride Companion ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})\n$log",
-            )
+            putExtra(Intent.EXTRA_TEXT, body)
         }
         try {
             startActivity(Intent.createChooser(share, tr("Share crash log")))
@@ -7606,6 +7649,14 @@ class MainActivity : ComponentActivity() {
                 crashLogStatus = "Android couldn't open the share sheet. Try again.",
             )
         }
+    }
+
+    /** Sends the tablet's saved crash log to the phone when the link is ready. */
+    private fun syncTabletCrashLog() {
+        if (!isTablet || phoneTabletPreviewMode) return
+        val log = CrashLog.read(this)
+        if (log.isBlank() || log == lastSyncedTabletCrashLog) return
+        if (tabletBleClient?.sendCrashLog(log) == true) lastSyncedTabletCrashLog = log
     }
 
     private fun openLiveUpdateSettings() {
@@ -8581,8 +8632,6 @@ class MainActivity : ComponentActivity() {
         internal const val PREF_PENDING_TABLET_RESET_COMMAND_ID = "tablet_pending_reset_command_id"
         internal const val PREF_APPLIED_TABLET_RESET_COMMAND_ID = "tablet_applied_reset_command_id"
         private const val PREF_COMPLETED_TABLET_RESET_COMMAND_IDS = "tablet_completed_reset_command_ids"
-        private const val LEGACY_RESET_MAX_AGE_MS = 6_000L
-        private const val RESET_COMMAND_CLOCK_SKEW_MS = 1_000L
         private const val RESET_COMPLETION_RETRY_DELAY_MS = 1_000L
         private const val RESET_COMPLETION_MAX_RETRIES = 3
         private const val MAX_DRIVER_REPLY_LENGTH = 500

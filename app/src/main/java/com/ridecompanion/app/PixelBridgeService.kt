@@ -484,6 +484,7 @@ class PixelBridgeService : Service() {
         bluetoothStateReceiverRegistered = true
         startBluetoothBridge()
         startInternetBridge()
+        updateTabletConnectionNotification()
         mediaSessionManager = getSystemService(MediaSessionManager::class.java)
         registerActiveSessionsListener()
     }
@@ -571,6 +572,7 @@ class PixelBridgeService : Service() {
         commandCharacteristic = null
         authCharacteristic = null
         subscribers.clear()
+        updateTabletConnectionNotification()
         mtuByAddress.clear()
         clearNotificationTransport()
         publishPixelBridgeStatus("Bluetooth is off on the phone. The bridge will restart when Bluetooth is back on.")
@@ -626,6 +628,11 @@ class PixelBridgeService : Service() {
                     enableVibration(true)
                 },
             )
+            getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(TABLET_CONNECTION_CHANNEL_ID, "Tablet connection", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Shows when this phone is connected to the Ride Companion tablet."
+                },
+            )
         }
     }
 
@@ -673,6 +680,53 @@ class PixelBridgeService : Service() {
             .setOngoing(true)
             .setSilent(true)
             .build()
+    }
+
+    private fun tabletConnectionNotification(connected: Boolean, text: String): Notification {
+        val openConsole = PendingIntent.getActivity(
+            this,
+            TABLET_CONNECTION_ACTION_REQUEST_CODE,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(this, TABLET_CONNECTION_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(if (connected) "Tablet connected" else "Tablet not connected")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(openConsole)
+            .setOngoing(true)
+            .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .build()
+    }
+
+    /** Keeps the phone's Tablet connection notification and the driver console in sync with both links. */
+    private fun updateTabletConnectionNotification() {
+        if (destroyed) return
+        val bluetooth = subscribers.isNotEmpty()
+        val internet = internetBridge?.isTabletConnected() == true
+        val text = when {
+            bluetooth && internet -> "Connected to the tablet by Bluetooth and internet."
+            bluetooth -> "Connected to the tablet by Bluetooth. The internet link is not ready."
+            internet -> "Connected to the tablet by internet. The Bluetooth backup is not ready."
+            else -> "Not connected to the tablet. Looking for it now."
+        }
+        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
+            .putString(PREF_TABLET_CONNECTION_STATUS, text)
+            .apply()
+        getSystemService(NotificationManager::class.java).notify(
+            TABLET_CONNECTION_NOTIFICATION_ID,
+            tabletConnectionNotification(bluetooth || internet, text),
+        )
+        sendBroadcast(
+            Intent(ACTION_TABLET_CONNECTION)
+                .setPackage(packageName)
+                .putExtra(EXTRA_TABLET_CONNECTION_STATUS, text),
+        )
     }
 
     private fun refreshBridgeNotificationForRiderName() {
@@ -742,6 +796,13 @@ class PixelBridgeService : Service() {
         if (acknowledgedRevision != prefs.getLong(PREF_RIDER_NAME_REVISION, 0L)) return
         pendingNameConfirmation = null
         if (pendingTabletResetId == null) publishRiderNameStatus("Tablet confirmed the passenger name is ready.")
+    }
+
+    private fun handleTabletCrashLog(command: JSONObject) {
+        val text = command.optString("text")
+        if (text.isBlank()) return
+        CrashLog.saveTabletLog(this, text, command.optBoolean("complete", false))
+        sendBroadcast(Intent(ACTION_CRASH_LOG_UPDATED).setPackage(packageName))
     }
 
     private fun publishPixelDriverStatus(status: String) {
@@ -839,7 +900,7 @@ class PixelBridgeService : Service() {
                 prefs.edit().putBoolean("auto_reset_pending", true).apply()
                 publishPixelDriverStatus("Tablet did not confirm the ride-end reset. Confirm the rider exited, then tap Next passenger if needed.")
             } else {
-                publishPixelDriverStatus("Tablet did not reset. Check its Bluetooth connection and try again.")
+                publishPixelDriverStatus("Tablet did not reset. Try again. If it keeps failing, share the crash log from the Connect tab.")
             }
             publishPlayback()
         }
@@ -955,6 +1016,7 @@ class PixelBridgeService : Service() {
                     if (isPaired(device)) publishPixelBridgeStatus("Tablet disconnected. Bluetooth is ready to reconnect.")
                     drainNextNotification()
                     restartAdvertisingIfNeeded()
+                    updateTabletConnectionNotification()
                 }
             }
         }
@@ -1030,6 +1092,7 @@ class PixelBridgeService : Service() {
                         notificationRetryRunnables.remove(device.address)?.let(handler::removeCallbacks)
                         notificationQueues[device.address]?.peekFirst()?.retries = 0
                     } else subscribers.remove(device)
+                    updateTabletConnectionNotification()
                     if (responseNeeded) sendGattResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, valueCopy)
                     if (enableNotifications) {
                         refreshTabletPlayback()
@@ -1136,6 +1199,7 @@ class PixelBridgeService : Service() {
 
     private fun handleInternetTabletConnection(connected: Boolean) {
         if (destroyed) return
+        updateTabletConnectionNotification()
         if (!connected) {
             removeKaraokeSubscriber(InternetBridgeProtocol.SUBSCRIBER_ID)
             return
@@ -1239,8 +1303,9 @@ class PixelBridgeService : Service() {
                 }
                 "driverCommandResult" -> handleTabletResetResult(command)
                 "riderNameAck" -> handleRiderNameAck(command)
+                "crashLog" -> if (authorizedSender) handleTabletCrashLog(command)
             }
-            if (action != "riderRequest" && action != "driverCommandResult" && action != "riderNameAck" && action != "karaokeSubscribe") {
+            if (action != "riderRequest" && action != "driverCommandResult" && action != "riderNameAck" && action != "karaokeSubscribe" && action != "crashLog") {
                 handler.postDelayed(::publishCurrentPlayback, 250)
             }
         } catch (error: Exception) {
@@ -3612,6 +3677,7 @@ class PixelBridgeService : Service() {
 
     override fun onDestroy() {
         destroyed = true
+        getSystemService(NotificationManager::class.java).cancel(TABLET_CONNECTION_NOTIFICATION_ID)
         internetBridge?.close()
         internetBridge = null
         handler.removeCallbacks(steadlanePollRunnable)
@@ -3666,6 +3732,10 @@ class PixelBridgeService : Service() {
         const val EXTRA_BRIDGE_STATUS = "bridge_status"
         const val ACTION_RIDER_NAME_UPDATED = "com.ridecompanion.app.action.RIDER_NAME_UPDATED"
         const val EXTRA_RIDER_NAME = "rider_name"
+        const val ACTION_TABLET_CONNECTION = "com.ridecompanion.app.action.TABLET_CONNECTION"
+        const val EXTRA_TABLET_CONNECTION_STATUS = "tablet_connection_status"
+        const val PREF_TABLET_CONNECTION_STATUS = "tablet_connection_status"
+        const val ACTION_CRASH_LOG_UPDATED = "com.ridecompanion.app.action.CRASH_LOG_UPDATED"
         private const val ACTION_SET_RIDER_NAME = "com.ridecompanion.app.action.SET_RIDER_NAME"
         private const val ACTION_PASSENGER_REPLY = "com.ridecompanion.app.action.PASSENGER_REPLY"
         private const val ACTION_MARK_PASSENGER_REQUEST_READ = "com.ridecompanion.app.action.MARK_PASSENGER_REQUEST_READ"
@@ -3683,9 +3753,12 @@ class PixelBridgeService : Service() {
         private const val TAG = "RideCompanion"
         private const val CHANNEL_ID = "ride-companion-bridge"
         private const val REQUEST_CHANNEL_ID = "ride-companion-passenger-requests"
+        private const val TABLET_CONNECTION_CHANNEL_ID = "ride-companion-tablet-connection"
         private const val NOTIFICATION_ID = 701
+        private const val TABLET_CONNECTION_NOTIFICATION_ID = 700
         private const val REQUEST_NOTIFICATION_ID = 702
         private const val RESET_ACTION_REQUEST_CODE = 712
+        private const val TABLET_CONNECTION_ACTION_REQUEST_CODE = 714
         private const val REQUEST_RESULT_HOLD_MS = 1_500L
         private const val NATIVE_SEARCH_TIMEOUT_MS = 5_000L
         private const val PLAY_SELECTION_CONFIRM_MS = 10_000L

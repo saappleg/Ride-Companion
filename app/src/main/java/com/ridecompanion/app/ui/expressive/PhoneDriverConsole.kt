@@ -66,6 +66,7 @@ data class PhoneDriverConsoleState(
     val liveUpdateStatus: String = "",
     val liveUpdateLabel: String = "",
     val crashLogStatus: String = "",
+    val tabletConnectionStatus: String = "",
     val karaokeSyncAdjustmentMs: Int = 0,
     val steadlaneRideActive: Boolean = false,
     val steadlaneRideStatus: String = "",
@@ -204,6 +205,11 @@ private fun ColumnScope.OverviewPage(
     StatusWell(
         label = copy.text("Phone bridge"),
         message = statusOrFallback(state.bridgeStatus, "The phone bridge has not been started yet."),
+        copy = copy,
+    )
+    StatusWell(
+        label = copy.text("Tablet connection"),
+        message = statusOrFallback(state.tabletConnectionStatus, "Tablet connection has not been checked yet."),
         copy = copy,
     )
     RequestAlerts(state, copy, actions)
@@ -454,7 +460,7 @@ private fun ColumnScope.ConnectPage(
 
     ConsoleSection(
         title = copy.text("Crash log"),
-        description = copy.text("If Ride Companion closes by itself, it saves the last error on this phone so you can share it."),
+        description = copy.text("If Ride Companion closes by itself, it saves the last error on this phone or the tablet so you can share it."),
     ) {
         StatusWell(
             label = copy.text("Saved error report"),

@@ -75,6 +75,33 @@ class PassengerDeviceFeaturesTest {
     }
 
     @Test
+    fun resetCommandWithPhoneExpiryIsNotRejectedByTabletClock() {
+        // A tablet clock that runs ahead of the phone must not reject a valid reset.
+        assertTrue(
+            passengerResetCommandIsFresh(
+                hasExpiry = true,
+                commandId = "1767260000000",
+                nowMs = 1_767_260_060_000,
+            ),
+        )
+        // Older phone builds without an expiry keep the short request-time window.
+        assertTrue(
+            passengerResetCommandIsFresh(
+                hasExpiry = false,
+                commandId = "1767260000000",
+                nowMs = 1_767_260_004_000,
+            ),
+        )
+        assertFalse(
+            passengerResetCommandIsFresh(
+                hasExpiry = false,
+                commandId = "1767260000000",
+                nowMs = 1_767_260_010_000,
+            ),
+        )
+    }
+
+    @Test
     fun resetCommandRetriesDistinguishPendingFromCompletedResets() {
         assertEquals(
             PassengerResetCommandDisposition.COMPLETED,

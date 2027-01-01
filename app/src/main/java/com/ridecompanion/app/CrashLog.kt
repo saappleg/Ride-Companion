@@ -10,6 +10,7 @@ import java.util.Locale
 import kotlin.system.exitProcess
 
 private const val CRASH_LOG_FILE = "crash-log.txt"
+private const val TABLET_CRASH_LOG_FILE = "tablet-crash-log.txt"
 private const val CRASH_LOG_MAX_CHARS = 16_000
 private const val CRASH_LOG_MAX_ENTRY_CHARS = 6_000
 
@@ -45,8 +46,25 @@ internal object CrashLog {
         }
     }
 
-    fun read(context: Context): String = try {
-        val file = File(context.applicationContext.filesDir, CRASH_LOG_FILE)
+    /** Reads this device's own crash log. */
+    fun read(context: Context): String = readFile(context, CRASH_LOG_FILE)
+
+    /** Reads the latest crash log synced from the passenger tablet. */
+    fun readTablet(context: Context): String = readFile(context, TABLET_CRASH_LOG_FILE)
+
+    /** Stores a crash log synced from the tablet. A shorter Bluetooth copy never replaces a longer copy. */
+    fun saveTabletLog(context: Context, text: String, complete: Boolean) {
+        try {
+            val appContext = context.applicationContext
+            val updated = pickTabletLogUpdate(readTablet(appContext), text, complete) ?: return
+            File(appContext.filesDir, TABLET_CRASH_LOG_FILE).writeText(updated)
+        } catch (error: Exception) {
+            Log.w(TAG, "Couldn't save the tablet crash log", error)
+        }
+    }
+
+    private fun readFile(context: Context, name: String): String = try {
+        val file = File(context.applicationContext.filesDir, name)
         if (file.isFile) file.readText() else ""
     } catch (_: Exception) {
         ""
@@ -70,6 +88,21 @@ internal object CrashLog {
             }
         }
     }
+}
+
+/**
+ * Returns the tablet log text to store, or null when the incoming copy adds nothing.
+ * A full sync replaces the saved log. A shortened Bluetooth copy is added as a new
+ * entry when its text is not saved yet, and is ignored when it is already there.
+ */
+internal fun pickTabletLogUpdate(existing: String, incoming: String, complete: Boolean): String? {
+    val trimmed = incoming.trim().take(CRASH_LOG_MAX_CHARS)
+    if (trimmed.isEmpty()) return null
+    val saved = existing.trim()
+    if (complete) return trimmed.takeIf { it != saved }
+    if (saved.contains(trimmed)) return null
+    if (saved.isEmpty()) return trimmed
+    return (saved + "\n" + trimmed).takeLast(CRASH_LOG_MAX_CHARS)
 }
 
 private fun formatCrashEntry(message: String, error: Throwable?): String {

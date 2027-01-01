@@ -54,6 +54,33 @@ class TabletBridgeClient(
         internet?.reconnectNow()
     }
 
+    /** Sends the tablet's saved crash log to the phone: complete over internet, shortened over Bluetooth. */
+    fun sendCrashLog(text: String): Boolean {
+        if (closed) return false
+        val clipped = text.trim().takeLast(CRASH_LOG_SYNC_MAX_CHARS)
+        if (clipped.isEmpty()) return false
+        if (activeLink == Link.INTERNET && internetReady) {
+            val payload = JSONObject()
+                .put("action", "crashLog")
+                .put("text", clipped)
+                .put("complete", true)
+                .toString()
+                .toByteArray(Charsets.UTF_8)
+            if (internet?.sendCommand(payload) == true) return true
+            handleInternetLost()
+        }
+        if (!bleReady) return false
+        val marker = clipped.lastIndexOf("\n--- ")
+        val newestEntry = if (marker >= 0) clipped.substring(marker) else clipped
+        val compact = JSONObject()
+            .put("action", "crashLog")
+            .put("text", newestEntry.take(CRASH_LOG_BLE_NOTICE_CHARS))
+            .put("complete", false)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        return ble.send(compact)
+    }
+
     fun send(bytes: ByteArray): Boolean {
         if (closed) return false
         if (activeLink == Link.INTERNET && internetReady) {
@@ -183,5 +210,7 @@ class TabletBridgeClient(
 
     private companion object {
         const val TAG = "RideCompanionTabletBridge"
+        const val CRASH_LOG_SYNC_MAX_CHARS = 6_000
+        const val CRASH_LOG_BLE_NOTICE_CHARS = 180
     }
 }

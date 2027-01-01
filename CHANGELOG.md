@@ -1,5 +1,12 @@
 # Changelog
 
+## Version 0.5.98
+
+- Adds a second ongoing phone notification, **Tablet connected** or **Tablet not connected**, that shows whether the phone has the tablet link over Bluetooth, the internet, or both. The driver console Overview shows the same **Tablet connection** line. Tapping the notification opens the driver console.
+- Syncs the tablet crash log to the phone when the link comes up and after a failed next-passenger reset. The phone's **Connect → Crash log → Share crash log** now shares both phone and tablet reports, and the status line says which reports exist. On Bluetooth only, the newest tablet entry arrives shortened to its first 180 characters; the full log needs the internet link.
+- Fixes the next-passenger reset failing with "Tablet did not reset": the tablet no longer rejects a reset as expired by comparing the phone's short command window with its own clock. The tablet records the reset failure in its log, so the phone receives the error text.
+- Physical phone and tablet verification of the new notification, the tablet log sync, and the reset fix remains pending.
+
 ## Version 0.5.97
 
 - Adds an on-device crash log. Uncaught crashes and guarded bridge or reset failures are saved on the phone, and **Connect → Crash log → Share crash log** opens Android's share sheet with the saved text. Nothing is sent unless the driver shares it.
