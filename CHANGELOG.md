@@ -1,5 +1,15 @@
 # Changelog
 
+## Version 1.0.0-beta.2
+
+- Adds automatic update checks when the app opens (at most once an hour) and every 6 hours in the background. New versions still download and verify in the background.
+- When a verified update is ready and the main app screen is open, the app now opens the install screen and goes straight to Android's install confirmation. The automatic prompt shows once per version; tapping **Later** stops repeat prompts for that version.
+- If Android still needs permission to install unknown apps, the app opens that settings screen once. Returning to the app continues the install.
+- Adds an **App updates** section to the tablet's PIN-gated **Driver setup** dialog. It shows the update status (checking, downloading, ready, up to date, or failed) and has a **Check for update** / **Install update** button. A manual request installs as soon as the download finishes and retries on the next check if offline.
+- Adds Spanish text for the new update labels.
+- Physical phone and tablet verification of the automatic update prompt and the Driver setup update controls remains pending.
+- Build 107.
+
 ## Version 1.0.0-beta
 
 - Moves to the 1.0 beta name: version 1.0.0-beta, build 106.

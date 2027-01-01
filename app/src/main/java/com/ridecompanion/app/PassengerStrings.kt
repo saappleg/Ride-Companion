@@ -909,6 +909,17 @@ object PassengerStrings {
         "Current passenger" to "Pasajero actual",
         "No passenger name has been entered. The tablet will show the generic welcome." to "No se ha ingresado el nombre del pasajero. La tableta mostrará el saludo general.",
         "This name appears on the tablet welcome screen. Use Next passenger after the rider exits." to "Este nombre aparece en la pantalla de bienvenida de la tableta. Usa Próximo pasajero cuando el pasajero se baje.",
+        "App updates" to "Actualizaciones de la aplicación",
+        "Ride Companion checks for updates in the background and downloads new versions automatically. Android asks you to confirm the install." to "Ride Companion busca actualizaciones en segundo plano y descarga las versiones nuevas automáticamente. Android te pide confirmar la instalación.",
+        "New versions open the install screen automatically. Tap Install update to install a downloaded update now." to "Las versiones nuevas abren la pantalla de instalación automáticamente. Toca Instalar actualización para instalar ahora una actualización descargada.",
+        "Checking for updates…" to "Buscando actualizaciones…",
+        "Downloading version" to "Descargando la versión",
+        "Version ready to install:" to "Versión lista para instalar:",
+        "Ride Companion is up to date." to "Ride Companion está actualizado.",
+        "Installed version:" to "Versión instalada:",
+        "Couldn't check for updates. Connect to the internet and try again." to "No se pudo buscar actualizaciones. Conéctate a internet e inténtalo de nuevo.",
+        "Check for update" to "Buscar actualización",
+        "Install update" to "Instalar actualización",
     )
 
     fun translate(context: Context, value: String): String {

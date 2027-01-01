@@ -255,6 +255,9 @@ class MainActivity : ComponentActivity() {
     private var recentSearchPanel: LinearLayout? = null
     private var playControlLabel: TextView? = null
     private var developerPanelDialog: android.app.AlertDialog? = null
+    private var updateStatusLabel: TextView? = null
+    private var updateActionButton: Button? = null
+    private var updateStatusReceiverRegistered = false
     // Dialog windows outlive setContentView(). Keep all tablet dialogs in the
     // current ride, including nested settings, Wi-Fi and song action sheets.
     private val passengerDialogs = java.util.WeakHashMap<android.app.Dialog, Unit>()
@@ -493,6 +496,11 @@ class MainActivity : ComponentActivity() {
     )
     @Volatile
     private var catalogArtworkGeneration = 0
+    private val updateStatusReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == ReleaseUpdater.ACTION_UPDATE_STATUS) refreshUpdateSettingsUi()
+        }
+    }
     private val pixelResetStatusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: Intent?) {
             when (intent?.action) {
@@ -4570,6 +4578,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        if (developerPanelDialog?.isShowing == true) refreshUpdateSettingsUi()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -4592,6 +4601,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (!updateStatusReceiverRegistered) {
+            ContextCompat.registerReceiver(
+                this,
+                updateStatusReceiver,
+                IntentFilter(ReleaseUpdater.ACTION_UPDATE_STATUS),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            updateStatusReceiverRegistered = true
+        }
         if (!isTablet && !pixelResetReceiverRegistered) {
             ContextCompat.registerReceiver(
                 this,
@@ -4620,6 +4638,10 @@ class MainActivity : ComponentActivity() {
         if (pixelResetReceiverRegistered) {
             unregisterReceiver(pixelResetStatusReceiver)
             pixelResetReceiverRegistered = false
+        }
+        if (updateStatusReceiverRegistered) {
+            unregisterReceiver(updateStatusReceiver)
+            updateStatusReceiverRegistered = false
         }
         super.onStop()
     }
@@ -6862,6 +6884,34 @@ class MainActivity : ComponentActivity() {
                 .show()
         }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(10) })
         setting("Rider score privacy", R.drawable.ic_tab_fun, scoreCard)
+        val updatesCard = panel()
+        updatesCard.addView(sectionHeading(
+            "App updates",
+            "Ride Companion checks for updates in the background and downloads new versions automatically. Android asks you to confirm the install.",
+        ))
+        updateStatusLabel = TextView(this).apply {
+            text = updateSettingsStatusText()
+            textSize = scaled(14f)
+            tag = 14f
+            setTextColor(color(INK))
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(10), 0, dp(2))
+        }
+        updatesCard.addView(updateStatusLabel)
+        updatesCard.addView(text(
+            "New versions open the install screen automatically. Tap Install update to install a downloaded update now.",
+            12f,
+            MUTED,
+        ).apply { setPadding(0, dp(4), 0, 0) })
+        updateActionButton = primaryButton(updateSettingsActionLabel()) {
+            val pendingInstall = ReleaseUpdater.requestUpdateFromSettings(this)
+            if (pendingInstall != null) {
+                startActivity(pendingInstall)
+            }
+            refreshUpdateSettingsUi()
+        }
+        updatesCard.addView(updateActionButton, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(10) })
+        setting(tr("App updates"), android.R.drawable.stat_sys_download, updatesCard)
         content.addView(secondaryButton("Change driver PIN") {
             developerPanelDialog?.dismiss()
             showDeveloperPinSetup()
@@ -6876,6 +6926,8 @@ class MainActivity : ComponentActivity() {
         developerPanelDialog = dialog
         dialog.setOnDismissListener {
             if (developerPanelDialog === dialog) developerPanelDialog = null
+            updateStatusLabel = null
+            updateActionButton = null
             connectionLabel = null
             connectionHealthStatus = null
             pairButton = null
@@ -6885,6 +6937,7 @@ class MainActivity : ComponentActivity() {
             presenceDetectionStatus = null
         }
         dialog.show()
+        refreshUpdateSettingsUi()
         refreshTabletConnectionHealth()
         updateConnection(playerConnected)
     }
@@ -8736,6 +8789,30 @@ class MainActivity : ComponentActivity() {
     private fun panelParams(top: Int = 14) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) }
 
     private fun scaled(size: Float) = size * PassengerDisplaySettings.textScale(this)
+    private fun updateSettingsStatusText(status: ReleaseUpdater.UpdateStatus = ReleaseUpdater.currentStatus(this)): String =
+        when (status.state) {
+            ReleaseUpdater.UpdateState.CHECKING -> tr("Checking for updates…")
+            ReleaseUpdater.UpdateState.DOWNLOADING -> "${tr("Downloading version")} ${status.versionName}…"
+            ReleaseUpdater.UpdateState.READY -> "${tr("Version ready to install:")} ${status.versionName}"
+            ReleaseUpdater.UpdateState.UP_TO_DATE ->
+                "${tr("Ride Companion is up to date.")} ${tr("Installed version:")} ${BuildConfig.VERSION_NAME}"
+            ReleaseUpdater.UpdateState.FAILED -> tr("Couldn't check for updates. Connect to the internet and try again.")
+            ReleaseUpdater.UpdateState.IDLE -> "${tr("Installed version:")} ${BuildConfig.VERSION_NAME}"
+        }
+
+    private fun updateSettingsActionLabel(status: ReleaseUpdater.UpdateStatus = ReleaseUpdater.currentStatus(this)): String =
+        tr(if (status.state == ReleaseUpdater.UpdateState.READY) "Install update" else "Check for update")
+
+    private fun refreshUpdateSettingsUi() {
+        val status = ReleaseUpdater.currentStatus(this)
+        updateStatusLabel?.text = updateSettingsStatusText(status)
+        updateActionButton?.let { button ->
+            button.text = updateSettingsActionLabel(status)
+            button.isEnabled = status.state != ReleaseUpdater.UpdateState.CHECKING &&
+                status.state != ReleaseUpdater.UpdateState.DOWNLOADING
+        }
+    }
+
     private fun tr(value: String) = PassengerStrings.translate(this, value)
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private fun color(value: Int) = PassengerDisplaySettings.textColor(this, value)

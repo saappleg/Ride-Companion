@@ -15,6 +15,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
@@ -45,10 +47,10 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
-/** Starts a quick update check on launch and a battery-friendly daily check. */
+/** Starts a quick update check on launch and a periodic background check. */
 class ReleaseUpdateApplication : Application() {
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var foregroundActivity: Activity? = null
-    private var foregroundLauncher: MainActivity? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -58,20 +60,18 @@ class ReleaseUpdateApplication : Application() {
 
             override fun onActivityResumed(activity: Activity) {
                 foregroundActivity = activity
-                foregroundLauncher = activity as? MainActivity
+                if (activity is MainActivity) ReleaseUpdater.maybeCheckOnResume(this@ReleaseUpdateApplication)
                 showPendingUpdateIfNeeded()
             }
 
             override fun onActivityPaused(activity: Activity) {
                 if (foregroundActivity === activity) foregroundActivity = null
-                if (foregroundLauncher === activity) foregroundLauncher = null
             }
 
             override fun onActivityStopped(activity: Activity) = Unit
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
             override fun onActivityDestroyed(activity: Activity) {
                 if (foregroundActivity === activity) foregroundActivity = null
-                if (foregroundLauncher === activity) foregroundLauncher = null
             }
         })
         ReleaseUpdater.ensureNotificationChannel(this)
@@ -80,11 +80,22 @@ class ReleaseUpdateApplication : Application() {
     }
 
     internal fun showPendingUpdateIfNeeded() {
-        val activity = foregroundLauncher ?: return
+        showPendingInstallIfNeeded(manual = false)
+    }
+
+    /** Called when a check finishes. Opens the install screen when an update is ready. */
+    internal fun onUpdateReady(manual: Boolean) {
+        mainHandler.post { showPendingInstallIfNeeded(manual) }
+    }
+
+    private fun showPendingInstallIfNeeded(manual: Boolean) {
+        val activity = foregroundActivity as? MainActivity ?: return
         if (activity.isFinishing || activity.isDestroyed) return
-        val updateIntent = ReleaseUpdater.pendingUpdateIntent(this) ?: return
+        val pending = ReleaseUpdater.pendingApk(this, null) ?: return
+        if (!ReleaseUpdater.claimInstallPrompt(this, pending.second, manual)) return
+        val updateIntent = UpdateInstallActivity.intent(this, pending.first, pending.second, autoInstall = true)
         runCatching { activity.startActivity(updateIntent) }
-            .onFailure { Log.w("RideCompanionUpdater", "Could not open the foreground update prompt", it) }
+            .onFailure { Log.w("RideCompanionUpdater", "Could not open the update install screen", it) }
     }
 
     internal fun hasForegroundActivity(): Boolean {
@@ -96,8 +107,10 @@ class ReleaseUpdateApplication : Application() {
 internal object ReleaseUpdater {
     const val ACTION_INSTALL_UPDATE = "com.ridecompanion.app.action.INSTALL_UPDATE"
     const val ACTION_INSTALL_STATUS = "com.ridecompanion.app.action.INSTALL_STATUS"
+    const val ACTION_UPDATE_STATUS = "com.ridecompanion.app.action.UPDATE_STATUS"
     const val EXTRA_APK_PATH = "release_apk_path"
     const val EXTRA_VERSION_NAME = "release_version_name"
+    const val EXTRA_AUTO_INSTALL = "release_auto_install"
 
     private const val RELEASE_API = "https://api.github.com/repos/saappleg/Ride-Companion/releases/latest"
     private const val RELEASE_ASSET_PREFIX = "app-release-"
@@ -110,7 +123,13 @@ internal object ReleaseUpdater {
     private const val PREFERENCES = "ride_companion_release_updates"
     private const val KEY_APK_PATH = "pending_apk_path"
     private const val KEY_VERSION_NAME = "pending_version_name"
-    private const val KEY_LAST_FOREGROUND_PROMPT_MS = "last_foreground_prompt_ms"
+    private const val KEY_STATUS_STATE = "update_status_state"
+    private const val KEY_STATUS_VERSION = "update_status_version"
+    private const val KEY_LAST_CHECK_ATTEMPT_MS = "last_check_attempt_ms"
+    private const val KEY_AUTO_INSTALL_PROMPTED_VERSION = "auto_install_prompted_version"
+    private const val KEY_INSTALL_REQUESTED = "install_requested"
+    private const val RESUME_CHECK_INTERVAL_MS = 60L * 60L * 1000L
+    private const val PERIODIC_CHECK_HOURS = 6L
     private const val TAG = "RideCompanionUpdater"
     private const val MAX_APK_BYTES = 250L * 1024L * 1024L
     private const val CONNECT_TIMEOUT_MS = 15_000
@@ -157,20 +176,24 @@ internal object ReleaseUpdater {
         }
     }
 
+    internal enum class UpdateState { IDLE, CHECKING, DOWNLOADING, READY, UP_TO_DATE, FAILED }
+
+    internal data class UpdateStatus(val state: UpdateState, val versionName: String)
+
     fun schedule(context: Context) {
         val manager = WorkManager.getInstance(context)
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
-        val daily = PeriodicWorkRequest.Builder(
+        val periodic = PeriodicWorkRequest.Builder(
             ReleaseUpdateWorker::class.java,
-            24,
+            PERIODIC_CHECK_HOURS,
             TimeUnit.HOURS,
         ).setConstraints(constraints).build()
         manager.enqueueUniquePeriodicWork(
             UNIQUE_PERIODIC_WORK,
-            ExistingPeriodicWorkPolicy.KEEP,
-            daily,
+            ExistingPeriodicWorkPolicy.UPDATE,
+            periodic,
         )
 
         val launchCheck = OneTimeWorkRequest.Builder(ReleaseUpdateWorker::class.java)
@@ -196,42 +219,70 @@ internal object ReleaseUpdater {
 
     @Synchronized
     fun checkForUpdate(context: Context): androidx.work.ListenableWorker.Result {
+        val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        preferences.edit().putLong(KEY_LAST_CHECK_ATTEMPT_MS, System.currentTimeMillis()).apply()
+        val existingPending = pendingApk(context, null)
+        if (existingPending == null) {
+            setStatus(context, UpdateState.CHECKING, "")
+        } else {
+            setStatus(context, UpdateState.READY, existingPending.second)
+        }
         cleanupPartialDownloads(context)
         val currentVersion = Version.parse(BuildConfig.VERSION_NAME) ?: return androidx.work.ListenableWorker.Result.success()
-        val latestRelease = fetchLatestRelease() ?: return androidx.work.ListenableWorker.Result.retry()
-        val releaseVersion = Version.parse(latestRelease.optString("tag_name")) ?: return androidx.work.ListenableWorker.Result.success()
-        if (releaseVersion <= currentVersion || latestRelease.optBoolean("draft") || latestRelease.optBoolean("prerelease")) {
+        val latestRelease = fetchLatestRelease()
+        if (latestRelease == null) {
+            markCheckFailed(context)
+            return androidx.work.ListenableWorker.Result.retry()
+        }
+        val releaseVersion = Version.parse(latestRelease.optString("tag_name"))
+        if (releaseVersion == null || releaseVersion <= currentVersion || latestRelease.optBoolean("draft") || latestRelease.optBoolean("prerelease")) {
+            val pendingVersion = Version.parse(preferences.getString(KEY_VERSION_NAME, "").orEmpty())
+            if (pendingVersion != null && pendingVersion > currentVersion) {
+                val pending = pendingApk(context, null)
+                if (pending != null) {
+                    val manualRequested = preferences.getBoolean(KEY_INSTALL_REQUESTED, false)
+                    setStatus(context, UpdateState.READY, pending.second)
+                    postUpdateNotification(context, pending.first, pending.second)
+                    (context.applicationContext as? ReleaseUpdateApplication)?.onUpdateReady(manualRequested)
+                    return androidx.work.ListenableWorker.Result.success()
+                }
+            }
+            clearPendingApk(context)
+            clearInstallRequest(context)
+            setStatus(context, UpdateState.UP_TO_DATE, currentVersion.asName())
             return androidx.work.ListenableWorker.Result.success()
         }
 
         val signerDigest = installedSignerDigest(context)
             ?.takeIf { it in SUPPORTED_SIGNER_DIGESTS }
-            ?: return androidx.work.ListenableWorker.Result.success()
+            ?: return failCheck(context)
         val assetName = "$RELEASE_ASSET_PREFIX$signerDigest$RELEASE_ASSET_SUFFIX"
         val asset = latestRelease.optJSONArray("assets")
             ?.let { assets -> (0 until assets.length()).mapNotNull { assets.optJSONObject(it) } }
             ?.firstOrNull { it.optString("name") == assetName }
-            ?: return androidx.work.ListenableWorker.Result.success()
+            ?: return failCheck(context)
         val downloadUrl = asset.optString("browser_download_url")
         val assetSize = asset.optLong("size", -1L)
         val expectedDigest = asset.optString("digest").takeIf(String::isNotBlank)
         if (!isReleaseAssetUrl(downloadUrl, assetName) || assetSize <= 0 || assetSize > MAX_APK_BYTES) {
-            return androidx.work.ListenableWorker.Result.success()
+            return failCheck(context)
         }
 
-        val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
         val cachedFile = cachedUpdateFile(context, preferences, releaseVersion)
         if (cachedFile == null) {
+            setStatus(context, UpdateState.DOWNLOADING, releaseVersion.asName())
             val downloaded = try {
                 downloadApk(context, downloadUrl, releaseVersion, signerDigest, assetSize, expectedDigest)
             } catch (_: IOException) {
+                markCheckFailed(context)
                 return androidx.work.ListenableWorker.Result.retry()
             } catch (_: SecurityException) {
+                markCheckFailed(context)
                 return androidx.work.ListenableWorker.Result.retry()
             }
             if (downloaded == null || !isValidApk(context, downloaded, releaseVersion)) {
                 downloaded?.delete()
-                return androidx.work.ListenableWorker.Result.success()
+                return failCheck(context)
             }
             clearPendingApk(context)
             preferences.edit()
@@ -243,10 +294,13 @@ internal object ReleaseUpdater {
         val apk = cachedFile ?: File(preferences.getString(KEY_APK_PATH, "").orEmpty())
         if (!apk.isFile || !isValidApk(context, apk, releaseVersion)) {
             apk.delete()
-            preferences.edit().remove(KEY_APK_PATH).remove(KEY_VERSION_NAME).apply()
-            return androidx.work.ListenableWorker.Result.success()
+            clearPendingApk(context)
+            return failCheck(context)
         }
+        val manualRequested = preferences.getBoolean(KEY_INSTALL_REQUESTED, false)
+        setStatus(context, UpdateState.READY, releaseVersion.asName())
         postUpdateNotification(context, apk, releaseVersion.asName())
+        (context.applicationContext as? ReleaseUpdateApplication)?.onUpdateReady(manualRequested)
         return androidx.work.ListenableWorker.Result.success()
     }
 
@@ -440,15 +494,9 @@ internal object ReleaseUpdater {
     }
 
     private fun postUpdateNotification(context: Context, apk: File, versionName: String) {
-        if (!canPostUpdateNotification(context)) {
-            (context.applicationContext as? ReleaseUpdateApplication)?.showPendingUpdateIfNeeded()
-            return
-        }
+        if (!canPostUpdateNotification(context)) return
 
-        val openActivity = Intent(context, UpdateInstallActivity::class.java)
-            .setAction(ACTION_INSTALL_UPDATE)
-            .putExtra(EXTRA_APK_PATH, apk.absolutePath)
-            .putExtra(EXTRA_VERSION_NAME, versionName)
+        val openActivity = UpdateInstallActivity.intent(context, apk, versionName, autoInstall = false)
         val openPendingIntent = PendingIntent.getActivity(
             context,
             NOTIFICATION_ID,
@@ -523,19 +571,82 @@ internal object ReleaseUpdater {
         return apk to version.asName()
     }
 
-    /** Lets the foreground launcher surface a cached update when notifications are disabled. */
-    fun pendingUpdateIntent(context: Context): Intent? {
-        if (canPostUpdateNotification(context)) return null
-        val pending = pendingApk(context, null) ?: return null
+    internal fun currentStatus(context: Context): UpdateStatus {
         val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-        val lastPromptAt = preferences.getLong(KEY_LAST_FOREGROUND_PROMPT_MS, 0L)
-        val cooldownMs = TimeUnit.HOURS.toMillis(24)
-        if (System.currentTimeMillis() - lastPromptAt < cooldownMs) return null
-        preferences.edit().putLong(KEY_LAST_FOREGROUND_PROMPT_MS, System.currentTimeMillis()).apply()
-        return Intent(context, UpdateInstallActivity::class.java)
-            .setAction(ACTION_INSTALL_UPDATE)
-            .putExtra(EXTRA_APK_PATH, pending.first.absolutePath)
-            .putExtra(EXTRA_VERSION_NAME, pending.second)
+        val state = runCatching {
+            UpdateState.valueOf(preferences.getString(KEY_STATUS_STATE, "").orEmpty())
+        }.getOrDefault(UpdateState.IDLE)
+        if (state == UpdateState.READY && preferences.getString(KEY_APK_PATH, null) == null) {
+            return UpdateStatus(UpdateState.IDLE, "")
+        }
+        return UpdateStatus(state, preferences.getString(KEY_STATUS_VERSION, "").orEmpty())
+    }
+
+    private fun setStatus(context: Context, state: UpdateState, versionName: String) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
+            .putString(KEY_STATUS_STATE, state.name)
+            .putString(KEY_STATUS_VERSION, versionName)
+            .apply()
+        runCatching {
+            context.sendBroadcast(Intent(ACTION_UPDATE_STATUS).setPackage(context.packageName))
+        }
+    }
+
+    private fun markCheckFailed(context: Context) {
+        val pending = pendingApk(context, null)
+        if (pending != null) {
+            setStatus(context, UpdateState.READY, pending.second)
+        } else {
+            setStatus(context, UpdateState.FAILED, "")
+        }
+    }
+
+    private fun failCheck(context: Context): androidx.work.ListenableWorker.Result {
+        clearInstallRequest(context)
+        markCheckFailed(context)
+        return androidx.work.ListenableWorker.Result.success()
+    }
+
+    /** Starts an update check from driver settings, or returns the install screen for a ready update. */
+    fun requestUpdateFromSettings(context: Context): Intent? {
+        val pending = pendingApk(context, null)
+        if (pending != null) {
+            context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_INSTALL_REQUESTED, false)
+                .putString(KEY_AUTO_INSTALL_PROMPTED_VERSION, pending.second)
+                .apply()
+            return UpdateInstallActivity.intent(context, pending.first, pending.second, autoInstall = true)
+        }
+        markInstallRequested(context)
+        setStatus(context, UpdateState.CHECKING, "")
+        queueCheck(context)
+        return null
+    }
+
+    internal fun markInstallRequested(context: Context) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_INSTALL_REQUESTED, true)
+            .apply()
+    }
+
+    internal fun clearInstallRequest(context: Context) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
+            .remove(KEY_INSTALL_REQUESTED)
+            .apply()
+    }
+
+    /** Claims the automatic install prompt for a version, or a manual request from settings. */
+    internal fun claimInstallPrompt(context: Context, versionName: String, manual: Boolean): Boolean {
+        val preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+        val requested = manual || preferences.getBoolean(KEY_INSTALL_REQUESTED, false)
+        if (!requested && preferences.getString(KEY_AUTO_INSTALL_PROMPTED_VERSION, null) == versionName) {
+            return false
+        }
+        preferences.edit()
+            .putString(KEY_AUTO_INSTALL_PROMPTED_VERSION, versionName)
+            .putBoolean(KEY_INSTALL_REQUESTED, false)
+            .apply()
+        return true
     }
 
     fun clearPendingApk(context: Context) {
@@ -547,6 +658,9 @@ internal object ReleaseUpdater {
             }
         }
         preferences.edit().remove(KEY_APK_PATH).remove(KEY_VERSION_NAME).apply()
+        if (preferences.getString(KEY_STATUS_STATE, null) == UpdateState.READY.name) {
+            setStatus(context, UpdateState.IDLE, "")
+        }
         NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
     }
 
@@ -557,14 +671,28 @@ internal object ReleaseUpdater {
                 .orEmpty(),
         ) ?: return
         val currentVersion = Version.parse(BuildConfig.VERSION_NAME) ?: return
-        if (pendingVersion <= currentVersion) clearPendingApk(context)
+        if (pendingVersion <= currentVersion) {
+            clearPendingApk(context)
+            clearInstallRequest(context)
+        }
     }
 
     fun queueCheck(context: Context) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
+            .putLong(KEY_LAST_CHECK_ATTEMPT_MS, System.currentTimeMillis())
+            .apply()
         val request = OneTimeWorkRequest.Builder(ReleaseUpdateWorker::class.java)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_LAUNCH_WORK, ExistingWorkPolicy.REPLACE, request)
+    }
+
+    /** Checks for a new release when the app opens, at most once per hour. */
+    fun maybeCheckOnResume(context: Context) {
+        val lastAttempt = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .getLong(KEY_LAST_CHECK_ATTEMPT_MS, 0L)
+        if (System.currentTimeMillis() - lastAttempt < RESUME_CHECK_INTERVAL_MS) return
+        queueCheck(context)
     }
 }
 
@@ -577,18 +705,25 @@ class UpdateInstallActivity : Activity() {
     private lateinit var statusText: TextView
     private lateinit var installButton: Button
     private var waitingForInstallPermission = false
+    private var autoInstallRequested = false
+    private var autoInstallStarted = false
     private var apkFile: File? = null
     private var versionName: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         waitingForInstallPermission = savedInstanceState?.getBoolean(STATE_WAITING_FOR_PERMISSION) == true
+        autoInstallRequested = savedInstanceState == null &&
+            intent.getBooleanExtra(ReleaseUpdater.EXTRA_AUTO_INSTALL, false)
         val pending = ReleaseUpdater.pendingApk(this, intent)
         if (pending != null) {
             apkFile = pending.first
             versionName = pending.second
         }
         showContent()
+        if (autoInstallRequested) {
+            window.decorView.post { startRequestedInstall() }
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -648,6 +783,7 @@ class UpdateInstallActivity : Activity() {
             isEnabled = true
             setOnClickListener {
                 if (apkFile == null) {
+                    ReleaseUpdater.markInstallRequested(this@UpdateInstallActivity)
                     ReleaseUpdater.queueCheck(this@UpdateInstallActivity)
                     finish()
                 } else if (canInstallPackages()) {
@@ -666,6 +802,13 @@ class UpdateInstallActivity : Activity() {
         }
         root.addView(laterButton, fullWidthParams())
         setContentView(scroll)
+    }
+
+    private fun startRequestedInstall() {
+        if (autoInstallStarted || isFinishing || isDestroyed) return
+        autoInstallStarted = true
+        if (apkFile == null) return
+        if (canInstallPackages()) installUpdate() else requestInstallPermission()
     }
 
     private fun requestInstallPermission() {
@@ -768,6 +911,13 @@ class UpdateInstallActivity : Activity() {
         private const val STATE_WAITING_FOR_PERMISSION = "waiting_for_install_permission"
         private const val COPY_BUFFER_SIZE = 64 * 1024
         private const val TAG = "RideCompanionUpdater"
+
+        fun intent(context: Context, apk: File, versionName: String, autoInstall: Boolean): Intent =
+            Intent(context, UpdateInstallActivity::class.java)
+                .setAction(ReleaseUpdater.ACTION_INSTALL_UPDATE)
+                .putExtra(ReleaseUpdater.EXTRA_APK_PATH, apk.absolutePath)
+                .putExtra(ReleaseUpdater.EXTRA_VERSION_NAME, versionName)
+                .putExtra(ReleaseUpdater.EXTRA_AUTO_INSTALL, autoInstall)
     }
 }
 
@@ -802,6 +952,7 @@ class UpdateInstallStatusReceiver : BroadcastReceiver() {
             }
 
             PackageInstaller.STATUS_SUCCESS -> {
+                ReleaseUpdater.clearInstallRequest(context)
                 ReleaseUpdater.clearPendingApk(context)
                 Log.i(TAG, "Ride Companion update installed")
             }
