@@ -1,5 +1,13 @@
 # Changelog
 
+## Version 0.5.97
+
+- Adds an on-device crash log. Uncaught crashes and guarded bridge or reset failures are saved on the phone, and **Connect → Crash log → Share crash log** opens Android's share sheet with the saved text. Nothing is sent unless the driver shares it.
+- Keeps the Android Live Update always on so the passenger name can be set from the ongoing notification at any time.
+- Hardens the next-passenger reset: a failed reset no longer stops the tablet app, and the music remote QR bitmap is no longer recycled while the screen can still draw it. The reset still clears passenger data only and keeps the pairing and internet bridge connection.
+- Tightens the phone-tablet links: faster internet bridge retries (1 s to 8 s instead of 2 s to 30 s), an immediate reconnect when the tablet app resumes or the phone bridge restarts, Bluetooth advertising restarts after the tablet disconnects with balanced advertising, and faster tablet Bluetooth scans and reconnects.
+- Physical phone and tablet verification of the reset fix, the always-on Live Update, and the link changes remains pending.
+
 ## Version 0.5.96
 
 - Restyles the bundled Pet Care, Steadlane, DueVinci, and new ad-space tablet ads around one Steadlane-style end card: flat light card, brand row, headline, description, plan rows, website address, and a QR tile on the left in landscape or bottom in portrait. The Pet Care, DueVinci, and ad-space videos were re-rendered at 17 s, 1920x1080, 30 fps; existing selections and explicit clearing stay respected.

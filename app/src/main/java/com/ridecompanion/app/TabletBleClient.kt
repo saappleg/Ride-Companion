@@ -128,7 +128,7 @@ class TabletBleClient(
         try {
             scanner.startScan(
                 listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(BridgeProtocol.SERVICE_UUID)).build()),
-                ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_POWER).build(),
+                ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),
                 scanCallback,
             )
             handler.postDelayed(scanTimeout, 15_000)
@@ -680,7 +680,7 @@ class TabletBleClient(
         private const val MAX_ACTIVE_TRANSFERS = 4
         private const val MAX_TRANSFER_BYTES = 160 * 1024
         private const val TRANSFER_TIMEOUT_MS = 30_000L
-        private const val CONNECT_TIMEOUT_MS = 12_000L
+        private const val CONNECT_TIMEOUT_MS = 8_000L
         private const val MTU_TIMEOUT_MS = 4_000L
         private const val DISCOVERY_TIMEOUT_MS = 8_000L
         private const val AUTH_TIMEOUT_MS = 8_000L
@@ -690,6 +690,6 @@ class TabletBleClient(
         private const val BINARY_FRAGMENT_MAGIC_2: Byte = 0x43
         private const val BINARY_FRAGMENT_VERSION: Byte = 0x01
         private const val BINARY_FRAGMENT_HEADER_BYTES = 9
-        private val RECONNECT_DELAYS_MS = longArrayOf(1_000L, 2_000L, 4_000L, 8_000L, 16_000L, 30_000L)
+        private val RECONNECT_DELAYS_MS = longArrayOf(500L, 1_000L, 2_000L, 4_000L, 8_000L, 15_000L)
     }
 }

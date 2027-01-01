@@ -511,6 +511,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.install(this)
         if (isTablet && loadAdUris().isNotEmpty()) auditSelectedAdMedia()
         onBackPressedDispatcher.addCallback(this, phoneTabletPreviewBackCallback)
         onBackPressedDispatcher.addCallback(this, karaokeBackCallback)
@@ -1541,7 +1542,8 @@ class MainActivity : ComponentActivity() {
         val link = runCatching { client.startNewSession() }
             .onFailure { Log.w(TAG, "Could not start the passenger music remote session.", it) }
             .getOrNull()
-        passengerMusicRemoteQr?.let { if (!it.isRecycled) it.recycle() }
+        // Drop the old QR reference without recycling it: a composition may still
+        // draw this bitmap until its next frame, and a recycled bitmap crashes Canvas.
         passengerMusicRemoteQr = null
         passengerMusicRemoteQrImage = null
         if (link != null) {
@@ -1567,7 +1569,7 @@ class MainActivity : ComponentActivity() {
         remoteSessionGeneration += 1
         passengerMusicRemoteClient?.close()
         passengerMusicRemoteClient = null
-        passengerMusicRemoteQr?.let { if (!it.isRecycled) it.recycle() }
+        // Let garbage collection free the old QR bitmap after the UI stops drawing it.
         passengerMusicRemoteQr = null
         passengerMusicRemoteQrImage = null
         passengerMusicRemoteStatus = PassengerMusicRemoteStatus.DISABLED
@@ -4402,6 +4404,7 @@ class MainActivity : ComponentActivity() {
         resetIdleTimer()
         if (isTablet) {
             recoverPendingWebsiteReset()
+            tabletBleClient?.reconnectNow()
             refreshNightDisplay(rebuild = true)
             nightDisplayHandler.removeCallbacks(nightDisplayTick)
             nightDisplayHandler.postDelayed(nightDisplayTick, NIGHT_DISPLAY_CHECK_MS)
@@ -4438,6 +4441,7 @@ class MainActivity : ComponentActivity() {
             updateNotificationAccessUi(notificationAccessEnabled)
             updateCurrentRiderNameUi()
             updateLiveUpdatesUi()
+            updateCrashLogUi()
             if (notificationAccessSettingsPending) {
                 notificationAccessSettingsPending = false
                 if (notificationAccessEnabled) {
@@ -5961,6 +5965,20 @@ class MainActivity : ComponentActivity() {
     private fun handleDriverCommand(data: JSONObject) {
         val commandId = data.optString("commandId")
         if (data.optString("action") != "resetForNextPassenger" || commandId.isBlank() || commandId.length > 64) return
+        try {
+            processPassengerResetCommand(data, commandId)
+        } catch (error: Exception) {
+            // A failed next-passenger reset must never crash the passenger tablet.
+            Log.e(TAG, "Next-passenger reset failed; restoring the passenger screen", error)
+            CrashLog.record(this, "Next-passenger reset failed on the tablet", error)
+            runCatching { rebuildPassengerLauncher() }
+            runCatching {
+                tabletBleClient?.send(BridgeProtocol.driverCommandResult(commandId, succeeded = false))
+            }
+        }
+    }
+
+    private fun processPassengerResetCommand(data: JSONObject, commandId: String) {
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
         val acknowledgeSuccess = {
             tabletBleClient?.send(BridgeProtocol.driverCommandResult(commandId, succeeded = true))
@@ -6796,7 +6814,6 @@ class MainActivity : ComponentActivity() {
         dialog.setOnDismissListener {
             passengerDialogs.remove(dialog)
             wifiScreen.disposeComposition()
-            if (!qrBitmap.isRecycled) qrBitmap.recycle()
         }
         if (isTablet) passengerDialogs[dialog] = Unit
         dialog.show()
@@ -6838,7 +6855,6 @@ class MainActivity : ComponentActivity() {
         dialog.setOnDismissListener {
             passengerDialogs.remove(dialog)
             steadlaneScreen.disposeComposition()
-            if (trackingQrBitmap != null && !trackingQrBitmap.isRecycled) trackingQrBitmap.recycle()
         }
         if (isTablet) passengerDialogs[dialog] = Unit
         dialog.show()
@@ -7064,6 +7080,7 @@ class MainActivity : ComponentActivity() {
         updateCurrentRiderNameUi()
         updatePassengerNotificationStatus()
         updateLiveUpdatesUi()
+        updateCrashLogUi()
         updateSteadlaneRideUi()
 
         WindowCompat.enableEdgeToEdge(window)
@@ -7079,6 +7096,7 @@ class MainActivity : ComponentActivity() {
                             onPreviewTablet = ::showPhoneTabletPreview,
                             onNotificationAccess = ::explainNotificationAccess,
                             onLiveUpdateSettings = ::openLiveUpdateSettings,
+                            onShareCrashLog = ::shareCrashLog,
                             onStartBridge = ::startPixelBridgeFromSetup,
                             onCreatePairingCode = ::createPhonePairingCode,
                             onRequestNotifications = ::requestPassengerNotificationPermission,
@@ -7543,7 +7561,7 @@ class MainActivity : ComponentActivity() {
                 !supported -> "Live Updates require Android 16 or later. The regular ongoing notification still works on this phone."
                 !notificationsEnabled -> "Ride Companion notifications are off. Enable them in Android settings to show the bridge notification and Live Updates."
                 !bridgeChannelAllowsPromotion -> "The bridge notification channel is set to minimum importance. Raise it in Android settings to allow Live Updates."
-                allowed -> "Live Updates are allowed. Enter a passenger name in the ongoing notification to pin the active ride at the top. Next passenger ends the update."
+                allowed -> "Live Updates are on. The ride notification stays at the top of Android. Tap Set name in it to add or change the passenger name at any time."
                 liveUpdatePromotionSettingsUnavailable -> "This Android build has no dedicated Live Updates settings page. Check app notification settings; the regular bridge notification remains available."
                 else -> "Live Updates are not allowed on this phone. Enable them in Android settings if available; the regular Ride Companion notification remains available."
             },
@@ -7554,6 +7572,40 @@ class MainActivity : ComponentActivity() {
                 else -> "Enable Live Updates"
             },
         )
+    }
+
+    private fun updateCrashLogUi() {
+        val hasSavedReport = CrashLog.read(this).isNotBlank()
+        phoneConsoleState.value = phoneConsoleState.value.copy(
+            crashLogStatus = if (hasSavedReport) {
+                "A saved error report is ready to share. It stays on this phone until you share it."
+            } else {
+                "No saved app errors. If Ride Companion closes by itself, the last error is saved here for you to share."
+            },
+        )
+    }
+
+    private fun shareCrashLog() {
+        val log = CrashLog.read(this)
+        if (log.isBlank()) {
+            updateCrashLogUi()
+            return
+        }
+        val share = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Ride Companion crash log")
+            putExtra(
+                Intent.EXTRA_TEXT,
+                "Ride Companion ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})\n$log",
+            )
+        }
+        try {
+            startActivity(Intent.createChooser(share, tr("Share crash log")))
+        } catch (_: Exception) {
+            phoneConsoleState.value = phoneConsoleState.value.copy(
+                crashLogStatus = "Android couldn't open the share sheet. Try again.",
+            )
+        }
     }
 
     private fun openLiveUpdateSettings() {
@@ -8298,7 +8350,6 @@ class MainActivity : ComponentActivity() {
         passengerMusicRemoteHandler.removeCallbacksAndMessages(null)
         passengerMusicRemoteClient?.close()
         passengerMusicRemoteClient = null
-        passengerMusicRemoteQr?.let { if (!it.isRecycled) it.recycle() }
         passengerMusicRemoteQr = null
         passengerMusicRemoteQrImage = null
         tabletBleClient?.close()

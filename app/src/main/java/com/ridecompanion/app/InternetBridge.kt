@@ -17,8 +17,8 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "RideCompanionNetBridge"
-private const val INITIAL_RETRY_MS = 2_000L
-private const val MAX_RETRY_MS = 30_000L
+private const val INITIAL_RETRY_MS = 1_000L
+private const val MAX_RETRY_MS = 8_000L
 private const val NORMAL_CLOSE_CODE = 1000
 
 internal object InternetBridgeCredentialsStore {
@@ -106,6 +106,23 @@ internal class InternetBridgeSocket(
             val active = socket ?: return@post
             handleEnded(active, terminal = false)
             active.close(NORMAL_CLOSE_CODE, "Peer offline")
+        }
+    }
+
+    /** Cancels a pending retry and reconnects immediately after a network or app change. */
+    fun reconnectNow() {
+        handler.post {
+            if (stopped || open) return@post
+            retry?.let(handler::removeCallbacks)
+            retry = null
+            retryDelayMs = INITIAL_RETRY_MS
+            val stale = socket
+            if (stale != null) {
+                socket = null
+                open = false
+                stale.close(NORMAL_CLOSE_CODE, "Reconnecting")
+            }
+            connect()
         }
     }
 
@@ -238,6 +255,11 @@ internal class PhoneInternetBridge(
 
     fun isTabletConnected(): Boolean = tabletOnline
 
+    /** Reconnects an idle or waiting internet bridge socket right away. */
+    fun reconnectNow() {
+        socket?.reconnectNow()
+    }
+
     fun sendPayload(json: JSONObject): Boolean =
         sendPayloadBytes(json.toString().toByteArray(StandardCharsets.UTF_8))
 
@@ -297,6 +319,8 @@ internal class TabletInternetLink(
     )
 
     fun start() = socket.start()
+
+    fun reconnectNow() = socket.reconnectNow()
 
     fun sendCommand(bytes: ByteArray): Boolean {
         val envelope = InternetBridgeProtocol.encrypt(

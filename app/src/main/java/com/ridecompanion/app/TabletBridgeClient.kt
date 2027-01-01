@@ -46,6 +46,14 @@ class TabletBridgeClient(
         ensureInternetStarted()
     }
 
+    /** Nudges both links right away when the passenger app comes back to the foreground. */
+    fun reconnectNow() {
+        if (closed) return
+        ble.connectSaved(forceReconnect = false)
+        ensureInternetStarted()
+        internet?.reconnectNow()
+    }
+
     fun send(bytes: ByteArray): Boolean {
         if (closed) return false
         if (activeLink == Link.INTERNET && internetReady) {

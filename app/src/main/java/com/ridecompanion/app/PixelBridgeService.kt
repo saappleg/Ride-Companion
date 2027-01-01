@@ -457,6 +457,7 @@ class PixelBridgeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashLog.install(this)
         ensurePairingCode()
         getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(passengerInfoPrefsListener)
         createNotificationChannel()
@@ -665,8 +666,10 @@ class PixelBridgeService : Service() {
             .setContentText(status)
             .addAction(setRiderNameAction)
             .addAction(android.R.drawable.ic_menu_revert, "Next passenger", resetPendingIntent)
-            .setRequestPromotedOngoing(riderName != null)
-            .setShortCriticalText(if (riderName != null) "RIDE" else null)
+            // Always request a Live Update so the driver can set a passenger
+            // name from the notification even before any name exists.
+            .setRequestPromotedOngoing(true)
+            .setShortCriticalText("RIDE")
             .setOngoing(true)
             .setSilent(true)
             .build()
@@ -872,10 +875,10 @@ class PixelBridgeService : Service() {
 
     private fun startAdvertising() {
         val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_POWER)
+            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
             .setConnectable(true)
             .setTimeout(0)
-            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_LOW)
+            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
             .build()
         val data = AdvertiseData.Builder().addServiceUuid(android.os.ParcelUuid(BridgeProtocol.SERVICE_UUID)).build()
         try {
@@ -889,6 +892,15 @@ class PixelBridgeService : Service() {
         } catch (_: SecurityException) {
             failBluetoothBridgeStart("Allow Nearby devices access on the phone, then restart the bridge.")
         }
+    }
+
+    /** Android can stop connectable advertising after a connection; restart it so the tablet can find the phone. */
+    private fun restartAdvertisingIfNeeded() {
+        if (destroyed || subscribers.isNotEmpty() || bridgeStartInProgress || bridgeRetryRequired) return
+        if (server == null || advertiser == null || BluetoothAdapter.getDefaultAdapter()?.isEnabled != true) return
+        stopAdvertisingSafely()
+        bridgeStartInProgress = true
+        startAdvertising()
     }
 
     private val advertiseCallback = object : AdvertiseCallback() {
@@ -942,6 +954,7 @@ class PixelBridgeService : Service() {
                     clearNotificationDevice(device.address)
                     if (isPaired(device)) publishPixelBridgeStatus("Tablet disconnected. Bluetooth is ready to reconnect.")
                     drainNextNotification()
+                    restartAdvertisingIfNeeded()
                 }
             }
         }
@@ -1098,8 +1111,24 @@ class PixelBridgeService : Service() {
         if (destroyed || internetBridge != null) return
         val bridge = PhoneInternetBridge(
             applicationContext,
-            onCommand = { raw -> if (!destroyed) handleCommand(raw, null, fromInternet = true) },
-            onTabletConnectedChanged = { connected -> handleInternetTabletConnection(connected) },
+            onCommand = { raw ->
+                if (!destroyed) {
+                    try {
+                        handleCommand(raw, null, fromInternet = true)
+                    } catch (error: Exception) {
+                        Log.e(TAG, "Couldn't handle an internet bridge command", error)
+                        CrashLog.record(this, "Couldn't handle an internet bridge command", error)
+                    }
+                }
+            },
+            onTabletConnectedChanged = { connected ->
+                try {
+                    handleInternetTabletConnection(connected)
+                } catch (error: Exception) {
+                    Log.e(TAG, "Couldn't update the internet bridge connection state", error)
+                    CrashLog.record(this, "Couldn't update the internet bridge connection state", error)
+                }
+            },
         )
         internetBridge = bridge
         bridge.start()
@@ -3543,7 +3572,16 @@ class PixelBridgeService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            BridgeProtocol.ACTION_RESET_TABLET -> requestTabletReset()
+            BridgeProtocol.ACTION_RESET_TABLET -> {
+                internetBridge?.reconnectNow()
+                try {
+                    requestTabletReset()
+                } catch (error: Exception) {
+                    Log.e(TAG, "Couldn't start the next-passenger reset", error)
+                    CrashLog.record(this, "Couldn't start the next-passenger reset on the phone", error)
+                    runCatching { publishPixelDriverStatus("The next-passenger reset couldn't start. Tap Next passenger again.") }
+                }
+            }
             ACTION_SET_RIDER_NAME -> {
                 if (bridgeRetryRequired && !bridgeStartInProgress) startBluetoothBridge()
                 registerActiveSessionsListener()
@@ -3556,6 +3594,7 @@ class PixelBridgeService : Service() {
             }
             ACTION_MARK_PASSENGER_REQUEST_READ -> markPassengerRequestRead(intent)
             else -> {
+                internetBridge?.reconnectNow()
                 if (bridgeRetryRequired && !bridgeStartInProgress) startBluetoothBridge()
                 else if (bridgeStartInProgress) publishPixelBridgeStatus("Starting Bluetooth bridge…")
                 else publishPixelBridgeStatus(

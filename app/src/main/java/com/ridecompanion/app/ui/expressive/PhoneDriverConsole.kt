@@ -65,6 +65,7 @@ data class PhoneDriverConsoleState(
     val currentRiderName: String = "",
     val liveUpdateStatus: String = "",
     val liveUpdateLabel: String = "",
+    val crashLogStatus: String = "",
     val karaokeSyncAdjustmentMs: Int = 0,
     val steadlaneRideActive: Boolean = false,
     val steadlaneRideStatus: String = "",
@@ -92,6 +93,7 @@ data class PhoneDriverConsoleActions(
     val onConnectSteadlane: () -> Unit = {},
     val onSyncSteadlaneNow: () -> Unit = {},
     val onSignOutSteadlane: () -> Unit = {},
+    val onShareCrashLog: () -> Unit = {},
 )
 
 fun interface PhoneConsoleCopy {
@@ -435,7 +437,7 @@ private fun ColumnScope.ConnectPage(
 
     ConsoleSection(
         title = copy.text("Live Updates"),
-        description = copy.text("Keep an active passenger ride visible at the top of Android."),
+        description = copy.text("Shows the ride at the top of Android so you can set the passenger name anytime."),
     ) {
         StatusWell(
             label = "Live Update status",
@@ -447,6 +449,23 @@ private fun ColumnScope.ConnectPage(
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
         ) {
             Text(copy.text(state.liveUpdateLabel.ifBlank { "Open notification settings" }))
+        }
+    }
+
+    ConsoleSection(
+        title = copy.text("Crash log"),
+        description = copy.text("If Ride Companion closes by itself, it saves the last error on this phone so you can share it."),
+    ) {
+        StatusWell(
+            label = copy.text("Saved error report"),
+            message = statusOrFallback(state.crashLogStatus, "No saved app errors."),
+            copy = copy,
+        )
+        OutlinedButton(
+            onClick = actions.onShareCrashLog,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        ) {
+            Text(copy.text("Share crash log"))
         }
     }
 
