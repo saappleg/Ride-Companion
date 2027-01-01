@@ -1,7 +1,8 @@
 """Local smoke test for the phone-tablet internet bridge and /advertise page.
 
 Usage: RELAY_BASE=http://127.0.0.1:8787 python3 tests/bridge-smoke.py
-Needs a local `npm run dev` server and the `websockets` + `cryptography` packages.
+RELAY_BASE can also be the deployed Worker origin. Needs a running relay (`npm run dev`
+locally) and the `websockets` + `cryptography` packages.
 """
 import asyncio
 import base64
@@ -16,6 +17,12 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 BASE = os.environ.get("RELAY_BASE", "http://127.0.0.1:8787").rstrip("/")
 WS = BASE.replace("http://", "ws://").replace("https://", "wss://")
+# Cloudflare rejects the default Python-urllib user agent (error 1010) on the deployed Worker.
+USER_AGENT = {"User-Agent": "RideCompanionBridgeSmoke/1.0"}
+
+
+def with_user_agent(headers=None):
+    return {**USER_AGENT, **(headers or {})}
 
 
 def token():
@@ -45,7 +52,7 @@ def decrypt_text(key_b64, text):
 
 
 def http(method, path, headers=None):
-    request = urllib.request.Request(BASE + path, method=method, headers=headers or {})
+    request = urllib.request.Request(BASE + path, method=method, headers=with_user_agent(headers))
     try:
         with urllib.request.urlopen(request, timeout=10) as response:
             return response.status, response.read().decode()
@@ -55,7 +62,7 @@ def http(method, path, headers=None):
 
 async def expect_reject(url, headers, status):
     try:
-        async with websockets.connect(url, additional_headers=headers, open_timeout=10):
+        async with websockets.connect(url, additional_headers=with_user_agent(headers), open_timeout=10):
             raise AssertionError(f"expected HTTP {status}")
     except websockets.exceptions.InvalidStatus as error:
         assert error.response.status_code == status, f"expected {status}, got {error.response.status_code}"
@@ -97,10 +104,10 @@ async def main():
     await expect_reject(phone_url, {}, 401)
     await expect_reject(tablet_url, good, 503)
 
-    phone = await websockets.connect(phone_url, additional_headers=good)
+    phone = await websockets.connect(phone_url, additional_headers=with_user_agent(good))
     await expect_reject(tablet_url, bad, 401)
     await expect_reject(phone_url, bad, 401)
-    tablet = await websockets.connect(tablet_url, additional_headers=good)
+    tablet = await websockets.connect(tablet_url, additional_headers=with_user_agent(good))
     presence = json.loads(await asyncio.wait_for(phone.recv(), 3))
     assert presence == {"rc": "presence", "tablet": True}, presence
 
@@ -124,7 +131,7 @@ async def main():
     await tablet.close()
     presence = json.loads(await asyncio.wait_for(phone.recv(), 3))
     assert presence == {"rc": "presence", "tablet": False}, presence
-    tablet = await websockets.connect(tablet_url, additional_headers=good)
+    tablet = await websockets.connect(tablet_url, additional_headers=with_user_agent(good))
     presence = json.loads(await asyncio.wait_for(phone.recv(), 3))
     assert presence == {"rc": "presence", "tablet": True}, presence
 
@@ -135,8 +142,8 @@ async def main():
 
     # The room outlives the phone briefly; tablet is refused until phone returns.
     await expect_reject(tablet_url, good, 503)
-    phone = await websockets.connect(phone_url, additional_headers=good)
-    tablet = await websockets.connect(tablet_url, additional_headers=good)
+    phone = await websockets.connect(phone_url, additional_headers=with_user_agent(good))
+    tablet = await websockets.connect(tablet_url, additional_headers=with_user_agent(good))
     presence = json.loads(await asyncio.wait_for(phone.recv(), 3))
     assert presence == {"rc": "presence", "tablet": True}, presence
 
@@ -150,8 +157,8 @@ async def main():
 
     room2, auth2, key2 = token(), token(), token()
     headers2 = {"Authorization": f"Bearer {auth2}"}
-    p2 = await websockets.connect(f"{WS}/bridge/{room2}?role=phone", additional_headers=headers2)
-    t2 = await websockets.connect(f"{WS}/bridge/{room2}?role=tablet", additional_headers=headers2)
+    p2 = await websockets.connect(f"{WS}/bridge/{room2}?role=phone", additional_headers=with_user_agent(headers2))
+    t2 = await websockets.connect(f"{WS}/bridge/{room2}?role=tablet", additional_headers=with_user_agent(headers2))
     await asyncio.wait_for(p2.recv(), 3)
     await t2.send("y" * (512 * 1024 + 10))
     await expect_close(t2, 1009)
