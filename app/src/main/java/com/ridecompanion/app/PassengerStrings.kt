@@ -4,6 +4,12 @@ import android.content.Context
 
 object PassengerStrings {
     private val spanish = mapOf(
+        "Music control QR" to "Código QR para controlar la música",
+        "Music control QR code" to "Código QR para controlar la música",
+        "Let passengers scan this code to open the same Jam session as the tablet." to "Los pasajeros pueden escanear este código para abrir la misma sesión de Jam que en la tableta.",
+        "Scan this code to open the Jam music remote." to "Escanea este código para abrir el control remoto de música Jam.",
+        "The music QR appears here when the tablet's music remote is ready." to "El código QR de música aparece aquí cuando el control remoto de música de la tableta está listo.",
+        "The music QR has expired. Reset the passenger session on the tablet to create a new one." to "El código QR de música caducó. Restablece la sesión del pasajero en la tableta para crear uno nuevo.",
         "Rider score privacy" to "Privacidad de puntuaciones",
         "Wake the ride screen" to "Activar la pantalla del viaje",
         "Display defaults" to "Ajustes de pantalla",
@@ -800,6 +806,9 @@ object PassengerStrings {
         "Live Updates require Android 16 or later. The regular ongoing notification still works on this phone." to "Las actualizaciones en directo requieren Android 16 o posterior. La notificación permanente normal seguirá funcionando en este teléfono.",
         "Enable Live Updates" to "Activar actualizaciones en directo",
         "Manage Live Updates" to "Administrar actualizaciones en directo",
+        "Passenger first name" to "Nombre del pasajero",
+        "Save" to "Guardar",
+        "Enter a passenger first name with at least two letters." to "Escribe un nombre de pasajero con al menos dos letras.",
         "Crash log" to "Registro de errores",
         "If Ride Companion closes by itself, it saves the last error on this phone or the tablet so you can share it." to "Si Ride Companion se cierra solo, guarda el último error en este teléfono o en la tableta para que lo compartas.",
         "Tablet did not reset. Try again. If it keeps failing, share the crash log from the Connect tab." to "La tableta no se reinició. Inténtalo de nuevo. Si sigue fallando, comparte el registro de errores desde la pestaña Conectar.",

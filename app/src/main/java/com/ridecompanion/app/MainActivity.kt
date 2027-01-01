@@ -30,6 +30,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
+import android.text.InputFilter
 import android.text.InputType
 import android.text.method.PasswordTransformationMethod
 import android.view.Gravity
@@ -197,6 +198,12 @@ class MainActivity : ComponentActivity() {
     private var passengerTextScaleLevel = 0
     private var playerConnected = false
     private var lastSyncedTabletCrashLog: String? = null
+    private var lastSyncedTabletAutoLog: String? = null
+    private var lastAutoLogSyncAttemptAtMs = 0L
+    private var phoneMusicQrLink = ""
+    private var phoneMusicQrBitmap: android.graphics.Bitmap? = null
+    private var phoneMusicQrImage: androidx.compose.ui.graphics.ImageBitmap? = null
+    private val phoneMusicQrHandler = Handler(Looper.getMainLooper())
     private var catalogParent = "__root__"
     private var catalogOffset = 0
     private var catalogPageSize = 4
@@ -253,6 +260,7 @@ class MainActivity : ComponentActivity() {
     private val passengerDialogs = java.util.WeakHashMap<android.app.Dialog, Unit>()
     private var passengerGeneration = 0L
     private var brightnessDialog: android.app.AlertDialog? = null
+    private var riderNameDialog: android.app.AlertDialog? = null
     private var presenceDetectionSwitch: Switch? = null
     private var presenceDetectionStatus: TextView? = null
     private var pendingPresencePermission = false
@@ -343,6 +351,8 @@ class MainActivity : ComponentActivity() {
     private var passengerMusicRemoteStatus = PassengerMusicRemoteStatus.DISABLED
     private var passengerMusicRemoteQr: android.graphics.Bitmap? = null
     private var passengerMusicRemoteQrImage: androidx.compose.ui.graphics.ImageBitmap? = null
+    private var passengerMusicRemoteLink: String? = null
+    private var lastPublishedMusicQr: String? = null
     private var remoteMusicResultOffset = 0
     private var carJamMode = false
     private var carJamSearchActive = false
@@ -513,6 +523,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 PixelBridgeService.ACTION_CRASH_LOG_UPDATED -> updateCrashLogUi()
+                PixelBridgeService.ACTION_MUSIC_QR_UPDATED -> updatePhoneMusicQrUi()
             }
         }
     }
@@ -540,6 +551,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashLog.install(this)
+        if (isTablet) {
+            AutoLog.install(applicationContext)
+            AutoLog.log("app", "tablet start ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})")
+        }
         if (isTablet && loadAdUris().isNotEmpty()) auditSelectedAdMedia()
         onBackPressedDispatcher.addCallback(this, phoneTabletPreviewBackCallback)
         onBackPressedDispatcher.addCallback(this, karaokeBackCallback)
@@ -552,6 +567,7 @@ class MainActivity : ComponentActivity() {
 
         if (!isTablet) {
             showPixelSetup()
+            handleEditRiderNameIntent(intent)
         } else if (getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
                 .getString(DEVELOPER_PIN_HASH_KEY, null).isNullOrBlank()
         ) {
@@ -701,6 +717,7 @@ class MainActivity : ComponentActivity() {
         passengerRoot?.requestFocus()
         applySavedBrightness()
         tabletBleClient = TabletBridgeClient(this) { payload -> renderPlayerState(payload) }
+        AutoLog.log("app", "passenger screen ready; table bridge created")
         if (hasBluetoothPermissions(advertise = false)) tabletBleClient?.connectSaved()
         startPassengerMusicRemoteSession()
     }
@@ -1535,9 +1552,11 @@ class MainActivity : ComponentActivity() {
             intent.removeExtra(PassengerYoutubeActivity.EXTRA_RETURN_HOME)
             showPassengerTab("Home")
         }
+        handleEditRiderNameIntent(intent)
     }
 
     private fun updateExpressiveScreens() {
+        AutoLog.log("ui", "updateExpressiveScreens")
         expressiveRevision.intValue++
         schedulePassengerMusicRemoteState()
     }
@@ -1557,6 +1576,7 @@ class MainActivity : ComponentActivity() {
                 if (generation != remoteSessionGeneration) return@statusChanged
                 passengerMusicRemoteStatus = status
                 updateExpressiveScreens()
+                publishMusicQrToPhone()
             },
             onPayload = { payload ->
                 runOnUiThread {
@@ -1570,6 +1590,8 @@ class MainActivity : ComponentActivity() {
         val link = runCatching { client.startNewSession() }
             .onFailure { Log.w(TAG, "Could not start the passenger music remote session.", it) }
             .getOrNull()
+        AutoLog.log("remote", "new session link=${link != null} mode=${if (carJamMode) "jam" else "legacy"}")
+        passengerMusicRemoteLink = link
         // Drop the old QR reference without recycling it: a composition may still
         // draw this bitmap until its next frame, and a recycled bitmap crashes Canvas.
         passengerMusicRemoteQr = null
@@ -1588,6 +1610,7 @@ class MainActivity : ComponentActivity() {
             else -> PassengerMusicRemoteStatus.CONNECTING
         }
         updateExpressiveScreens()
+        publishMusicQrToPhone()
     }
 
     private fun stopPassengerMusicRemoteSession() {
@@ -1600,6 +1623,7 @@ class MainActivity : ComponentActivity() {
         // Let garbage collection free the old QR bitmap after the UI stops drawing it.
         passengerMusicRemoteQr = null
         passengerMusicRemoteQrImage = null
+        passengerMusicRemoteLink = null
         passengerMusicRemoteStatus = PassengerMusicRemoteStatus.DISABLED
         lastPassengerMusicRemoteState = null
         remoteMusicResultOffset = 0
@@ -1610,9 +1634,27 @@ class MainActivity : ComponentActivity() {
         carJamPolicy.reset()
         carJamSearchActive = false
         updateExpressiveScreens()
+        publishMusicQrToPhone()
     }
 
     private fun renewPassengerMusicRemoteSession() = startPassengerMusicRemoteSession()
+
+    /** Sends the current Jam QR link to the phone so passengers can scan either screen. */
+    private fun publishMusicQrToPhone() {
+        if (!isTablet || phoneTabletPreviewMode || !playerConnected) return
+        val link = passengerMusicRemoteLink.orEmpty()
+        val connected = link.isNotBlank() && passengerMusicRemoteStatus == PassengerMusicRemoteStatus.CONNECTED
+        val expiresAtMs = if (connected) {
+            passengerMusicRemoteClient?.currentSessionExpiresAtSeconds()?.times(1_000L) ?: 0L
+        } else 0L
+        val payload = JSONObject()
+            .put("action", "musicQr")
+            .put("link", if (connected) link else "")
+            .put("expiresAtMs", expiresAtMs)
+            .toString()
+        if (payload == lastPublishedMusicQr) return
+        if (tabletBleClient?.send(payload.toByteArray(Charsets.UTF_8)) == true) lastPublishedMusicQr = payload
+    }
 
     private fun passengerMusicRemoteStatusText(): String = when (passengerMusicRemoteStatus) {
         PassengerMusicRemoteStatus.DISABLED -> tr("Phone control unavailable. Ask your driver.")
@@ -1754,27 +1796,37 @@ class MainActivity : ComponentActivity() {
         val serializedState = state.toString()
         if (!force && serializedState == lastPassengerMusicRemoteState) return
         if (client.send(state)) {
+            AutoLog.log("remote", "state sent ${serializedState.length} chars")
             lastPassengerMusicRemoteState = serializedState
         } else if (carJamMode) {
+            AutoLog.log("remote", "state send failed ${serializedState.length} chars; retrying without artwork")
             // Confirmed request history must never be lost because artwork pushes
             // the encrypted envelope over its bound. Retrying a state is idempotent.
             val payload = state.optJSONObject("payload") ?: return
             payload.optJSONObject("nowPlaying")?.remove("artwork")
             val items = payload.optJSONArray("items")
             if (items != null) for (index in 0 until items.length()) items.optJSONObject(index)?.remove("artwork")
-            if (client.send(state)) lastPassengerMusicRemoteState = serializedState
-            else {
+            if (client.send(state)) {
+                AutoLog.log("remote", "state sent without artwork ${serializedState.length} chars")
+                lastPassengerMusicRemoteState = serializedState
+            } else {
                 // Recompute only the latest snapshot when capacity returns. Never replay a request.
+                AutoLog.log("remote", "state send failed without artwork; retry in 2s")
                 lastPassengerMusicRemoteState = null
                 passengerMusicRemoteHandler.removeCallbacks(passengerMusicRemoteStateUpdate)
                 stateUpdatePending = true
                 passengerMusicRemoteHandler.postDelayed(passengerMusicRemoteStateUpdate, 2000L)
             }
+        } else {
+            AutoLog.log("remote", "state send failed ${serializedState.length} chars (legacy mode)")
         }
     }
 
     private fun handlePassengerMusicRemotePayload(payload: JSONObject) {
-        when (payload.optString("type")) {
+        val type = payload.optString("type")
+        if (type == "command") AutoLog.log("remote", "command action=${payload.optString("action")}")
+        else AutoLog.log("remote", "payload $type")
+        when (type) {
             "connected" -> {
                 lastPassengerMusicRemoteState = null
                 publishPassengerMusicRemoteState(force = true)
@@ -1828,6 +1880,7 @@ class MainActivity : ComponentActivity() {
         }
 
         val action = command.optString("action").trim().lowercase()
+        AutoLog.log("remote", "handle command action=$action local=$local")
         if (carJamMode && !carJamPolicy.allows(action)) {
             sendPassengerMusicRemoteAck(commandId, false, "Car Jam lets you request songs and vote. Your driver controls playback.")
             return
@@ -2024,6 +2077,7 @@ class MainActivity : ComponentActivity() {
         message: String,
         remember: Boolean = true,
     ) {
+        AutoLog.log("remote", "ack ${if (ok) "ok" else "failed"}: $message")
         if (localJamCommands.remove(commandId)) {
             if (!ok) Toast.makeText(this, tr(message), Toast.LENGTH_SHORT).show()
             return
@@ -2752,7 +2806,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateTrackArtwork(encoded: String) {
-        if (encoded == currentTrackArtwork) return
+        if (encoded == currentTrackArtwork) {
+            AutoLog.log("art", "same ${encoded.length} chars")
+            return
+        }
+        AutoLog.log("art", if (encoded.isBlank()) "clear" else "load ${encoded.length} chars")
         currentTrackArtwork = encoded
         val generation = ++trackArtworkGeneration
         // Remove the previous song's cover before decoding the next one.
@@ -2767,6 +2825,7 @@ class MainActivity : ComponentActivity() {
             trackArtworkExecutor.execute {
                 if (generation != trackArtworkGeneration) return@execute
                 val bitmap = decodeCatalogArtwork(encoded, targetSizeDp = 160) ?: run {
+                    AutoLog.log("art", "decode failed")
                     runOnUiThread { if (generation == trackArtworkGeneration) currentTrackArtwork = "" }
                     return@execute
                 }
@@ -2776,6 +2835,7 @@ class MainActivity : ComponentActivity() {
                     if (isFinishing || isDestroyed || generation != trackArtworkGeneration) {
                         bitmap.recycle()
                     } else {
+                        AutoLog.log("art", "bitmap ready ${bitmap.width}x${bitmap.height}")
                         currentTrackArtworkBitmap = bitmap
                         remoteNowPlayingArtwork = remoteArtwork
                         renderTrackArtworkViews()
@@ -2784,6 +2844,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         } catch (_: java.util.concurrent.RejectedExecutionException) {
+            AutoLog.log("art", "decode rejected")
             currentTrackArtwork = "" // Allow the next snapshot to retry.
         }
     }
@@ -4471,6 +4532,7 @@ class MainActivity : ComponentActivity() {
             updateLiveUpdatesUi()
             updateCrashLogUi()
             updateTabletConnectionUi()
+            updatePhoneMusicQrUi()
             if (notificationAccessSettingsPending) {
                 notificationAccessSettingsPending = false
                 if (notificationAccessEnabled) {
@@ -4540,6 +4602,7 @@ class MainActivity : ComponentActivity() {
                     addAction(PixelBridgeService.ACTION_RIDER_NAME_UPDATED)
                     addAction(PixelBridgeService.ACTION_TABLET_CONNECTION)
                     addAction(PixelBridgeService.ACTION_CRASH_LOG_UPDATED)
+                    addAction(PixelBridgeService.ACTION_MUSIC_QR_UPDATED)
                 },
                 ContextCompat.RECEIVER_NOT_EXPORTED,
             )
@@ -4841,9 +4904,16 @@ class MainActivity : ComponentActivity() {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             val data = try { JSONObject(raw) } catch (_: Exception) { return@runOnUiThread }
+            if (isTablet) {
+                AutoLog.log("got", AutoLog.payloadSummary(data))
+                syncTabletAutoLog()
+            }
             val bleGeneration = data.optLong("bleGeneration", -1L)
             if (bleGeneration >= 0L) {
-                if (bleGeneration < lastBleConnectionGeneration) return@runOnUiThread
+                if (bleGeneration < lastBleConnectionGeneration) {
+                    AutoLog.log("got", "stale generation $bleGeneration (at $lastBleConnectionGeneration)")
+                    return@runOnUiThread
+                }
                 if (bleGeneration > lastBleConnectionGeneration) {
                     val wasConnectedGeneration = lastBleConnectionGeneration >= 0L
                     lastBleConnectionGeneration = bleGeneration
@@ -4857,17 +4927,21 @@ class MainActivity : ComponentActivity() {
             when (data.optString("kind")) {
                 "driverCommand" -> if (isTablet) handleDriverCommand(data)
                 "transferRecoveryNeeded" -> {
+                    val recoveryKind = data.optString("transferKind")
+                    AutoLog.log("tablet", "recovery needed: $recoveryKind connected=$playerConnected karaoke=$karaokeMode subscribed=$karaokeSubscribed")
                     if (!playerConnected) return@runOnUiThread
                     val now = SystemClock.elapsedRealtime()
-                    when (data.optString("transferKind")) {
+                    when (recoveryKind) {
                         "playerArtwork" -> if (now - lastArtworkRecoveryAtMs >= 5_000L) {
                             lastArtworkRecoveryAtMs = now
+                            AutoLog.log("tablet", "send refreshPlayback")
                             tabletBleClient?.send(BridgeProtocol.command("refreshPlayback"))
-                        }
+                        } else AutoLog.log("tablet", "refreshPlayback throttled")
                         "karaoke" -> if (karaokeMode && karaokeSubscribed && now - lastKaraokeRecoveryAtMs >= 5_000L) {
                             lastKaraokeRecoveryAtMs = now
+                            AutoLog.log("tablet", "send refreshKaraoke")
                             tabletBleClient?.send(BridgeProtocol.command("refreshKaraoke"))
-                        }
+                        } else AutoLog.log("tablet", "refreshKaraoke throttled")
                     }
                 }
                 "musicPicks" -> if (isTablet) renderMusicPicks(data)
@@ -4897,6 +4971,7 @@ class MainActivity : ComponentActivity() {
                     val riderMessage = if (isBluetoothConnectionError(message)) {
                         "Music is unavailable right now. Please let your driver know."
                     } else passengerMusicError(message)
+                    AutoLog.log("toast", "show: $riderMessage (from: $message)")
                     if (pendingMusicSelectionTitle != null && isBluetoothConnectionError(message)) {
                         finishMusicSelection(riderMessage)
                     }
@@ -5041,9 +5116,10 @@ class MainActivity : ComponentActivity() {
                     renderCatalogArtwork(data)
                 }
                 "playerArtwork" -> {
-                    if (playerConnected && musicAvailable && playbackCursor.acceptsCover(data.optLong("track", -1L))) {
-                        updateTrackArtwork(data.optString("artwork"))
-                    }
+                    val artworkTrack = data.optLong("track", -1L)
+                    val accepted = playerConnected && musicAvailable && playbackCursor.acceptsCover(artworkTrack)
+                    AutoLog.log("art", "payload track=$artworkTrack accepted=$accepted")
+                    if (accepted) updateTrackArtwork(data.optString("artwork"))
                 }
                 "karaoke" -> {
                     val snapshot = KaraokeLyrics.parseSegment(data, SystemClock.elapsedRealtime()) ?: return@runOnUiThread
@@ -5094,8 +5170,13 @@ class MainActivity : ComponentActivity() {
                         editor.apply()
                     }
                     val wasConnected = playerConnected
+                    AutoLog.log("player", "connected=$connected was=$wasConnected snapshot=$hasPlaybackSnapshot versioned=$versioned track=$track rev=$revision sameTrack=$sameTrack")
                     updateConnection(connected)
-                    if (isTablet && connected && !wasConnected) syncTabletCrashLog()
+                    if (isTablet && connected && !wasConnected) {
+                        syncTabletCrashLog()
+                        syncTabletAutoLog(force = true)
+                        publishMusicQrToPhone()
+                    }
                     statusMessage?.let { connectionLabel?.text = normalizeLegacyDeviceCopy(it).uppercase() }
                     if (!connected) return@runOnUiThread
                     // Pairing/reconnect messages describe the link, not a new song.
@@ -5107,7 +5188,10 @@ class MainActivity : ComponentActivity() {
                             status = if (playerConnected) "" else "disconnected",
                         )
                     }
-                    if (karaokeMode && playerConnected && !karaokeSubscribed) sendKaraokeSubscription(true)
+                    if (karaokeMode && playerConnected && !karaokeSubscribed) {
+                        AutoLog.log("tablet", "karaoke mode is on but not subscribed; subscribing")
+                        sendKaraokeSubscription(true)
+                    }
                     musicAvailable = data.optBoolean("available")
                     transportButtons.forEach { it.isEnabled = musicAvailable }
                     connectionLabel?.text = tr(if (musicAvailable) "BITCHORD READY" else "BITCHORD NOT ACTIVE · OPEN ON PHONE")
@@ -5179,6 +5263,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateConnection(connected: Boolean) {
+        AutoLog.log("tablet", "updateConnection $connected (was $playerConnected)")
         playerConnected = connected
         connectionLabel?.text = tr(
             if (!connected) "PHONE NOT CONNECTED"
@@ -5867,15 +5952,19 @@ class MainActivity : ComponentActivity() {
 
     private fun sendControl(action: String): Boolean {
         if (!playerConnected) {
+            AutoLog.log("tablet", "control $action refused: phone not connected")
             Toast.makeText(this, tr("Music is unavailable right now."), Toast.LENGTH_SHORT).show()
             return false
         }
         if (!musicAvailable) {
+            AutoLog.log("tablet", "control $action refused: music not available")
             Toast.makeText(this, tr("Music controls are temporarily unavailable."), Toast.LENGTH_SHORT).show()
             return false
         }
         val client = tabletBleClient ?: return false
-        return client.send(BridgeProtocol.command(action))
+        val sent = client.send(BridgeProtocol.command(action))
+        AutoLog.log("tablet", "control $action sent=$sent")
+        return sent
     }
 
     private fun setKaraokeMode(enabled: Boolean) {
@@ -5901,6 +5990,7 @@ class MainActivity : ComponentActivity() {
     private fun sendKaraokeSubscription(enabled: Boolean): Boolean {
         val sent = tabletBleClient?.send(BridgeProtocol.karaokeSubscription(enabled)) == true
         if (sent) karaokeSubscribed = enabled
+        AutoLog.log("tablet", "karaoke subscribe=$enabled sent=$sent")
         return sent
     }
 
@@ -5998,13 +6088,16 @@ class MainActivity : ComponentActivity() {
     private fun handleDriverCommand(data: JSONObject) {
         val commandId = data.optString("commandId")
         if (data.optString("action") != "resetForNextPassenger" || commandId.isBlank() || commandId.length > 64) return
+        AutoLog.log("tablet", "driver command action=${data.optString("action")} id=${commandId.take(8)}")
         try {
             processPassengerResetCommand(data, commandId)
         } catch (error: Exception) {
             // A failed next-passenger reset must never crash the passenger tablet.
             Log.e(TAG, "Next-passenger reset failed; restoring the passenger screen", error)
+            AutoLog.log("tablet", "reset failed: ${error.javaClass.simpleName}: ${error.message}")
             CrashLog.record(this, "Next-passenger reset failed on the tablet", error)
             syncTabletCrashLog()
+            syncTabletAutoLog(force = true)
             runCatching { rebuildPassengerLauncher() }
             runCatching {
                 tabletBleClient?.send(BridgeProtocol.driverCommandResult(commandId, succeeded = false))
@@ -6168,6 +6261,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun resetForNextPassenger(commandId: String): Boolean {
+        AutoLog.log("tablet", "reset start id=${commandId.take(8)}")
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
         val defaults = runCatching { JSONObject(prefs.getString(DISPLAY_DEFAULTS_KEY, "{}") ?: "{}") }.getOrNull()
         val edit = prefs.edit()
@@ -6185,7 +6279,10 @@ class MainActivity : ComponentActivity() {
             .putString("passenger_language", DEFAULT_PASSENGER_LANGUAGE)
             .putString(PREF_APPLIED_TABLET_RESET_COMMAND_ID, commandId)
             .commit()
-        if (!resetSaved) return false
+        if (!resetSaved) {
+            AutoLog.log("tablet", "reset aborted: preferences not saved")
+            return false
+        }
         setKaraokeMode(false)
         passengerGeneration++
         dismissPassengerDialogs()
@@ -6232,6 +6329,7 @@ class MainActivity : ComponentActivity() {
         renewPassengerMusicRemoteSession()
         rebuildPassengerLauncher()
         sendBroadcast(Intent(BridgeProtocol.ACTION_RETURN_TO_LAUNCHER).setPackage(packageName))
+        AutoLog.log("tablet", "reset done")
         return true
     }
 
@@ -7112,6 +7210,7 @@ class MainActivity : ComponentActivity() {
         updateLiveUpdatesUi()
         updateCrashLogUi()
         updateTabletConnectionUi()
+        updatePhoneMusicQrUi()
         updateSteadlaneRideUi()
 
         WindowCompat.enableEdgeToEdge(window)
@@ -7614,7 +7713,7 @@ class MainActivity : ComponentActivity() {
 
     private fun updateCrashLogUi() {
         val hasPhoneReport = CrashLog.read(this).isNotBlank()
-        val hasTabletReport = CrashLog.readTablet(this).isNotBlank()
+        val hasTabletReport = CrashLog.readTablet(this).isNotBlank() || CrashLog.readTabletAutoLog(this).isNotBlank()
         phoneConsoleState.value = phoneConsoleState.value.copy(
             crashLogStatus = when {
                 hasPhoneReport && hasTabletReport -> "Saved error reports from this phone and the tablet are ready to share."
@@ -7625,10 +7724,44 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    /** Shows the tablet's Jam QR link on the phone so passengers can scan either screen. */
+    private fun updatePhoneMusicQrUi() {
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val link = validMusicQrLink(prefs.getString(PixelBridgeService.PREF_PHONE_MUSIC_QR_LINK, null).orEmpty())
+        val expiresAtMs = prefs.getLong(PixelBridgeService.PREF_PHONE_MUSIC_QR_EXPIRES_AT_MS, 0L)
+        val now = System.currentTimeMillis()
+        val expired = link.isNotBlank() && expiresAtMs in 1 until now
+        phoneMusicQrHandler.removeCallbacksAndMessages(null)
+        if (link.isBlank() || expired) {
+            phoneMusicQrLink = ""
+            phoneMusicQrBitmap = null
+            phoneMusicQrImage = null
+            phoneConsoleState.value = phoneConsoleState.value.copy(
+                musicQr = null,
+                musicQrStatus = if (expired) "The music QR has expired. Reset the passenger session on the tablet to create a new one."
+                else "The music QR appears here when the tablet's music remote is ready.",
+            )
+            return
+        }
+        if (link != phoneMusicQrLink || phoneMusicQrImage == null) {
+            val bitmap = runCatching { WifiQrCode.createBitmap(link, size = 600) }.getOrNull()
+            phoneMusicQrLink = link
+            phoneMusicQrBitmap = bitmap
+            phoneMusicQrImage = bitmap?.asImageBitmap()
+        }
+        phoneConsoleState.value = phoneConsoleState.value.copy(
+            musicQr = phoneMusicQrImage,
+            musicQrStatus = if (phoneMusicQrImage != null) "Scan this code to open the Jam music remote."
+            else "The music-control QR code couldn't be created. Reset the passenger session to try again.",
+        )
+        if (expiresAtMs > now) phoneMusicQrHandler.postDelayed({ updatePhoneMusicQrUi() }, expiresAtMs - now + 500L)
+    }
+
     private fun shareCrashLog() {
         val phoneLog = CrashLog.read(this)
         val tabletLog = CrashLog.readTablet(this)
-        if (phoneLog.isBlank() && tabletLog.isBlank()) {
+        val tabletAutoLog = CrashLog.readTabletAutoLog(this)
+        if (phoneLog.isBlank() && tabletLog.isBlank() && tabletAutoLog.isBlank()) {
             updateCrashLogUi()
             return
         }
@@ -7636,6 +7769,7 @@ class MainActivity : ComponentActivity() {
             append("Ride Companion ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})\n")
             if (phoneLog.isNotBlank()) append("\n=== Phone crash log ===\n").append(phoneLog.trim()).append('\n')
             if (tabletLog.isNotBlank()) append("\n=== Tablet crash log (synced to this phone) ===\n").append(tabletLog.trim()).append('\n')
+            if (tabletAutoLog.isNotBlank()) append("\n=== Tablet activity log (synced to this phone) ===\n").append(tabletAutoLog.trim()).append('\n')
         }
         val share = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
@@ -7657,6 +7791,20 @@ class MainActivity : ComponentActivity() {
         val log = CrashLog.read(this)
         if (log.isBlank() || log == lastSyncedTabletCrashLog) return
         if (tabletBleClient?.sendCrashLog(log) == true) lastSyncedTabletCrashLog = log
+    }
+
+    /**
+     * Sends the tablet's background activity log to the phone. A forced sync runs
+     * right after a link change; other syncs wait so the link is not flooded.
+     */
+    private fun syncTabletAutoLog(force: Boolean = false) {
+        if (!isTablet || phoneTabletPreviewMode) return
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - lastAutoLogSyncAttemptAtMs < AUTO_LOG_SYNC_INTERVAL_MS) return
+        val log = AutoLog.snapshot()
+        if (log.isBlank() || log == lastSyncedTabletAutoLog) return
+        lastAutoLogSyncAttemptAtMs = now
+        if (tabletBleClient?.sendAutoLog(log) == true) lastSyncedTabletAutoLog = log
     }
 
     private fun openLiveUpdateSettings() {
@@ -7691,6 +7839,70 @@ class MainActivity : ComponentActivity() {
                 liveUpdateLabel = "Open notification settings",
             )
         }
+    }
+
+    /** Opens the passenger name dialog when Set name / Change name is tapped in the ride notification. */
+    private fun handleEditRiderNameIntent(intent: Intent?) {
+        if (intent?.action != PixelBridgeService.ACTION_EDIT_RIDER_NAME) return
+        intent.action = null
+        if (isTablet) return
+        showPassengerNameDialog()
+    }
+
+    private fun showPassengerNameDialog() {
+        if (isFinishing || isDestroyed || riderNameDialog?.isShowing == true) return
+        val current = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+            .getString("current_rider_name", "")
+            .orEmpty()
+        val input = EditText(this).apply {
+            hint = tr("Passenger first name")
+            contentDescription = hint
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_PERSON_NAME or
+                InputType.TYPE_TEXT_FLAG_CAP_WORDS
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            filters = arrayOf(InputFilter.LengthFilter(96))
+            isSingleLine = true
+            setText(current)
+            setSelection(text.length)
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+            addView(input, LinearLayout.LayoutParams(-1, -2))
+        }
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setTitle(tr("Passenger first name"))
+            .setView(container)
+            .setNegativeButton(tr("Cancel"), null)
+            .setPositiveButton(tr("Save"), null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val raw = input.text.toString().trim()
+                if (PassengerName.normalizeFirstName(raw) == null) {
+                    input.error = tr("Enter a passenger first name with at least two letters.")
+                    return@setOnClickListener
+                }
+                val service = Intent(this, PixelBridgeService::class.java)
+                    .setAction(PixelBridgeService.ACTION_SET_RIDER_NAME)
+                    .putExtra(PixelBridgeService.EXTRA_SUBMITTED_RIDER_NAME, raw)
+                try {
+                    ContextCompat.startForegroundService(this, service)
+                } catch (_: Exception) {
+                    Toast.makeText(this, tr("Could not reach the phone bridge. Start it and try again."), Toast.LENGTH_LONG).show()
+                }
+                dialog.dismiss()
+            }
+        }
+        dialog.setOnDismissListener { riderNameDialog = null }
+        input.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId != EditorInfo.IME_ACTION_DONE) return@setOnEditorActionListener false
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)?.performClick()
+            true
+        }
+        riderNameDialog = dialog
+        dialog.show()
     }
 
     private fun updateCurrentRiderNameUi() {
@@ -8398,6 +8610,7 @@ class MainActivity : ComponentActivity() {
         idleHandler.removeCallbacksAndMessages(null)
         nightDisplayHandler.removeCallbacksAndMessages(null)
         weatherExpiryHandler.removeCallbacksAndMessages(null)
+        phoneMusicQrHandler.removeCallbacksAndMessages(null)
         passengerMusicRemoteHandler.removeCallbacksAndMessages(null)
         passengerMusicRemoteClient?.close()
         passengerMusicRemoteClient = null
@@ -8562,6 +8775,7 @@ class MainActivity : ComponentActivity() {
         private const val REMOTE_ARTWORK_MAX_EDGE_PX = 112
         private const val REMOTE_ARTWORK_JPEG_QUALITY = 68
         private const val REMOTE_STATE_DEBOUNCE_MS = 220L
+        private const val AUTO_LOG_SYNC_INTERVAL_MS = 15_000L
         private const val MAX_PENDING_CATALOG_ARTWORK_TASKS = 128
         private const val MAX_AD_MEDIA_ITEMS = 60
         private const val MAX_DRIVER_PROFILE_FIELD_CHARS = 1_000

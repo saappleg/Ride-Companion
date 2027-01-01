@@ -65,6 +65,7 @@ class TabletBleClient(
 
     private val scanTimeout = Runnable {
         stopScan()
+        AutoLog.log("ble", "scan timeout")
         if (gatt == null) {
             if (autoReconnectEnabled) scheduleReconnect("Phone not found. Retrying the connection…")
             else emit("{\"kind\":\"error\",\"message\":\"phone not found. Start the phone bridge and try again.\"}")
@@ -77,6 +78,7 @@ class TabletBleClient(
             emit("{\"kind\":\"error\",\"message\":\"Enter the pairing code shown on the phone.\"}")
             return
         }
+        AutoLog.log("ble", "pair requested")
         cancelReconnect()
         autoReconnectEnabled = false
         reconnectAttempt = 0
@@ -105,6 +107,7 @@ class TabletBleClient(
             pendingPin = pin
             autoReconnectEnabled = true
             reconnectAttempt = 0
+            AutoLog.log("ble", "connect saved (force=$forceReconnect)")
             startScan()
         }
     }
@@ -125,6 +128,7 @@ class TabletBleClient(
         stopScan()
         emit("{\"kind\":\"player\",\"connected\":false,\"message\":\"Looking for your phone…\"}")
         scanActive = true
+        AutoLog.log("ble", "scan start")
         try {
             scanner.startScan(
                 listOf(ScanFilter.Builder().setServiceUuid(ParcelUuid(BridgeProtocol.SERVICE_UUID)).build()),
@@ -134,6 +138,7 @@ class TabletBleClient(
             handler.postDelayed(scanTimeout, 15_000)
         } catch (_: SecurityException) {
             scanActive = false
+            AutoLog.log("ble", "scan start denied")
             if (autoReconnectEnabled) {
                 autoReconnectEnabled = false
                 emit("{\"kind\":\"error\",\"message\":\"Bluetooth permission is required to find the phone.\"}")
@@ -149,6 +154,7 @@ class TabletBleClient(
             }
             if (!scanActive) return
             stopScan()
+            AutoLog.log("ble", "phone found; connecting")
             connect(result.device)
         }
         override fun onScanFailed(errorCode: Int) {
@@ -158,6 +164,7 @@ class TabletBleClient(
             }
             if (!scanActive) return
             stopScan()
+            AutoLog.log("ble", "scan failed ($errorCode)")
             if (autoReconnectEnabled) scheduleReconnect("Bluetooth scan failed. Retrying…")
             else emit("{\"kind\":\"error\",\"message\":\"Bluetooth scan failed ($errorCode).\"}")
         }
@@ -166,6 +173,7 @@ class TabletBleClient(
     private fun connect(device: BluetoothDevice) {
         try {
             bleGeneration++
+            AutoLog.log("ble", "connectGatt start (gen=$bleGeneration)")
             val previousConnection = gatt
             gatt = null
             clearConnectionState()
@@ -197,6 +205,7 @@ class TabletBleClient(
             }
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 cancelStageTimeout()
+                AutoLog.log("ble", "connected status=$statusCode")
                 if (statusCode != BluetoothGatt.GATT_SUCCESS) {
                     connectionFailed(connection, "Couldn't connect to the phone.")
                     return
@@ -218,6 +227,7 @@ class TabletBleClient(
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 if (gatt === connection) {
                     cancelStageTimeout()
+                    AutoLog.log("ble", "disconnected status=$statusCode")
                     gatt = null
                     clearConnectionState()
                     closeGattSafely(connection)
@@ -233,6 +243,7 @@ class TabletBleClient(
                 return
             }
             if (gatt !== connection) return
+            AutoLog.log("ble", "mtu=$mtu status=$statusCode")
             if (!serviceDiscoveryStarted) cancelStageTimeout()
             discoverServices(connection)
         }
@@ -244,6 +255,7 @@ class TabletBleClient(
             }
             if (gatt !== connection) return
             cancelStageTimeout()
+            AutoLog.log("ble", "services discovered status=$statusCode")
             if (statusCode != BluetoothGatt.GATT_SUCCESS) {
                 connectionFailed(connection, "Couldn't open the phone music bridge.")
                 return
@@ -271,6 +283,7 @@ class TabletBleClient(
             if (characteristic.uuid == BridgeProtocol.AUTH_UUID && authWritePending) {
                 cancelStageTimeout()
                 authWritePending = false
+                AutoLog.log("ble", "auth write status=$statusCode")
                 if (statusCode != BluetoothGatt.GATT_SUCCESS) {
                     autoReconnectEnabled = false
                     connectionFailed(connection, "Pairing code did not match. Check the phone and try again.", retry = false)
@@ -282,7 +295,8 @@ class TabletBleClient(
                 cancelStageTimeout()
                 commandWriteActive = false
                 if (gatt !== connection) return
-                commands.pollFirst()
+                val finished = commands.pollFirst()
+                AutoLog.log("ble", "command write done ${finished?.let(::labelOf) ?: "?"} status=$statusCode")
                 if (statusCode != BluetoothGatt.GATT_SUCCESS) {
                     fail("The phone did not receive the music request. Try again.")
                     handler.post(::writeNextCommand)
@@ -300,6 +314,7 @@ class TabletBleClient(
             if (gatt !== connection) return
             if (descriptor.uuid == BridgeProtocol.CCCD_UUID) {
                 cancelStageTimeout()
+                AutoLog.log("ble", "subscribe status=$statusCode")
                 if (statusCode == BluetoothGatt.GATT_SUCCESS) {
                     connectionReady = true
                     autoReconnectEnabled = true
@@ -391,6 +406,7 @@ class TabletBleClient(
                 incomingTransfers.remove(transferId)?.let {
                     handler.removeCallbacks(it.timeout)
                     recoveryKind = it.kind
+                    AutoLog.log("ble", "transfer restarted ${it.kind} id=${transferId.take(16)}")
                 }
                 if (incomingTransfers.size >= MAX_ACTIVE_TRANSFERS) {
                     val oldest = incomingTransfers.entries.firstOrNull()
@@ -398,6 +414,7 @@ class TabletBleClient(
                         handler.removeCallbacks(oldest.value.timeout)
                         incomingTransfers.remove(oldest.key)
                         recoveryKind = oldest.value.kind
+                        AutoLog.log("ble", "transfer evicted ${oldest.value.kind} id=${oldest.key.take(16)}")
                     }
                 }
                 val token = ++incomingTransferSequence
@@ -406,16 +423,20 @@ class TabletBleClient(
                         val transfer = incomingTransfers[transferId]
                         if (transfer?.token == token) incomingTransfers.remove(transferId) != null else false
                     }
-                    if (expired && kind in setOf("playerArtwork", "karaoke")) {
-                        emit(
-                            JSONObject()
-                                .put("kind", "transferRecoveryNeeded")
-                                .put("transferKind", kind)
-                                .toString(),
-                        )
+                    if (expired) {
+                        AutoLog.log("ble", "transfer timeout $kind id=${transferId.take(16)} total=$total")
+                        if (kind in setOf("playerArtwork", "karaoke")) {
+                            emit(
+                                JSONObject()
+                                    .put("kind", "transferRecoveryNeeded")
+                                    .put("transferKind", kind)
+                                    .toString(),
+                            )
+                        }
                     }
                 }
                 incomingTransfers[transferId] = IncomingTransfer(kind, token, total, arrayOfNulls(total), timeout)
+                AutoLog.log("ble", "transfer start $kind parts=$total id=${transferId.take(16)}")
                 handler.postDelayed(timeout, TRANSFER_TIMEOUT_MS)
             }
             val transfer = incomingTransfers[transferId] ?: return@synchronized null
@@ -424,15 +445,18 @@ class TabletBleClient(
                 incomingTransfers.remove(transferId)
                 handler.removeCallbacks(transfer.timeout)
                 recoveryKind = transfer.kind
+                AutoLog.log("ble", "transfer too large ${transfer.kind} id=${transferId.take(16)} (${transfer.receivedBytes}B)")
                 return@synchronized null
             }
             transfer.parts[part] = chunk
             if (transfer.parts.all { it != null }) {
                 incomingTransfers.remove(transferId)
                 handler.removeCallbacks(transfer.timeout)
-                ByteArrayOutputStream().apply {
+                val bytes = ByteArrayOutputStream().apply {
                     transfer.parts.forEach { write(requireNotNull(it)) }
                 }.toByteArray()
+                AutoLog.log("ble", "transfer done ${transfer.kind.ifBlank { "json" }} id=${transferId.take(16)} parts=$total ${bytes.size}B")
+                bytes
             } else null
         }
         recoveryKind?.takeIf { it == "playerArtwork" || it == "karaoke" }?.let(::requestTransferRecovery)
@@ -445,6 +469,7 @@ class TabletBleClient(
     }
 
     private fun requestTransferRecovery(kind: String) {
+        AutoLog.log("ble", "request recovery $kind")
         emit(
             JSONObject()
                 .put("kind", "transferRecoveryNeeded")
@@ -495,25 +520,33 @@ class TabletBleClient(
     }
 
     fun send(bytes: ByteArray): Boolean {
+        val label = labelOf(bytes)
         if (closed || !connectionReady || gatt == null || command == null) {
+            AutoLog.log("ble", "send $label refused: not connected")
             emit("{\"kind\":\"error\",\"message\":\"Connect the phone to control music.\"}")
             return false
         }
         if (commands.size >= MAX_PENDING_COMMANDS) {
+            AutoLog.log("ble", "send $label refused: ${commands.size} pending")
             fail("The phone is still handling your requests. Please wait a moment.")
             return false
         }
+        AutoLog.log("ble", "send $label (${bytes.size}B, pending=${commands.size + 1})")
         commands.addLast(bytes)
         return writeNextCommand()
     }
 
     private fun writeNextCommand(): Boolean {
         val connection = gatt ?: return false
-        if (commandWriteActive) return true
+        if (commandWriteActive) {
+            AutoLog.log("ble", "write busy; command waits")
+            return true
+        }
         val next = commands.peekFirst() ?: return false
         val characteristic = command ?: return false
         commandWriteActive = true
         armStageTimeout(connection, "The phone did not confirm the music request.", COMMAND_TIMEOUT_MS)
+        AutoLog.log("ble", "write start ${labelOf(next)} (${next.size}B, queue=${commands.size})")
         return writeCharacteristic(connection, characteristic, next)
     }
 
@@ -524,6 +557,7 @@ class TabletBleClient(
             characteristic.value = bytes
             if (!connection.writeCharacteristic(characteristic)) {
                 if (characteristic.uuid == BridgeProtocol.COMMAND_UUID) {
+                    AutoLog.log("ble", "write REFUSED ${labelOf(bytes)} (${bytes.size}B, queue=${commands.size})")
                     cancelStageTimeout()
                     commandWriteActive = false
                     commands.pollFirst()
@@ -532,13 +566,18 @@ class TabletBleClient(
                     return false
                 }
                 if (characteristic.uuid == BridgeProtocol.AUTH_UUID) {
+                    AutoLog.log("ble", "auth write refused")
                     authWritePending = false
                     connectionFailed(connection, "Couldn't send the phone pairing code.")
-                } else fail("Couldn't send the music request.")
+                } else {
+                    AutoLog.log("ble", "descriptor write refused")
+                    fail("Couldn't send the music request.")
+                }
                 return false
             }
             return true
         } catch (_: SecurityException) {
+            AutoLog.log("ble", "write denied by security (${if (characteristic.uuid == BridgeProtocol.COMMAND_UUID) "command" else "other"})")
             if (characteristic.uuid == BridgeProtocol.COMMAND_UUID) {
                 cancelStageTimeout()
                 commandWriteActive = false
@@ -576,6 +615,7 @@ class TabletBleClient(
 
             emit(JSONObject().put("kind", "player").put("connected", false).put("message", message).toString())
             val delayMs = RECONNECT_DELAYS_MS[reconnectAttempt.coerceAtMost(RECONNECT_DELAYS_MS.lastIndex)]
+            AutoLog.log("ble", "reconnect in ${delayMs}ms: $message")
             reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(RECONNECT_DELAYS_MS.lastIndex)
             reconnectRunnable = Runnable {
                 reconnectRunnable = null
@@ -590,6 +630,7 @@ class TabletBleClient(
     }
 
     private fun clearConnectionState() {
+        AutoLog.log("ble", "clear connection state (pending=${commands.size})")
         cancelStageTimeout()
         command = null
         state = null
@@ -611,6 +652,7 @@ class TabletBleClient(
         gatt = null
         clearConnectionState()
         closeGattSafely(connection, disconnect = true)
+        AutoLog.log("ble", "connection failed: $message (retry=$retry auto=$autoReconnectEnabled)")
         if (retry && autoReconnectEnabled) scheduleReconnect("$message Retrying…") else fail(message)
     }
 
@@ -637,7 +679,10 @@ class TabletBleClient(
         val timeout = Runnable {
             if (generation != stageTimeoutGeneration || gatt !== connection) return@Runnable
             stageTimeout = null
-            if (onTimeout != null) onTimeout() else connectionFailed(connection, message)
+            if (onTimeout != null) {
+                AutoLog.log("ble", "stage timeout: $message")
+                onTimeout()
+            } else connectionFailed(connection, message)
         }
         stageTimeout = timeout
         handler.postDelayed(timeout, timeoutMs)
@@ -649,7 +694,14 @@ class TabletBleClient(
         stageTimeout = null
     }
 
-    private fun fail(message: String) { emit("{\"kind\":\"error\",\"message\":\"${message.replace("\"", "'")}\"}") }
+    private fun labelOf(bytes: ByteArray): String = runCatching {
+        JSONObject(String(bytes, Charsets.UTF_8)).optString("action").ifBlank { "command" }
+    }.getOrDefault("command")
+
+    private fun fail(message: String) {
+        AutoLog.log("ble", "fail: $message")
+        emit("{\"kind\":\"error\",\"message\":\"${message.replace("\"", "'")}\"}")
+    }
     private fun emit(payload: String) = handler.post {
         if (closed) return@post
         val tagged = runCatching {
@@ -659,6 +711,7 @@ class TabletBleClient(
     }
 
     fun close() {
+        AutoLog.log("ble", "close")
         closed = true
         autoReconnectEnabled = false
         cancelStageTimeout()

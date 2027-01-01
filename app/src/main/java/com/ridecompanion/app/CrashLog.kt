@@ -11,6 +11,7 @@ import kotlin.system.exitProcess
 
 private const val CRASH_LOG_FILE = "crash-log.txt"
 private const val TABLET_CRASH_LOG_FILE = "tablet-crash-log.txt"
+private const val TABLET_AUTO_LOG_FILE = "tablet-auto-log.txt"
 private const val CRASH_LOG_MAX_CHARS = 16_000
 private const val CRASH_LOG_MAX_ENTRY_CHARS = 6_000
 
@@ -52,14 +53,26 @@ internal object CrashLog {
     /** Reads the latest crash log synced from the passenger tablet. */
     fun readTablet(context: Context): String = readFile(context, TABLET_CRASH_LOG_FILE)
 
+    /** Reads the latest background activity log synced from the passenger tablet. */
+    fun readTabletAutoLog(context: Context): String = readFile(context, TABLET_AUTO_LOG_FILE)
+
     /** Stores a crash log synced from the tablet. A shorter Bluetooth copy never replaces a longer copy. */
     fun saveTabletLog(context: Context, text: String, complete: Boolean) {
+        saveSyncedTabletLog(context, TABLET_CRASH_LOG_FILE, text, complete, "crash log")
+    }
+
+    /** Stores the tablet activity log. A shorter Bluetooth copy never replaces a longer copy. */
+    fun saveTabletAutoLog(context: Context, text: String, complete: Boolean) {
+        saveSyncedTabletLog(context, TABLET_AUTO_LOG_FILE, text, complete, "activity log")
+    }
+
+    private fun saveSyncedTabletLog(context: Context, fileName: String, text: String, complete: Boolean, label: String) {
         try {
             val appContext = context.applicationContext
-            val updated = pickTabletLogUpdate(readTablet(appContext), text, complete) ?: return
-            File(appContext.filesDir, TABLET_CRASH_LOG_FILE).writeText(updated)
+            val updated = pickTabletLogUpdate(readFile(appContext, fileName), text, complete) ?: return
+            File(appContext.filesDir, fileName).writeText(updated)
         } catch (error: Exception) {
-            Log.w(TAG, "Couldn't save the tablet crash log", error)
+            Log.w(TAG, "Couldn't save the tablet $label", error)
         }
     }
 
@@ -76,6 +89,7 @@ internal object CrashLog {
     ) : Thread.UncaughtExceptionHandler {
         override fun uncaughtException(thread: Thread, error: Throwable) {
             try {
+                AutoLog.flush()
                 appendCrashEntry(context, formatCrashEntry("Uncaught exception on thread ${thread.name}", error))
             } catch (writeError: Exception) {
                 Log.w(TAG, "Couldn't write the crash log", writeError)

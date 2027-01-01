@@ -641,25 +641,24 @@ class PixelBridgeService : Service() {
             .getString("current_rider_name", "")
             .orEmpty()
             .takeIf(String::isNotBlank)
-        val setRiderNameIntent = Intent(this, PixelBridgeService::class.java)
-            .setAction(ACTION_SET_RIDER_NAME)
-        val setRiderNamePendingIntent = PendingIntent.getService(
+        // Android drops actions with RemoteInput from promoted ongoing (Live
+        // Update) notifications. Open a small name dialog in the app instead so
+        // the entry stays available while the ride Live Update is on.
+        val setRiderNameIntent = Intent(this, MainActivity::class.java).apply {
+            action = ACTION_EDIT_RIDER_NAME
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val setRiderNamePendingIntent = PendingIntent.getActivity(
             this,
-            SET_RIDER_NAME_ACTION_REQUEST_CODE,
+            EDIT_RIDER_NAME_ACTION_REQUEST_CODE,
             setRiderNameIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val riderNameInput = RemoteInput.Builder(EXTRA_REMOTE_RIDER_NAME)
-            .setLabel("Passenger first name")
-            .build()
         val setRiderNameAction = NotificationCompat.Action.Builder(
             android.R.drawable.ic_menu_edit,
             if (riderName == null) "Set name" else "Change name",
             setRiderNamePendingIntent,
-        )
-            .addRemoteInput(riderNameInput)
-            .setShowsUserInterface(false)
-            .build()
+        ).build()
         val resetIntent = Intent(this, PixelBridgeService::class.java).setAction(BridgeProtocol.ACTION_RESET_TABLET)
         val resetPendingIntent = PendingIntent.getService(
             this,
@@ -742,12 +741,15 @@ class PixelBridgeService : Service() {
     }
 
     private fun handleManualRiderName(intent: Intent) {
-        val submittedName = RemoteInput.getResultsFromIntent(intent)
-            ?.getCharSequence(EXTRA_REMOTE_RIDER_NAME)
-            ?.toString()
-            ?.trim()
-            ?.take(MAX_REMOTE_RIDER_NAME_INPUT_CHARS)
+        val submittedName = (
+            intent.getStringExtra(EXTRA_SUBMITTED_RIDER_NAME)
+                ?: RemoteInput.getResultsFromIntent(intent)
+                    ?.getCharSequence(EXTRA_REMOTE_RIDER_NAME)
+                    ?.toString()
+            )
             .orEmpty()
+            .trim()
+            .take(MAX_REMOTE_RIDER_NAME_INPUT_CHARS)
         val riderName = PassengerName.normalizeFirstName(submittedName)
         if (riderName == null) {
             publishRiderNameStatus(
@@ -803,6 +805,23 @@ class PixelBridgeService : Service() {
         if (text.isBlank()) return
         CrashLog.saveTabletLog(this, text, command.optBoolean("complete", false))
         sendBroadcast(Intent(ACTION_CRASH_LOG_UPDATED).setPackage(packageName))
+    }
+
+    private fun handleTabletAutoLog(command: JSONObject) {
+        val text = command.optString("text")
+        if (text.isBlank()) return
+        CrashLog.saveTabletAutoLog(this, text, command.optBoolean("complete", false))
+        sendBroadcast(Intent(ACTION_CRASH_LOG_UPDATED).setPackage(packageName))
+    }
+
+    private fun handleMusicQr(command: JSONObject) {
+        val link = validMusicQrLink(command.optString("link"))
+        val expiresAtMs = if (link.isBlank()) 0L else command.optLong("expiresAtMs", 0L).coerceAtLeast(0L)
+        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
+            .putString(PREF_PHONE_MUSIC_QR_LINK, link)
+            .putLong(PREF_PHONE_MUSIC_QR_EXPIRES_AT_MS, expiresAtMs)
+            .apply()
+        sendBroadcast(Intent(ACTION_MUSIC_QR_UPDATED).setPackage(packageName))
     }
 
     private fun publishPixelDriverStatus(status: String) {
@@ -1304,8 +1323,10 @@ class PixelBridgeService : Service() {
                 "driverCommandResult" -> handleTabletResetResult(command)
                 "riderNameAck" -> handleRiderNameAck(command)
                 "crashLog" -> if (authorizedSender) handleTabletCrashLog(command)
+                "autoLog" -> if (authorizedSender) handleTabletAutoLog(command)
+                "musicQr" -> if (authorizedSender) handleMusicQr(command)
             }
-            if (action != "riderRequest" && action != "driverCommandResult" && action != "riderNameAck" && action != "karaokeSubscribe" && action != "crashLog") {
+            if (action != "riderRequest" && action != "driverCommandResult" && action != "riderNameAck" && action != "karaokeSubscribe" && action != "crashLog" && action != "autoLog" && action != "musicQr") {
                 handler.postDelayed(::publishCurrentPlayback, 250)
             }
         } catch (error: Exception) {
@@ -3736,7 +3757,12 @@ class PixelBridgeService : Service() {
         const val EXTRA_TABLET_CONNECTION_STATUS = "tablet_connection_status"
         const val PREF_TABLET_CONNECTION_STATUS = "tablet_connection_status"
         const val ACTION_CRASH_LOG_UPDATED = "com.ridecompanion.app.action.CRASH_LOG_UPDATED"
-        private const val ACTION_SET_RIDER_NAME = "com.ridecompanion.app.action.SET_RIDER_NAME"
+        const val ACTION_MUSIC_QR_UPDATED = "com.ridecompanion.app.action.MUSIC_QR_UPDATED"
+        const val PREF_PHONE_MUSIC_QR_LINK = "phone_music_qr_link"
+        const val PREF_PHONE_MUSIC_QR_EXPIRES_AT_MS = "phone_music_qr_expires_at_ms"
+        const val ACTION_EDIT_RIDER_NAME = "com.ridecompanion.app.action.EDIT_RIDER_NAME"
+        const val ACTION_SET_RIDER_NAME = "com.ridecompanion.app.action.SET_RIDER_NAME"
+        const val EXTRA_SUBMITTED_RIDER_NAME = "submitted_rider_name"
         private const val ACTION_PASSENGER_REPLY = "com.ridecompanion.app.action.PASSENGER_REPLY"
         private const val ACTION_MARK_PASSENGER_REQUEST_READ = "com.ridecompanion.app.action.MARK_PASSENGER_REQUEST_READ"
         private const val EXTRA_PASSENGER_REQUEST_ID = "passenger_request_id"
@@ -3747,7 +3773,7 @@ class PixelBridgeService : Service() {
         private const val PREF_CURRENT_RIDER_NAME = "current_rider_name"
         private const val PREF_RIDER_NAME_REVISION = "current_rider_name_revision"
         private const val PREF_LEGACY_MANUAL_RIDER_NAME = "current_rider_name_manual"
-        private const val SET_RIDER_NAME_ACTION_REQUEST_CODE = 713
+        private const val EDIT_RIDER_NAME_ACTION_REQUEST_CODE = 713
         private const val MAX_REMOTE_RIDER_NAME_INPUT_CHARS = 96
         private const val MAX_DRIVER_REPLY_LENGTH = 500
         private const val TAG = "RideCompanion"

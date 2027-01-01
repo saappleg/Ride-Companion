@@ -84,12 +84,16 @@ internal class InternetBridgeSocket(
         if (!open) return false
         if (text.length > InternetBridgeProtocol.MAX_ENVELOPE_CHARACTERS) return false
         val sent = active.send(text)
-        if (!sent) handler.post { handleEnded(active, terminal = false) }
+        if (!sent) {
+            AutoLog.log("net", "send failed $role (${text.length} chars)")
+            handler.post { handleEnded(active, terminal = false) }
+        }
         return sent
     }
 
     fun stop() {
         handler.post {
+            AutoLog.log("net", "stop $role")
             stopped = true
             retry?.let(handler::removeCallbacks)
             retry = null
@@ -104,6 +108,7 @@ internal class InternetBridgeSocket(
     fun dropConnection() {
         handler.post {
             val active = socket ?: return@post
+            AutoLog.log("net", "drop connection $role")
             handleEnded(active, terminal = false)
             active.close(NORMAL_CLOSE_CODE, "Peer offline")
         }
@@ -113,6 +118,7 @@ internal class InternetBridgeSocket(
     fun reconnectNow() {
         handler.post {
             if (stopped || open) return@post
+            AutoLog.log("net", "reconnect now $role")
             retry?.let(handler::removeCallbacks)
             retry = null
             retryDelayMs = INITIAL_RETRY_MS
@@ -130,6 +136,7 @@ internal class InternetBridgeSocket(
         if (stopped || socket != null) return
         val base = credentials.relayUrl.toHttpUrlOrNull() ?: return
         if (base.scheme != "https") return
+        AutoLog.log("net", "connect $role")
         val url = base.newBuilder()
             .addPathSegment("bridge")
             .addPathSegment(credentials.roomId)
@@ -149,6 +156,7 @@ internal class InternetBridgeSocket(
                     open = true
                     retryDelayMs = INITIAL_RETRY_MS
                     Log.d(TAG, "Internet bridge socket opened ($role).")
+                    AutoLog.log("net", "open $role")
                     onOpen()
                 }
             }
@@ -164,12 +172,18 @@ internal class InternetBridgeSocket(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                handler.post { handleEnded(webSocket, terminal = false) }
+                handler.post {
+                    AutoLog.log("net", "closed $role code=$code reason=${reason.take(60)}")
+                    handleEnded(webSocket, terminal = false)
+                }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 val terminal = response?.code == 401
-                handler.post { handleEnded(webSocket, terminal = terminal) }
+                handler.post {
+                    AutoLog.log("net", "failure $role ${t.javaClass.simpleName} http=${response?.code ?: "none"}")
+                    handleEnded(webSocket, terminal = terminal)
+                }
             }
         })
         socket = created
@@ -180,9 +194,11 @@ internal class InternetBridgeSocket(
         socket = null
         val wasOpen = open
         open = false
+        AutoLog.log("net", "ended $role wasOpen=$wasOpen terminal=$terminal")
         if (wasOpen) onLinkLost()
         if (terminal) {
             Log.w(TAG, "Internet bridge credentials were rejected ($role); waiting for fresh pairing.")
+            AutoLog.log("net", "credentials rejected $role")
             stopped = true
             return
         }
@@ -190,6 +206,7 @@ internal class InternetBridgeSocket(
         retry?.let(handler::removeCallbacks)
         val delay = retryDelayMs
         retryDelayMs = (retryDelayMs * 2).coerceAtMost(MAX_RETRY_MS)
+        AutoLog.log("net", "retry $role in ${delay}ms")
         val next = Runnable {
             retry = null
             connect()
@@ -336,10 +353,17 @@ internal class TabletInternetLink(
         if (text.startsWith(InternetBridgeProtocol.CONTROL_PREFIX)) {
             val packet = runCatching { JSONObject(text) }.getOrNull() ?: return
             // The relay sends this plaintext control frame when the phone leaves.
-            if (packet.optString("rc") == InternetBridgeProtocol.CONTROL_PHONE_OFFLINE) socket.dropConnection()
+            if (packet.optString("rc") == InternetBridgeProtocol.CONTROL_PHONE_OFFLINE) {
+                AutoLog.log("net", "phone offline control frame")
+                socket.dropConnection()
+            }
             return
         }
-        val payload = InternetBridgeProtocol.decrypt(text, credentials.encryptionKey) ?: return
+        val payload = InternetBridgeProtocol.decrypt(text, credentials.encryptionKey)
+        if (payload == null) {
+            AutoLog.log("net", "tablet decrypt failed (${text.length} chars)")
+            return
+        }
         onPayload(payload)
     }
 }

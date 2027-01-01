@@ -1,5 +1,14 @@
 # Changelog
 
+## Version 1.0.0-beta
+
+- Moves to the 1.0 beta name: version 1.0.0-beta, build 106.
+- Fixes the missing passenger name entry in the notification. Android removes text-reply buttons from promoted Live Updates, so **Set name** and **Change name** now open a short passenger first name dialog in the app. Save sends the name to the tablet.
+- Adds the tablet activity log. The tablet records its background work (Bluetooth and internet link changes, music payloads and sends, artwork clear and load, error messages, karaoke subscriptions, music remote state, reset steps and UI refreshes), collapses repeated lines, and syncs the log to the phone. **Connect → Crash log → Share crash log** now includes a **Tablet activity log (synced to this phone)** section.
+- Adds a **Music control QR** to the phone's Connect tab. The phone shows the same Jam QR link as the tablet, so passengers can scan either screen. The QR hides when the tablet's music remote stops or the link expires.
+- The in-app updater now accepts version names with a suffix such as `1.0.0-beta`.
+- Physical phone and tablet verification of the name dialog, the activity log, and the phone QR remains pending.
+
 ## Version 0.5.99
 
 - Fixes the next-passenger reset failing with "Tablet did not reset" or closing the tablet app. The tablet's music remote session now clears its connection pool on a background thread, so the reset no longer hits Android's main-thread network block (`NetworkOnMainThreadException`). The Car Jam capability check is also cancelled on that thread.

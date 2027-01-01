@@ -33,6 +33,7 @@ class TabletBridgeClient(
 
     fun pair(pin: String) {
         if (closed) return
+        AutoLog.log("bridge", "pair requested")
         stopInternet(clearReady = true)
         internetCredentials = null
         activeLink = Link.BLUETOOTH
@@ -42,6 +43,7 @@ class TabletBridgeClient(
 
     fun connectSaved(forceReconnect: Boolean = false) {
         if (closed) return
+        AutoLog.log("bridge", "connect saved (force=$forceReconnect)")
         ble.connectSaved(forceReconnect)
         ensureInternetStarted()
     }
@@ -49,19 +51,25 @@ class TabletBridgeClient(
     /** Nudges both links right away when the passenger app comes back to the foreground. */
     fun reconnectNow() {
         if (closed) return
+        AutoLog.log("bridge", "reconnect now")
         ble.connectSaved(forceReconnect = false)
         ensureInternetStarted()
         internet?.reconnectNow()
     }
 
     /** Sends the tablet's saved crash log to the phone: complete over internet, shortened over Bluetooth. */
-    fun sendCrashLog(text: String): Boolean {
+    fun sendCrashLog(text: String): Boolean = sendReport("crashLog", text, CRASH_LOG_SYNC_MAX_CHARS, newestEntryOnly = true)
+
+    /** Sends the tablet's background activity log: complete over internet, last lines over Bluetooth. */
+    fun sendAutoLog(text: String): Boolean = sendReport("autoLog", text, AUTO_LOG_SYNC_MAX_CHARS, newestEntryOnly = false)
+
+    private fun sendReport(action: String, text: String, maxChars: Int, newestEntryOnly: Boolean): Boolean {
         if (closed) return false
-        val clipped = text.trim().takeLast(CRASH_LOG_SYNC_MAX_CHARS)
+        val clipped = text.trim().takeLast(maxChars)
         if (clipped.isEmpty()) return false
         if (activeLink == Link.INTERNET && internetReady) {
             val payload = JSONObject()
-                .put("action", "crashLog")
+                .put("action", action)
                 .put("text", clipped)
                 .put("complete", true)
                 .toString()
@@ -71,10 +79,10 @@ class TabletBridgeClient(
         }
         if (!bleReady) return false
         val marker = clipped.lastIndexOf("\n--- ")
-        val newestEntry = if (marker >= 0) clipped.substring(marker) else clipped
+        val notice = if (newestEntryOnly && marker >= 0) clipped.substring(marker) else clipped.takeLast(CRASH_LOG_BLE_NOTICE_CHARS)
         val compact = JSONObject()
-            .put("action", "crashLog")
-            .put("text", newestEntry.take(CRASH_LOG_BLE_NOTICE_CHARS))
+            .put("action", action)
+            .put("text", notice.take(CRASH_LOG_BLE_NOTICE_CHARS))
             .put("complete", false)
             .toString()
             .toByteArray(Charsets.UTF_8)
@@ -83,14 +91,22 @@ class TabletBridgeClient(
 
     fun send(bytes: ByteArray): Boolean {
         if (closed) return false
+        val action = runCatching { JSONObject(String(bytes, Charsets.UTF_8)).optString("action") }.getOrDefault("")
+            .ifBlank { "command" }
         if (activeLink == Link.INTERNET && internetReady) {
-            if (internet?.sendCommand(bytes) == true) return true
+            if (internet?.sendCommand(bytes) == true) {
+                AutoLog.log("bridge", "send $action via internet")
+                return true
+            }
             handleInternetLost()
         }
-        return ble.send(bytes)
+        val sent = ble.send(bytes)
+        AutoLog.log("bridge", "send $action via bluetooth -> $sent")
+        return sent
     }
 
     override fun close() {
+        AutoLog.log("bridge", "close")
         closed = true
         stopInternet(clearReady = true)
         ble.close()
@@ -143,6 +159,7 @@ class TabletBridgeClient(
 
     private fun handleHandshake(packet: JSONObject) {
         val credentials = InternetBridgeProtocol.parseHandshake(packet) ?: return
+        AutoLog.log("bridge", "handshake received (changed=${credentials != internetCredentials})")
         if (credentials == internetCredentials && internet != null) return
         InternetBridgeCredentialsStore.save(context, credentials)
         val wasInternet = activeLink == Link.INTERNET
@@ -166,9 +183,11 @@ class TabletBridgeClient(
     private fun handleInternetUp() {
         if (closed) return
         internetReady = true
+        AutoLog.log("bridge", "internet up (active=${activeLink == Link.INTERNET} bleReady=$bleReady)")
         if (activeLink == Link.INTERNET) return
         activeLink = Link.INTERNET
         linkGeneration++
+        AutoLog.log("bridge", "active link internet gen=$linkGeneration")
         Log.d(TAG, "Internet bridge is active; Bluetooth stays paired as backup.")
         emitSyntheticPlayer(
             connected = true,
@@ -179,9 +198,13 @@ class TabletBridgeClient(
     private fun handleInternetLost() {
         if (closed) return
         internetReady = false
-        if (activeLink != Link.INTERNET) return
+        if (activeLink != Link.INTERNET) {
+            AutoLog.log("bridge", "internet closed while bluetooth is active")
+            return
+        }
         activeLink = Link.BLUETOOTH
         linkGeneration++
+        AutoLog.log("bridge", "internet lost; bleReady=$bleReady gen=$linkGeneration")
         if (bleReady) {
             Log.d(TAG, "Internet bridge dropped; falling back to Bluetooth.")
             emitSyntheticPlayer(connected = true, message = "Phone connected. Bluetooth is active as the backup.")
@@ -200,6 +223,7 @@ class TabletBridgeClient(
     }
 
     private fun emitSyntheticPlayer(connected: Boolean, message: String) {
+        AutoLog.log("bridge", "synthetic player connected=$connected \"$message\"")
         val json = JSONObject()
             .put("kind", "player")
             .put("connected", connected)
@@ -212,5 +236,6 @@ class TabletBridgeClient(
         const val TAG = "RideCompanionTabletBridge"
         const val CRASH_LOG_SYNC_MAX_CHARS = 6_000
         const val CRASH_LOG_BLE_NOTICE_CHARS = 180
+        const val AUTO_LOG_SYNC_MAX_CHARS = 12_000
     }
 }

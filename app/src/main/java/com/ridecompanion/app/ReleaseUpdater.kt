@@ -119,24 +119,40 @@ internal object ReleaseUpdater {
         "0bc826aa0617155349786f1b0669f8f1e9aaa0613456d21295a0cdfa469e9cde",
         "5389603d33d0972a46fd9a89bead147668147d509268a79416693216f9e5593a",
     )
-    internal data class Version(val major: Int, val minor: Int, val patch: Int) : Comparable<Version> {
+    internal data class Version(val major: Int, val minor: Int, val patch: Int, val preRelease: String = "") : Comparable<Version> {
         override fun compareTo(other: Version): Int {
             if (major != other.major) return major.compareTo(other.major)
             if (minor != other.minor) return minor.compareTo(other.minor)
-            return patch.compareTo(other.patch)
+            if (patch != other.patch) return patch.compareTo(other.patch)
+            if (preRelease == other.preRelease) return 0
+            // A release without a suffix is newer than any beta of the same version.
+            if (preRelease.isEmpty()) return 1
+            if (other.preRelease.isEmpty()) return -1
+            val left = preRelease.split('.')
+            val right = other.preRelease.split('.')
+            for (index in 0 until minOf(left.size, right.size)) {
+                val a = left[index]
+                val b = right[index]
+                if (a == b) continue
+                val aNumber = a.toIntOrNull()
+                val bNumber = b.toIntOrNull()
+                val order = if (aNumber != null && bNumber != null) aNumber.compareTo(bNumber) else a.compareTo(b)
+                if (order != 0) return order
+            }
+            return left.size.compareTo(right.size)
         }
 
-        fun asName(): String = "$major.$minor.$patch"
+        fun asName(): String = if (preRelease.isEmpty()) "$major.$minor.$patch" else "$major.$minor.$patch-$preRelease"
 
         companion object {
-            private val versionPattern = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)$")
+            private val versionPattern = Regex("^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:-([A-Za-z0-9]+(?:\\.[A-Za-z0-9]+)*))?$")
 
             fun parse(value: String): Version? {
                 val match = versionPattern.matchEntire(value.trim()) ?: return null
                 val major = match.groupValues[1].toIntOrNull() ?: return null
                 val minor = match.groupValues[2].toIntOrNull() ?: return null
                 val patch = match.groupValues[3].toIntOrNull() ?: return null
-                return Version(major, minor, patch)
+                return Version(major, minor, patch, match.groupValues[4])
             }
         }
     }

@@ -21,6 +21,14 @@ import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
+/** Returns the link only when it is an HTTPS music-room link that can be shown as a QR code on the phone. */
+internal fun validMusicQrLink(raw: String): String {
+    val link = raw.trim()
+    if (link.length !in 1..600) return ""
+    if (!link.startsWith("https://")) return ""
+    return link
+}
+
 internal enum class PassengerMusicRemoteStatus {
     DISABLED,
     CONNECTING,
@@ -78,6 +86,7 @@ internal class PassengerMusicRemoteClient(
 
     /** Creates a new per-ride QR link and starts the tablet's outbound relay connection. */
     fun startNewSession(): String? {
+        AutoLog.log("remote", "start new session")
         val endpoint = baseUrl ?: run {
             setStatus(PassengerMusicRemoteStatus.DISABLED)
             return null
@@ -120,6 +129,9 @@ internal class PassengerMusicRemoteClient(
 
     fun isConnected(): Boolean = remoteStatus == PassengerMusicRemoteStatus.CONNECTED
 
+    /** Expiry time of the current QR session in epoch seconds, or null when no session is open. */
+    fun currentSessionExpiresAtSeconds(): Long? = synchronized(lock) { sessionExpiresAtSeconds }
+
     /** Sends an encrypted state update or command. No payload is written to disk. */
     private val stateBudget = JamStateBudget(android.os.SystemClock::elapsedRealtime)
 
@@ -131,13 +143,20 @@ internal class PassengerMusicRemoteClient(
             activeKey = sessionKey?.clone() ?: return false
         }
         val encoded = encrypt(payload, activeKey) ?: return false
-        if (encoded.length > MAX_ENVELOPE_CHARACTERS) return false
-        if (jamMode && payload.optString("type") == "state" && !stateBudget.reserve(encoded.length)) return false
+        if (encoded.length > MAX_ENVELOPE_CHARACTERS) {
+            AutoLog.log("remote", "send refused: envelope too large (${encoded.length})")
+            return false
+        }
+        if (jamMode && payload.optString("type") == "state" && !stateBudget.reserve(encoded.length)) {
+            AutoLog.log("remote", "send refused: state budget reached (${encoded.length} chars)")
+            return false
+        }
         return activeSocket.send(encoded)
     }
 
     /** Revokes the current QR session remotely, then forgets its secrets in memory. */
     fun revokeSession() {
+        AutoLog.log("remote", "revoke session")
         val room: String?
         val owner: String?
         val oldSocket: WebSocket?
@@ -255,6 +274,7 @@ internal class PassengerMusicRemoteClient(
             if (closed || generation != expectedGeneration) return
         }
         Log.d(TAG, "Opening outbound tablet music relay socket.")
+        AutoLog.log("remote", "socket connecting (${if (jamMode) "jam" else "legacy"})")
         val socketUrl = endpoint.newBuilder()
             // OkHttp accepts HTTPS URLs and performs the secure WebSocket upgrade itself.
             .scheme("https")
@@ -293,6 +313,7 @@ internal class PassengerMusicRemoteClient(
                     return
                 }
                 Log.d(TAG, "Tablet music relay socket opened.")
+                AutoLog.log("remote", "socket open")
                 setStatus(PassengerMusicRemoteStatus.CONNECTED)
                 handler.removeCallbacks(heartbeatRunnable)
                 handler.postDelayed(heartbeatRunnable, HEARTBEAT_INTERVAL_MS)
@@ -314,13 +335,16 @@ internal class PassengerMusicRemoteClient(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                val terminal = code == SESSION_ENDED_CLOSE_CODE || code == 4001
                 Log.d(TAG, "Tablet music relay socket closed ($code).")
-                handleSocketEnded(webSocket, expectedGeneration, terminal = code == SESSION_ENDED_CLOSE_CODE || code == 4001)
+                AutoLog.log("remote", "socket closed code=$code reason=${reason.take(60)} terminal=$terminal")
+                handleSocketEnded(webSocket, expectedGeneration, terminal = terminal)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 val status = response?.code
                 Log.w(TAG, "Music relay socket failed (${t.javaClass.simpleName}; HTTP ${status ?: "no response"}).")
+                AutoLog.log("remote", "socket failure ${t.javaClass.simpleName} http=${status ?: "none"}")
                 handleSocketEnded(
                     webSocket,
                     expectedGeneration,
@@ -368,9 +392,11 @@ internal class PassengerMusicRemoteClient(
         }
         handler.removeCallbacks(heartbeatRunnable)
         if (delay == null) {
+            AutoLog.log("remote", "session ended (terminal=$terminal)")
             setStatus(PassengerMusicRemoteStatus.SESSION_ENDED)
             return
         }
+        AutoLog.log("remote", "socket ended; retry in ${delay}ms (terminal=$terminal)")
         setStatus(PassengerMusicRemoteStatus.DISCONNECTED)
         val retry = Runnable {
             val currentRoom: String
@@ -397,11 +423,13 @@ internal class PassengerMusicRemoteClient(
     private fun setStatus(status: PassengerMusicRemoteStatus) {
         if (remoteStatus == status) return
         remoteStatus = status
+        AutoLog.log("remote", "status $status")
         if (Looper.myLooper() == Looper.getMainLooper()) onStatusChanged(status)
         else handler.post { onStatusChanged(status) }
     }
 
     override fun close() {
+        AutoLog.log("remote", "close")
         revokeSession()
         val pool = client.connectionPool
         runSocketCleanup { pool.evictAll() }

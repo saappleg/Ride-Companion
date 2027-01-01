@@ -1,6 +1,8 @@
 package com.ridecompanion.app.ui.expressive
 
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.semantics.Role
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -43,6 +46,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -67,6 +72,8 @@ data class PhoneDriverConsoleState(
     val liveUpdateLabel: String = "",
     val crashLogStatus: String = "",
     val tabletConnectionStatus: String = "",
+    val musicQr: ImageBitmap? = null,
+    val musicQrStatus: String = "",
     val karaokeSyncAdjustmentMs: Int = 0,
     val steadlaneRideActive: Boolean = false,
     val steadlaneRideStatus: String = "",
@@ -456,6 +463,39 @@ private fun ColumnScope.ConnectPage(
         ) {
             Text(copy.text(state.liveUpdateLabel.ifBlank { "Open notification settings" }))
         }
+    }
+
+    ConsoleSection(
+        title = copy.text("Music control QR"),
+        description = copy.text("Let passengers scan this code to open the same Jam session as the tablet."),
+    ) {
+        state.musicQr?.let { qr ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .size(220.dp)
+                        .semantics { contentDescription = copy.text("Music control QR code") },
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Image(
+                        bitmap = qr,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize().padding(10.dp),
+                    )
+                }
+            }
+        }
+        Text(
+            copy.text(state.musicQrStatus.ifBlank { "The music QR appears here when the tablet's music remote is ready." }),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 
     ConsoleSection(
