@@ -1,5 +1,12 @@
 # Changelog
 
+## Version 1.0.0-beta.3
+
+- Adds an **App updates** section to the phone's driver console Overview tab. It shows the update status (checking, downloading, ready, up to date, or failed) and has a **Check for update** / **Install update** button, the same as the tablet's Driver setup. The button is disabled while a check or download runs.
+- Adds Spanish text for the phone's new update labels.
+- Physical phone verification of the phone console update controls remains pending.
+- Build 108.
+
 ## Version 1.0.0-beta.2
 
 - Adds automatic update checks when the app opens (at most once an hour) and every 6 hours in the background. New versions still download and verify in the background.

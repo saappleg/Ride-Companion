@@ -920,6 +920,8 @@ object PassengerStrings {
         "Couldn't check for updates. Connect to the internet and try again." to "No se pudo buscar actualizaciones. Conéctate a internet e inténtalo de nuevo.",
         "Check for update" to "Buscar actualización",
         "Install update" to "Instalar actualización",
+        "Update status" to "Estado de la actualización",
+        "Tap Check for update to look for a new version." to "Toca Buscar actualización para buscar una versión nueva.",
     )
 
     fun translate(context: Context, value: String): String {

@@ -4541,6 +4541,7 @@ class MainActivity : ComponentActivity() {
             updateCrashLogUi()
             updateTabletConnectionUi()
             updatePhoneMusicQrUi()
+            updateAppUpdateUi()
             if (notificationAccessSettingsPending) {
                 notificationAccessSettingsPending = false
                 if (notificationAccessEnabled) {
@@ -6904,11 +6905,7 @@ class MainActivity : ComponentActivity() {
             MUTED,
         ).apply { setPadding(0, dp(4), 0, 0) })
         updateActionButton = primaryButton(updateSettingsActionLabel()) {
-            val pendingInstall = ReleaseUpdater.requestUpdateFromSettings(this)
-            if (pendingInstall != null) {
-                startActivity(pendingInstall)
-            }
-            refreshUpdateSettingsUi()
+            requestUpdateFromDriverUi()
         }
         updatesCard.addView(updateActionButton, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(10) })
         setting(tr("App updates"), android.R.drawable.stat_sys_download, updatesCard)
@@ -7265,6 +7262,7 @@ class MainActivity : ComponentActivity() {
         updateTabletConnectionUi()
         updatePhoneMusicQrUi()
         updateSteadlaneRideUi()
+        updateAppUpdateUi()
 
         WindowCompat.enableEdgeToEdge(window)
         applyPhoneSystemBarAppearance()
@@ -7296,6 +7294,7 @@ class MainActivity : ComponentActivity() {
                             onConnectSteadlane = ::connectSteadlaneAccount,
                             onSyncSteadlaneNow = ::syncSteadlaneRideNow,
                             onSignOutSteadlane = ::disconnectSteadlaneAccount,
+                            onUpdateAction = ::requestUpdateFromDriverUi,
                         ),
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -8803,6 +8802,25 @@ class MainActivity : ComponentActivity() {
     private fun updateSettingsActionLabel(status: ReleaseUpdater.UpdateStatus = ReleaseUpdater.currentStatus(this)): String =
         tr(if (status.state == ReleaseUpdater.UpdateState.READY) "Install update" else "Check for update")
 
+    private fun updateAppUpdateUi() {
+        val status = ReleaseUpdater.currentStatus(this)
+        phoneConsoleState.value = phoneConsoleState.value.copy(
+            updateStatus = updateSettingsStatusText(status),
+            updateActionLabel = updateSettingsActionLabel(status),
+            updateActionEnabled = status.state != ReleaseUpdater.UpdateState.CHECKING &&
+                status.state != ReleaseUpdater.UpdateState.DOWNLOADING,
+        )
+    }
+
+    /** Starts an update check, or opens the install screen when a downloaded update is ready. */
+    private fun requestUpdateFromDriverUi() {
+        val pendingInstall = ReleaseUpdater.requestUpdateFromSettings(this)
+        if (pendingInstall != null) {
+            startActivity(pendingInstall)
+        }
+        refreshUpdateSettingsUi()
+    }
+
     private fun refreshUpdateSettingsUi() {
         val status = ReleaseUpdater.currentStatus(this)
         updateStatusLabel?.text = updateSettingsStatusText(status)
@@ -8811,6 +8829,7 @@ class MainActivity : ComponentActivity() {
             button.isEnabled = status.state != ReleaseUpdater.UpdateState.CHECKING &&
                 status.state != ReleaseUpdater.UpdateState.DOWNLOADING
         }
+        updateAppUpdateUi()
     }
 
     private fun tr(value: String) = PassengerStrings.translate(this, value)

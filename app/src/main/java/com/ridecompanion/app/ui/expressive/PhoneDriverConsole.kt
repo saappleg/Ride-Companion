@@ -71,6 +71,9 @@ data class PhoneDriverConsoleState(
     val liveUpdateStatus: String = "",
     val liveUpdateLabel: String = "",
     val crashLogStatus: String = "",
+    val updateStatus: String = "",
+    val updateActionLabel: String = "",
+    val updateActionEnabled: Boolean = true,
     val tabletConnectionStatus: String = "",
     val musicQr: ImageBitmap? = null,
     val musicQrStatus: String = "",
@@ -102,6 +105,7 @@ data class PhoneDriverConsoleActions(
     val onSyncSteadlaneNow: () -> Unit = {},
     val onSignOutSteadlane: () -> Unit = {},
     val onShareCrashLog: () -> Unit = {},
+    val onUpdateAction: () -> Unit = {},
 )
 
 fun interface PhoneConsoleCopy {
@@ -220,6 +224,27 @@ private fun ColumnScope.OverviewPage(
         copy = copy,
     )
     RequestAlerts(state, copy, actions)
+
+    ConsoleSection(
+        title = copy.text("App updates"),
+        description = copy.text("Ride Companion checks for updates in the background and downloads new versions automatically. Android asks you to confirm the install."),
+    ) {
+        StatusWell(
+            label = copy.text("Update status"),
+            message = statusOrFallback(
+                state.updateStatus,
+                "Tap Check for update to look for a new version.",
+            ),
+            copy = copy,
+        )
+        OutlinedButton(
+            onClick = actions.onUpdateAction,
+            enabled = state.updateActionEnabled,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        ) {
+            Text(copy.text(state.updateActionLabel.ifBlank { "Check for update" }))
+        }
+    }
 
     ConsoleSection(
         title = copy.text("Current passenger"),
