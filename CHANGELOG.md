@@ -1,5 +1,13 @@
 # Changelog
 
+## Version 0.5.96
+
+- Restyles the bundled Pet Care, Steadlane, DueVinci, and new ad-space tablet ads around one Steadlane-style end card: flat light card, brand row, headline, description, plan rows, website address, and a QR tile on the left in landscape or bottom in portrait. The Pet Care, DueVinci, and ad-space videos were re-rendered at 17 s, 1920x1080, 30 fps; existing selections and explicit clearing stay respected.
+- Adds a bundled **Put your business here.** house ad whose QR points at the relay's new `/advertise` page. That page sells monthly tablet ad placement through Steadlane's Stripe account with two subscriptions: **$10 / month — You provide the ad** and **$20 / month — We create the ad**. Stripe handles billing and the charge appears as Steadlane.
+- Adds an optional internet bridge for the full phone-tablet feature set. After normal Bluetooth pairing, the phone shares a random room ID, token, and AES-256-GCM key over Bluetooth; both sides then use the relay's `/bridge/<roomId>` WebSocket with the same encrypted JSON bridge payloads. The tablet prefers the internet link, keeps Bluetooth paired, falls back to Bluetooth automatically with a playback refresh when the internet link drops, and reports when only Bluetooth is left to reconnect.
+- Adds relay `BridgeRoom` Durable Object plus a v2 SQLite migration, `/bridge` and `/advertise` routes, and updated `/health` capabilities.
+- Adds unit tests for the bridge protocol (credential generation, relay URL validation, handshake parsing, AES-GCM envelope round trip and tamper rejection) and a local relay smoke test (`relay/tests/bridge-smoke.py`). Actual paired phone/tablet internet and Bluetooth fallback checks remain pending.
+
 ## Version 0.5.95
 
 - Fixes first-tap dismissal of the full-screen Steadlane booking screen by matching the launcher’s immersive system-bar behavior. Guest Wi-Fi uses the same swipe-to-reveal system-bar behavior.

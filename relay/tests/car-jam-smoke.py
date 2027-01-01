@@ -260,7 +260,10 @@ async def browser_test(shared=True, color='dark'):
 
 async def main():
     status, body, _ = await http('/health')
-    assert status==200 and json.loads(body)=={'status':'ok','capabilities':{'carJamVersion':1,'carJamMaxGuests':5}}
+    health = json.loads(body)
+    assert status==200 and health['status']=='ok'
+    assert health['capabilities']['carJamVersion']==1 and health['capabilities']['carJamMaxGuests']==5
+    assert health['capabilities']['bridgeVersion']==1 and health['capabilities']['advertisePage']==1
     if os.environ.get('CAR_JAM_SKIP_PROTOCOL') != '1':
         await protocol_test()
     await browser_test(shared=True,color='dark')

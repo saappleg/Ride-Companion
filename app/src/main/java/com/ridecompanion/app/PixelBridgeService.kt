@@ -219,8 +219,8 @@ class PixelBridgeService : Service() {
                     coalesceKey = "library-request",
                 )
             }
-            if (subscribers.isNotEmpty()) handler.postDelayed({
-                if (!destroyed && subscribers.isNotEmpty() && libraryBrowser == null) refreshTabletPlayback()
+            if (hasConnectedTablet()) handler.postDelayed({
+                if (!destroyed && hasConnectedTablet() && libraryBrowser == null) refreshTabletPlayback()
             }, 1500L)
         }
 
@@ -243,6 +243,7 @@ class PixelBridgeService : Service() {
     private val pairedAddresses = mutableSetOf<String>()
     private val subscribers = mutableSetOf<BluetoothDevice>()
     private val karaokeSubscribers = mutableSetOf<String>()
+    private var internetBridge: PhoneInternetBridge? = null
     private val mtuByAddress = mutableMapOf<String, Int>()
     private val notificationQueues = mutableMapOf<String, ArrayDeque<QueuedNotification>>()
     private val notificationRetryRunnables = mutableMapOf<String, Runnable>()
@@ -324,6 +325,11 @@ class PixelBridgeService : Service() {
             }
             if (change.sendState) sendStatePayload(device, state)
             if (cover != null) sendStatePayload(device, cover)
+        }
+        val internet = internetBridge
+        if (internet != null) {
+            if (change.sendState) internet.sendPayloadBytes(state)
+            if (cover != null) internet.sendPayloadBytes(cover)
         }
     }
     private var playbackArtworkCacheKey: String? = null
@@ -476,6 +482,7 @@ class PixelBridgeService : Service() {
         )
         bluetoothStateReceiverRegistered = true
         startBluetoothBridge()
+        startInternetBridge()
         mediaSessionManager = getSystemService(MediaSessionManager::class.java)
         registerActiveSessionsListener()
     }
@@ -708,7 +715,7 @@ class PixelBridgeService : Service() {
         pendingNameConfirmation = nameRevision
         publishRiderNameStatus(
             when {
-                subscribers.isEmpty() -> "Passenger name saved. It will sync when the tablet reconnects."
+                !hasConnectedTablet() -> "Passenger name saved. It will sync when the tablet reconnects."
                 else -> "Passenger name saved. Waiting for the tablet to confirm it received the update."
             },
         )
@@ -759,7 +766,7 @@ class PixelBridgeService : Service() {
             publishPixelDriverStatus("A tablet reset is already waiting for confirmation.")
             return
         }
-        if (subscribers.isEmpty()) {
+        if (!hasConnectedTablet()) {
             if (automatic) {
                 prefs.edit().putBoolean("auto_reset_pending", true).apply()
                 publishPixelDriverStatus("Ride end detected while tablet was offline. Confirm the rider exited, then tap Next passenger after reconnecting.")
@@ -785,6 +792,7 @@ class PixelBridgeService : Service() {
         subscribers.toList().forEach { device ->
             if (subscribers.contains(device)) sendStatePayload(device, resetBytes)
         }
+        internetBridge?.sendPayloadBytes(resetBytes)
         handler.removeCallbacks(tabletResetTimeout)
         handler.postDelayed(tabletResetTimeout, TABLET_RESET_TIMEOUT_MS)
     }
@@ -1083,7 +1091,49 @@ class PixelBridgeService : Service() {
         publishPixelDriverStatus(status)
     }
 
-    private fun handleCommand(raw: String, device: BluetoothDevice) {
+    private fun hasConnectedTablet(): Boolean =
+        subscribers.isNotEmpty() || internetBridge?.isTabletConnected() == true
+
+    private fun startInternetBridge() {
+        if (destroyed || internetBridge != null) return
+        val bridge = PhoneInternetBridge(
+            applicationContext,
+            onCommand = { raw -> if (!destroyed) handleCommand(raw, null, fromInternet = true) },
+            onTabletConnectedChanged = { connected -> handleInternetTabletConnection(connected) },
+        )
+        internetBridge = bridge
+        bridge.start()
+    }
+
+    private fun handleInternetTabletConnection(connected: Boolean) {
+        if (destroyed) return
+        if (!connected) {
+            removeKaraokeSubscriber(InternetBridgeProtocol.SUBSCRIBER_ID)
+            return
+        }
+        refreshTabletPlayback()
+        sendInternetPassengerInfo()
+        handleQueuedAutoResetOnReconnect()
+    }
+
+    private fun sendInternetPassengerInfo() {
+        val bridge = internetBridge ?: return
+        if (!bridge.isTabletConnected()) return
+        bridge.sendPayloadBytes(currentPassengerInfoBytes())
+        handler.postDelayed({
+            internetBridge?.takeIf { it.isTabletConnected() }?.sendPayloadBytes(currentMusicPicksBytes())
+        }, 260)
+        handler.postDelayed({
+            internetBridge?.takeIf { it.isTabletConnected() }?.sendPayloadBytes(currentLocalGuideBytes())
+        }, 520)
+        handler.postDelayed({
+            internetBridge?.takeIf { it.isTabletConnected() }?.sendPayloadBytes(currentDriverPhotoBytes())
+        }, 780)
+    }
+
+    private fun handleCommand(raw: String, device: BluetoothDevice?, fromInternet: Boolean = false) {
+        val subscriberId = device?.address ?: InternetBridgeProtocol.SUBSCRIBER_ID
+        val authorizedSender = fromInternet || (device != null && isPaired(device))
         var action = "unknown"
         try {
             val command = JSONObject(raw)
@@ -1115,8 +1165,8 @@ class PixelBridgeService : Service() {
                     command.optString("requestId"),
                     command.optString("id"),
                 )
-                "refreshPlayback" -> if (isPaired(device)) refreshTabletPlayback()
-                "refreshKaraoke" -> if (isPaired(device) && device.address in karaokeSubscribers) {
+                "refreshPlayback" -> if (authorizedSender) refreshTabletPlayback()
+                "refreshKaraoke" -> if (authorizedSender && subscriberId in karaokeSubscribers) {
                     karaokeWindowReplay.reset()
                     val browser = libraryBrowser
                     if (isBitChordBrowserPlaybackReady(browser)) publishKaraokePosition(checkNotNull(browser))
@@ -1128,9 +1178,9 @@ class PixelBridgeService : Service() {
                 )
                 "karaokeSubscribe" -> {
                     val enabled = command.optBoolean("enabled")
-                    if (!isPaired(device)) return
+                    if (!authorizedSender) return
                     if (enabled) {
-                        karaokeSubscribers.add(device.address)
+                        karaokeSubscribers.add(subscriberId)
                         failedKaraokeIdentity = null
                         karaokeWindowReplay.reset()
                         if (!isBitChordBrowserPlaybackReady(libraryBrowser)) {
@@ -1142,7 +1192,7 @@ class PixelBridgeService : Service() {
                             publishPlayback()
                         }
                     } else {
-                        removeKaraokeSubscriber(device.address)
+                        removeKaraokeSubscriber(subscriberId)
                     }
                 }
                 "riderRequest" -> {
@@ -1662,6 +1712,7 @@ class PixelBridgeService : Service() {
         val bytes = json.toString().toByteArray(StandardCharsets.UTF_8)
         val devices = subscribers.filter { it.address in karaokeSubscribers }
         devices.forEach { device -> if (subscribers.contains(device)) sendStatePayload(device, bytes) }
+        if (InternetBridgeProtocol.SUBSCRIBER_ID in karaokeSubscribers) internetBridge?.sendPayloadBytes(bytes)
     }
 
     private fun updateKaraokeClockTicker() {
@@ -2170,6 +2221,7 @@ class PixelBridgeService : Service() {
             subscribers.toList().forEach { device ->
                 if (subscribers.contains(device)) sendStatePayload(device, bytes)
             }
+            internetBridge?.sendPayloadBytes(bytes)
             return
         }
         if (state.optString("kind") == "catalog") {
@@ -2189,6 +2241,7 @@ class PixelBridgeService : Service() {
             if (bytes.size <= MAX_NOTIFICATION_BYTES) stateCharacteristic?.value = bytes
         }
         subscribers.toList().forEach(::sendState)
+        internetBridge?.sendPayloadBytes(bytes)
     }
 
     private fun currentStateBytes() = lastCatalogState.toString().toByteArray(StandardCharsets.UTF_8)
@@ -2319,6 +2372,7 @@ class PixelBridgeService : Service() {
     private fun publishPassengerInfo() {
         val devices = subscribers.toList()
         devices.forEach(::sendPassengerInfo)
+        internetBridge?.sendPayloadBytes(currentPassengerInfoBytes())
     }
 
     private fun publishDriverPhoto() {
@@ -2326,10 +2380,23 @@ class PixelBridgeService : Service() {
         subscribers.toList().forEach { device ->
             if (subscribers.contains(device)) sendStatePayload(device, bytes)
         }
+        internetBridge?.sendPayloadBytes(bytes)
+    }
+
+    private fun internetHandshakeBytes(): ByteArray? {
+        val credentials = InternetBridgeCredentialsStore.loadOrCreate(
+            this,
+            BuildConfig.MUSIC_REMOTE_RELAY_URL,
+        ) ?: return null
+        return InternetBridgeProtocol.encodeHandshake(credentials)
+            .toString()
+            .toByteArray(StandardCharsets.UTF_8)
     }
 
     private fun sendPassengerInfo(device: BluetoothDevice) {
         if (!subscribers.contains(device)) return
+        // Share the internet bridge room over the authenticated Bluetooth link.
+        internetHandshakeBytes()?.let { sendStatePayload(device, it) }
         sendStatePayload(device, currentPassengerInfoBytes())
         handler.postDelayed({ if (subscribers.contains(device)) sendStatePayload(device, currentMusicPicksBytes()) }, 260)
         handler.postDelayed({ if (subscribers.contains(device)) sendStatePayload(device, currentLocalGuideBytes()) }, 520)
@@ -3506,6 +3573,8 @@ class PixelBridgeService : Service() {
 
     override fun onDestroy() {
         destroyed = true
+        internetBridge?.close()
+        internetBridge = null
         handler.removeCallbacks(steadlanePollRunnable)
         steadlaneExecutor.shutdownNow()
         karaokeSubscribers.clear()

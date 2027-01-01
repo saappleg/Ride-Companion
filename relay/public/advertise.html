@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Advertise on Ride Companion</title>
+  <style>
+    :root {
+      --bg: #f3f6f4;
+      --card: #ffffff;
+      --ink: #172722;
+      --muted: #4c615a;
+      --accent: #123d38;
+      --accent-soft: #e3eeea;
+      --line: #cad5cf;
+      --button-bg: #1f4d3d;
+      --button-ink: #ffffff;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1715;
+        --card: #172320;
+        --ink: #edf4f1;
+        --muted: #a9bcb5;
+        --accent: #7fe0cf;
+        --accent-soft: #1e3530;
+        --line: #2c443e;
+        --button-bg: #63d2c1;
+        --button-ink: #0f1715;
+      }
+    }
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.5;
+      display: flex;
+      justify-content: center;
+      padding: 22px 18px 40px;
+    }
+    main { width: 100%; max-width: 660px; display: flex; flex-direction: column; gap: 26px; }
+    .eyebrow {
+      margin: 0;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--accent);
+    }
+    h1 { margin: 6px 0 0; font-size: 34px; line-height: 1.12; letter-spacing: -0.02em; }
+    h2 { margin: 0; font-size: 21px; line-height: 1.2; letter-spacing: -0.01em; }
+    p { margin: 0; }
+    .lead { margin-top: 12px; font-size: 17px; color: var(--muted); max-width: 60ch; }
+    .plans {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      overflow: hidden;
+    }
+    .plan { padding: 22px; display: flex; flex-direction: column; gap: 12px; }
+    .plan + .plan { border-top: 1px solid var(--line); }
+    .price { display: flex; align-items: baseline; gap: 6px; margin: 0; }
+    .amount { font-size: 40px; font-weight: 800; letter-spacing: -0.03em; color: var(--ink); }
+    .period { font-size: 16px; font-weight: 600; color: var(--muted); }
+    .plan p { color: var(--muted); font-size: 16px; max-width: 62ch; }
+    .btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 50px;
+      margin-top: 4px;
+      padding: 12px 18px;
+      border-radius: 12px;
+      background: var(--button-bg);
+      color: var(--button-ink);
+      font-size: 16px;
+      font-weight: 700;
+      text-decoration: none;
+      text-align: center;
+    }
+    .btn:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+    .btn:hover { text-decoration: underline; }
+    .section { display: flex; flex-direction: column; gap: 10px; }
+    .steps { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 8px; font-size: 16px; }
+    .steps li::marker { font-weight: 700; color: var(--accent); }
+    .facts {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 16px;
+      color: var(--muted);
+    }
+    .facts li { padding-left: 16px; position: relative; }
+    .facts li::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 0.62em;
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--accent);
+    }
+    footer {
+      border-top: 1px solid var(--line);
+      padding-top: 16px;
+      font-size: 14px;
+      color: var(--muted);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    a { color: var(--accent); }
+    a:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+    @media (min-width: 720px) {
+      h1 { font-size: 40px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="eyebrow">Ride Companion Ads</p>
+      <h1>Advertise on the passenger tablet</h1>
+      <p class="lead">Riders see your business on the tablet between rides. Pick a plan below, and we add your ad to the rotation. Both plans are monthly subscriptions, and you can cancel anytime.</p>
+    </header>
+
+    <section class="plans" aria-label="Monthly plans">
+      <article class="plan">
+        <p class="price"><span class="amount">$10</span><span class="period">/ month</span></p>
+        <h2>You provide the ad</h2>
+        <p>You send us the image or video to play. We add it to the tablet rotation while your subscription is active.</p>
+        <a class="btn" href="https://buy.stripe.com/00weVdcLX0z53AQ0VU6wE00">Choose $10 / month</a>
+      </article>
+      <article class="plan">
+        <p class="price"><span class="amount">$20</span><span class="period">/ month</span></p>
+        <h2>We create the ad</h2>
+        <p>We design an ad for your business and add it to the tablet rotation. Send your business name, website, and what you want riders to know.</p>
+        <a class="btn" href="https://buy.stripe.com/cNi9AT9zL6Xtefu5ca6wE01">Choose $20 / month</a>
+      </article>
+    </section>
+
+    <section class="section" aria-labelledby="how-heading">
+      <h2 id="how-heading">How it works</h2>
+      <ol class="steps">
+        <li>Choose a plan. Stripe handles the payment, and the charge appears as Steadlane on your bank statement.</li>
+        <li>Reply to your Stripe receipt. For the $10 plan, attach your ad image or video. For the $20 plan, tell us your business name, website, and what you want riders to know.</li>
+        <li>We add your ad to the passenger tablet rotation.</li>
+        <li>Cancel anytime from your Stripe receipt. Your ad stays in the rotation through the period you paid for.</li>
+      </ol>
+    </section>
+
+    <section class="section" aria-labelledby="details-heading">
+      <h2 id="details-heading">What plays on the tablet</h2>
+      <ul class="facts">
+        <li>Images show for 15 seconds. Videos play in full without sound.</li>
+        <li>Landscape images and videos work best. Keep important text away from the edge of the screen.</li>
+        <li>Your ad rotates with other local business ads. Riders can tap the screen to return to ride controls at any time.</li>
+      </ul>
+    </section>
+
+    <footer>
+      <p>Payments are processed by Stripe on behalf of Steadlane.</p>
+      <p>Questions? Email <a href="mailto:support@steadlane.now">support@steadlane.now</a>.</p>
+    </footer>
+  </main>
+</body>
+</html>

@@ -1,6 +1,7 @@
 import { CAR_JAM_CAPABILITY_VERSION, MAX_JAM_GUESTS, RemoteRoom, type Env } from "./RemoteRoom";
+import { BRIDGE_CAPABILITY_VERSION, BridgeRoom } from "./BridgeRoom";
 
-export { RemoteRoom };
+export { BridgeRoom, RemoteRoom };
 
 const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
@@ -11,7 +12,28 @@ export default {
 
         if (parts.length === 1 && parts[0] === "health") {
             if (request.method !== "GET") return methodNotAllowed("GET");
-            return jsonResponse(200, { status: "ok", capabilities: { carJamVersion: CAR_JAM_CAPABILITY_VERSION, carJamMaxGuests: MAX_JAM_GUESTS } });
+            return jsonResponse(200, {
+                status: "ok",
+                capabilities: {
+                    carJamVersion: CAR_JAM_CAPABILITY_VERSION,
+                    carJamMaxGuests: MAX_JAM_GUESTS,
+                    bridgeVersion: BRIDGE_CAPABILITY_VERSION,
+                    advertisePage: 1,
+                },
+            });
+        }
+        if (parts.length === 1 && parts[0] === "advertise") {
+            if (request.method !== "GET") return methodNotAllowed("GET");
+            return serveAssetPage(request, env, "/advertise.html", "Advertise page is temporarily unavailable.");
+        }
+        if (parts.length === 2 && parts[0] === "bridge") {
+            if (!isRoomId(parts[1])) return notFound();
+            if (request.method !== "GET") return methodNotAllowed("GET");
+            if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+                return jsonResponse(426, { error: "WebSocket upgrade required." }, { Upgrade: "websocket" });
+            }
+            const bridge = env.BRIDGES.get(env.BRIDGES.idFromName(`bridge:${parts[1]}`));
+            return bridge.fetch(request);
         }
         if (parts.length !== 2) return notFound();
 

@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 
 export interface Env {
     ROOMS: DurableObjectNamespace;
+    BRIDGES: DurableObjectNamespace;
     ASSETS: Fetcher;
 }
 

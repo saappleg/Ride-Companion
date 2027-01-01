@@ -169,7 +169,7 @@ internal fun boundedPassengerResetCommandHistory(
     .toSet()
 
 class MainActivity : ComponentActivity() {
-    private var tabletBleClient: TabletBleClient? = null
+    private var tabletBleClient: TabletBridgeClient? = null
     private var activeWebsiteCleanupCommandId: String? = null
     private val websiteCleanupRequests = linkedMapOf<String, WebsiteCleanupRequest>()
     private val resetCompletionHandler = Handler(Looper.getMainLooper())
@@ -648,6 +648,7 @@ class MainActivity : ComponentActivity() {
         guestWifiAvailable = WifiQrCode.load(this) is WifiCredentialLoad.Configured
         upgradeLegacyBusinessAds()
         ensureDefaultBusinessAdsLoaded()
+        ensureAdSpaceHouseAdLoaded()
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
         if (!prefs.contains(DISPLAY_DEFAULTS_KEY)) saveDisplayDefaults()
         savedMusicPicks = runCatching { JSONObject(prefs.getString("tablet_music_picks_payload", "").orEmpty()) }.getOrNull()
@@ -670,7 +671,7 @@ class MainActivity : ComponentActivity() {
         passengerRoot?.isFocusableInTouchMode = true
         passengerRoot?.requestFocus()
         applySavedBrightness()
-        tabletBleClient = TabletBleClient(this) { payload -> renderPlayerState(payload) }
+        tabletBleClient = TabletBridgeClient(this) { payload -> renderPlayerState(payload) }
         if (hasBluetoothPermissions(advertise = false)) tabletBleClient?.connectSaved()
         startPassengerMusicRemoteSession()
     }
@@ -4352,6 +4353,23 @@ class MainActivity : ComponentActivity() {
         } else {
             prefs.edit().putBoolean("business_ads_auto_seeded", true).apply()
         }
+    }
+
+    /** Adds the buy-ad-space house ad once to existing rotations; clearing ads stays respected. */
+    private fun ensureAdSpaceHouseAdLoaded() {
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        if (prefs.getBoolean("adspace_house_ad_added_v1", false)) return
+        val adspaceUri = bundledBusinessVideoUris().firstOrNull { it.endsWith("/business_ad_adspace") }
+        val current = loadAdUris()
+        val updated = if (adspaceUri != null && current.isNotEmpty() && adspaceUri !in current && current.size < MAX_AD_MEDIA_ITEMS) {
+            current + adspaceUri
+        } else current
+        val editor = prefs.edit().putBoolean("adspace_house_ad_added_v1", true)
+        if (updated != current) {
+            editor.putString("ad_media_uris", org.json.JSONArray(updated).toString())
+            updateScreensaverStatus()
+        }
+        editor.apply()
     }
 
     private fun clearAdMedia() {
