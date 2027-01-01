@@ -1,5 +1,10 @@
 # Changelog
 
+## Version 0.5.99
+
+- Fixes the next-passenger reset failing with "Tablet did not reset" or closing the tablet app. The tablet's music remote session now clears its connection pool on a background thread, so the reset no longer hits Android's main-thread network block (`NetworkOnMainThreadException`). The Car Jam capability check is also cancelled on that thread.
+- Physical phone and tablet verification of the reset fix remains pending.
+
 ## Version 0.5.98
 
 - Adds a second ongoing phone notification, **Tablet connected** or **Tablet not connected**, that shows whether the phone has the tablet link over Bluetooth, the internet, or both. The driver console Overview shows the same **Tablet connection** line. Tapping the notification opens the driver console.

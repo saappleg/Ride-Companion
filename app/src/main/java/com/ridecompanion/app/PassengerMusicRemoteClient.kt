@@ -141,12 +141,13 @@ internal class PassengerMusicRemoteClient(
         val room: String?
         val owner: String?
         val oldSocket: WebSocket?
+        val oldCapabilityCheck: okhttp3.Call?
         val endpoint = baseUrl
         synchronized(lock) {
             room = roomId
             owner = ownerCapability
             oldSocket = socket
-            capabilityCheck?.cancel()
+            oldCapabilityCheck = capabilityCheck
             capabilityCheck = null
             generation += 1
             socket = null
@@ -161,6 +162,7 @@ internal class PassengerMusicRemoteClient(
             closed = true
         }
         oldSocket?.close(NORMAL_CLOSE_CODE, "Next passenger")
+        oldCapabilityCheck?.let { check -> runSocketCleanup { check.cancel() } }
         if (endpoint != null && !room.isNullOrBlank() && !owner.isNullOrBlank()) {
             val revokeUrl = endpoint.newBuilder()
                 .addPathSegment("revoke")
@@ -401,7 +403,17 @@ internal class PassengerMusicRemoteClient(
 
     override fun close() {
         revokeSession()
-        client.connectionPool.evictAll()
+        val pool = client.connectionPool
+        runSocketCleanup { pool.evictAll() }
+    }
+
+    /**
+     * Closing or cancelling pooled TLS sockets can write a close alert. Android
+     * throws NetworkOnMainThreadException when that write happens on the main
+     * thread, so socket cleanup runs on a worker thread instead.
+     */
+    private fun runSocketCleanup(block: () -> Unit) {
+        socketCleanupExecutor.execute { runCatching(block) }
     }
 
     private fun encrypt(payload: JSONObject, key: ByteArray): String? = runCatching {
@@ -472,6 +484,10 @@ internal class PassengerMusicRemoteClient(
         const val NORMAL_CLOSE_CODE = 1000
         const val SESSION_ENDED_CLOSE_CODE = 4003
         val TERMINAL_HTTP_STATUS_CODES = setOf(400, 401, 403, 404, 410)
+        val socketCleanupExecutor: java.util.concurrent.ExecutorService =
+            java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "RideCompanionMusicRemoteCleanup").apply { isDaemon = true }
+            }
 
         fun validateRelayBaseUrl(rawValue: String): HttpUrl? {
             val candidate = rawValue.trim().toHttpUrlOrNull() ?: return null
