@@ -27,7 +27,15 @@ internal object SteadlaneApiClient {
     const val PREF_SHARE_ROOM_ID = "steadlane_share_room_id"
     const val PREF_SHARE_WRITE_TOKEN = "steadlane_share_write_token"
     const val PREF_SHARE_BOOKING_ID = "steadlane_share_booking_id"
+    const val PREF_ACTIVE_BOOKING_ID = "steadlane_active_booking_id"
+    const val PREF_LAST_RESET_BOOKING_ID = "steadlane_last_reset_booking_id"
 
+    private val SECURE_PREF_KEYS = listOf(
+        PREF_ACCESS_TOKEN,
+        PREF_REFRESH_TOKEN,
+        PREF_SHARE_WRITE_TOKEN,
+        PREF_SUPABASE_KEY,
+    )
     private val ACTIVE_STATUSES = setOf("assigned", "driver_en_route", "arrived", "in_progress")
     private val random = SecureRandom()
 
@@ -42,12 +50,12 @@ internal object SteadlaneApiClient {
         val message: String = "",
     )
 
+    data class SyncApplyResult(val changed: Boolean, val resetForNewSession: Boolean)
+
     private data class PublicConfig(val supabaseUrl: String, val supabasePublishableKey: String)
 
-    fun isSignedIn(context: Context): Boolean {
-        val prefs = context.getSharedPreferences(BridgeProtocol.PREFS, Context.MODE_PRIVATE)
-        return prefs.getString(PREF_REFRESH_TOKEN, "").orEmpty().isNotBlank()
-    }
+    fun isSignedIn(context: Context): Boolean =
+        SecureSecretStore.get(context, PREF_REFRESH_TOKEN).orEmpty().isNotBlank()
 
     fun signedInEmail(context: Context): String {
         val prefs = context.getSharedPreferences(BridgeProtocol.PREFS, Context.MODE_PRIVATE)
@@ -57,15 +65,16 @@ internal object SteadlaneApiClient {
     fun signOut(context: Context) {
         val prefs = context.getSharedPreferences(BridgeProtocol.PREFS, Context.MODE_PRIVATE)
         revokeShareLinkAsync(context)
+        SECURE_PREF_KEYS.forEach { key -> SecureSecretStore.remove(context, key) }
         prefs.edit()
-            .remove(PREF_ACCESS_TOKEN)
-            .remove(PREF_REFRESH_TOKEN)
             .remove(PREF_TOKEN_EXPIRES_AT_MS)
             .remove(PREF_USER_EMAIL)
+            .remove(PREF_SUPABASE_URL)
             .remove(PREF_LAST_SYNC_STATUS)
             .remove(PREF_SHARE_ROOM_ID)
-            .remove(PREF_SHARE_WRITE_TOKEN)
             .remove(PREF_SHARE_BOOKING_ID)
+            .remove(PREF_ACTIVE_BOOKING_ID)
+            .remove(PREF_LAST_RESET_BOOKING_ID)
             .apply()
     }
 
@@ -197,12 +206,28 @@ internal object SteadlaneApiClient {
     }
 
     /** Persists a Steadlane sync result and updates current_rider_name when present. Returns true if tablet state changed. */
-    fun applySyncResult(context: Context, result: SyncResult, previousActive: Boolean): Boolean {
+    fun applySyncResult(context: Context, result: SyncResult, previousActive: Boolean): Boolean =
+        applySyncResultWithEvents(context, result, previousActive).changed
+
+    /**
+     * Persists a Steadlane sync result and reports whether the passenger session should be reset.
+     * Booking tracking is kept so a finished or replaced booking resets the tablet once.
+     */
+    fun applySyncResultWithEvents(context: Context, result: SyncResult, previousActive: Boolean): SyncApplyResult {
         val prefs = context.getSharedPreferences(BridgeProtocol.PREFS, Context.MODE_PRIVATE)
         val editor = prefs.edit()
         var changed = false
         val currentName = prefs.getString("current_rider_name", "").orEmpty()
         val nameFromSteadlane = prefs.getBoolean("steadlane_rider_name_active", false)
+        val previousBookingId = prefs.getString(PREF_ACTIVE_BOOKING_ID, "").orEmpty().trim()
+        val lastResetBookingId = prefs.getString(PREF_LAST_RESET_BOOKING_ID, "").orEmpty().trim()
+        val resetForNewSession = shouldResetPassengerSessionForSteadlaneSync(
+            resultActive = result.state.active,
+            previousActive = previousActive,
+            previousBookingId = previousBookingId,
+            newBookingId = result.bookingId,
+            lastResetBookingId = lastResetBookingId,
+        )
 
         if (result.state.active) {
             val encoded = SteadlaneRideSupport.encodeJson(result.state)
@@ -217,22 +242,41 @@ internal object SteadlaneApiClient {
                     .putBoolean("steadlane_rider_name_active", true)
                 changed = true
             }
-        } else if (previousActive) {
-            revokeShareLinkAsync(context)
-            editor.remove(SteadlaneRideSupport.PREF_STEADLANE_RIDE)
-            if (nameFromSteadlane) {
-                val rev = prefs.getLong("current_rider_name_revision", 0L) + 1L
-                editor.putString("current_rider_name", "")
-                    .putLong("current_rider_name_revision", rev)
-                    .putBoolean("steadlane_rider_name_active", false)
+            val newBookingId = result.bookingId.trim()
+            if (newBookingId.isNotBlank()) {
+                editor.putString(PREF_ACTIVE_BOOKING_ID, newBookingId)
             }
-            changed = true
+        } else {
+            editor.remove(PREF_ACTIVE_BOOKING_ID)
+            if (previousActive) {
+                revokeShareLinkAsync(context)
+                editor.remove(SteadlaneRideSupport.PREF_STEADLANE_RIDE)
+                if (nameFromSteadlane) {
+                    val rev = prefs.getLong("current_rider_name_revision", 0L) + 1L
+                    editor.putString("current_rider_name", "")
+                        .putLong("current_rider_name_revision", rev)
+                        .putBoolean("steadlane_rider_name_active", false)
+                }
+                changed = true
+            }
+        }
+        if (resetForNewSession && previousBookingId.isNotBlank()) {
+            editor.putString(PREF_LAST_RESET_BOOKING_ID, previousBookingId)
         }
         if (result.message.isNotBlank()) {
             editor.putString(PREF_LAST_SYNC_STATUS, result.message)
         }
         editor.apply()
-        return changed
+        return SyncApplyResult(changed = changed, resetForNewSession = resetForNewSession)
+    }
+
+    /** Records that a reset was sent while a Steadlane booking is active, preventing a second reset later. */
+    fun markActiveBookingReset(context: Context) {
+        val prefs = context.getSharedPreferences(BridgeProtocol.PREFS, Context.MODE_PRIVATE)
+        val activeBookingId = prefs.getString(PREF_ACTIVE_BOOKING_ID, "").orEmpty().trim()
+        if (activeBookingId.isNotBlank()) {
+            prefs.edit().putString(PREF_LAST_RESET_BOOKING_ID, activeBookingId).apply()
+        }
     }
 
     fun publishShareLink(
@@ -246,14 +290,16 @@ internal object SteadlaneApiClient {
         if (relayOrigin.isBlank() || !relayOrigin.startsWith("https://")) return null
         val prefs = context.getSharedPreferences(BridgeProtocol.PREFS, Context.MODE_PRIVATE)
         var roomId = prefs.getString(PREF_SHARE_ROOM_ID, "").orEmpty()
-        var writeToken = prefs.getString(PREF_SHARE_WRITE_TOKEN, "").orEmpty()
+        var writeToken = SecureSecretStore.get(context, PREF_SHARE_WRITE_TOKEN).orEmpty()
         val storedBooking = prefs.getString(PREF_SHARE_BOOKING_ID, "").orEmpty()
         if (roomId.length != 43 || writeToken.length != 43 || (bookingId.isNotBlank() && storedBooking != bookingId)) {
-            roomId = randomToken()
-            writeToken = randomToken()
+            val newRoomId = randomToken()
+            val newWriteToken = randomToken()
+            if (!SecureSecretStore.put(context, PREF_SHARE_WRITE_TOKEN, newWriteToken)) return null
+            roomId = newRoomId
+            writeToken = newWriteToken
             prefs.edit()
                 .putString(PREF_SHARE_ROOM_ID, roomId)
-                .putString(PREF_SHARE_WRITE_TOKEN, writeToken)
                 .putString(PREF_SHARE_BOOKING_ID, bookingId)
                 .apply()
         }
@@ -283,10 +329,10 @@ internal object SteadlaneApiClient {
         val relayOrigin = BuildConfig.MUSIC_REMOTE_RELAY_URL.trim().trimEnd('/')
         val prefs = context.getSharedPreferences(BridgeProtocol.PREFS, Context.MODE_PRIVATE)
         val roomId = prefs.getString(PREF_SHARE_ROOM_ID, "").orEmpty()
-        val writeToken = prefs.getString(PREF_SHARE_WRITE_TOKEN, "").orEmpty()
+        val writeToken = SecureSecretStore.get(context, PREF_SHARE_WRITE_TOKEN).orEmpty()
+        SecureSecretStore.remove(context, PREF_SHARE_WRITE_TOKEN)
         prefs.edit()
             .remove(PREF_SHARE_ROOM_ID)
-            .remove(PREF_SHARE_WRITE_TOKEN)
             .remove(PREF_SHARE_BOOKING_ID)
             .apply()
         if (relayOrigin.isBlank() || roomId.length != 43 || writeToken.length != 43) return
@@ -301,10 +347,10 @@ internal object SteadlaneApiClient {
 
     private fun validAccessToken(context: Context): String? {
         val prefs = context.getSharedPreferences(BridgeProtocol.PREFS, Context.MODE_PRIVATE)
-        val access = prefs.getString(PREF_ACCESS_TOKEN, "").orEmpty()
+        val access = SecureSecretStore.get(context, PREF_ACCESS_TOKEN).orEmpty()
         val expiresAt = prefs.getLong(PREF_TOKEN_EXPIRES_AT_MS, 0L)
         if (access.isNotBlank() && System.currentTimeMillis() + 60_000L < expiresAt) return access
-        val refresh = prefs.getString(PREF_REFRESH_TOKEN, "").orEmpty()
+        val refresh = SecureSecretStore.get(context, PREF_REFRESH_TOKEN).orEmpty()
         if (refresh.isBlank()) return null
         val config = fetchPublicConfig(context) ?: return null
         val res = httpJson(
@@ -316,20 +362,21 @@ internal object SteadlaneApiClient {
         if (res.first !in 200..299) return null
         val email = prefs.getString(PREF_USER_EMAIL, "").orEmpty()
         val saved = saveAuthResponse(context, email, config, res.second)
-        return if (saved.ok) prefs.getString(PREF_ACCESS_TOKEN, "").orEmpty().takeIf(String::isNotBlank) else null
+        return if (saved.ok) SecureSecretStore.get(context, PREF_ACCESS_TOKEN).orEmpty().takeIf(String::isNotBlank) else null
     }
 
     private fun fetchPublicConfig(context: Context): PublicConfig? {
         val prefs = context.getSharedPreferences(BridgeProtocol.PREFS, Context.MODE_PRIVATE)
         val cachedUrl = prefs.getString(PREF_SUPABASE_URL, "").orEmpty()
-        val cachedKey = prefs.getString(PREF_SUPABASE_KEY, "").orEmpty()
+        val cachedKey = SecureSecretStore.get(context, PREF_SUPABASE_KEY).orEmpty()
         val res = httpJson("$STEADLANE_ORIGIN/api/config", "GET")
         if (res != null && res.first in 200..299) {
             val json = runCatching { JSONObject(res.second) }.getOrNull()
             val url = json?.optString("supabaseUrl").orEmpty()
             val key = json?.optString("supabasePublishableKey").orEmpty()
             if (url.startsWith("https://") && key.isNotBlank()) {
-                prefs.edit().putString(PREF_SUPABASE_URL, url).putString(PREF_SUPABASE_KEY, key).apply()
+                prefs.edit().putString(PREF_SUPABASE_URL, url).apply()
+                SecureSecretStore.put(context, PREF_SUPABASE_KEY, key)
                 return PublicConfig(url, key)
             }
         }
@@ -352,13 +399,17 @@ internal object SteadlaneApiClient {
         if (access.isBlank() || refresh.isBlank()) {
             return SignInResult(false, "Steadlane did not return a valid session token.")
         }
+        val keyStored = SecureSecretStore.put(context, PREF_SUPABASE_KEY, config.supabasePublishableKey)
+        val accessStored = keyStored && SecureSecretStore.put(context, PREF_ACCESS_TOKEN, access)
+        val refreshStored = accessStored && SecureSecretStore.put(context, PREF_REFRESH_TOKEN, refresh)
+        if (!refreshStored) {
+            SECURE_PREF_KEYS.forEach { key -> SecureSecretStore.remove(context, key) }
+            return SignInResult(false, "Ride Companion couldn't save the Steadlane sign-in securely on this phone.")
+        }
         context.getSharedPreferences(BridgeProtocol.PREFS, Context.MODE_PRIVATE).edit()
-            .putString(PREF_ACCESS_TOKEN, access)
-            .putString(PREF_REFRESH_TOKEN, refresh)
             .putLong(PREF_TOKEN_EXPIRES_AT_MS, System.currentTimeMillis() + expiresIn * 1000L)
             .putString(PREF_USER_EMAIL, email)
             .putString(PREF_SUPABASE_URL, config.supabaseUrl)
-            .putString(PREF_SUPABASE_KEY, config.supabasePublishableKey)
             .apply()
         return SignInResult(true, "Connected to Steadlane as $email.")
     }
@@ -403,4 +454,24 @@ internal object SteadlaneApiClient {
             connection.disconnect()
         }
     }.getOrNull()
+}
+
+/**
+ * Decides whether a Steadlane sync should clear the previous passenger session.
+ * The last-reset booking id prevents a second reset for the same finished booking.
+ */
+internal fun shouldResetPassengerSessionForSteadlaneSync(
+    resultActive: Boolean,
+    previousActive: Boolean,
+    previousBookingId: String,
+    newBookingId: String,
+    lastResetBookingId: String,
+): Boolean {
+    if (!previousActive) return false
+    val previous = previousBookingId.trim()
+    if (previous.isBlank()) return false
+    if (previous == lastResetBookingId.trim()) return false
+    if (!resultActive) return true
+    val next = newBookingId.trim()
+    return next.isNotBlank() && next != previous
 }

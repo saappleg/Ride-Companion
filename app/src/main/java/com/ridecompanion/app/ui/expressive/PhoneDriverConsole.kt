@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -55,7 +56,13 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.ridecompanion.app.DriverReadiness
 import com.ridecompanion.app.R
+import com.ridecompanion.app.ReadinessAction
+import com.ridecompanion.app.ReadinessItem
+import com.ridecompanion.app.ReadinessLevel
+import java.text.DateFormat
+import java.util.Date
 
 data class PhoneDriverConsoleState(
     val pairingCode: String,
@@ -82,6 +89,11 @@ data class PhoneDriverConsoleState(
     val steadlaneRideStatus: String = "",
     val steadlaneAccountConnected: Boolean = false,
     val steadlaneAccountEmail: String = "",
+    val readinessItems: List<ReadinessItem> = emptyList(),
+    val tabletBatteryLevel: Int? = null,
+    val tabletBatteryCharging: Boolean? = null,
+    val tabletBatteryUpdatedAtMs: Long = 0L,
+    val nextPassengerUndoSeconds: Int = 0,
 )
 
 data class PhoneDriverConsoleActions(
@@ -106,6 +118,8 @@ data class PhoneDriverConsoleActions(
     val onSignOutSteadlane: () -> Unit = {},
     val onShareCrashLog: () -> Unit = {},
     val onUpdateAction: () -> Unit = {},
+    val onReadinessAction: (ReadinessAction) -> Unit = {},
+    val onUndoNextPassenger: () -> Unit = {},
 )
 
 fun interface PhoneConsoleCopy {
@@ -145,8 +159,10 @@ fun PhoneDriverConsole(
                         state.resetStatus,
                         "Tap Next passenger after the rider exits to reset the tablet.",
                     ),
+                    undoSeconds = state.nextPassengerUndoSeconds,
                     copy = copy,
                     onClick = actions.onNextPassenger,
+                    onUndo = actions.onUndoNextPassenger,
                 )
                 FrostedGlassSurface(
                     modifier = Modifier.fillMaxWidth(),
@@ -213,6 +229,10 @@ private fun ColumnScope.OverviewPage(
         description = copy.text("Check the tablet connection and passenger alerts before each ride."),
     )
 
+    if (state.readinessItems.isNotEmpty()) {
+        ReadinessSection(state.readinessItems, copy, actions)
+    }
+
     StatusWell(
         label = copy.text("Phone bridge"),
         message = statusOrFallback(state.bridgeStatus, "The phone bridge has not been started yet."),
@@ -223,6 +243,7 @@ private fun ColumnScope.OverviewPage(
         message = statusOrFallback(state.tabletConnectionStatus, "Tablet connection has not been checked yet."),
         copy = copy,
     )
+    TabletBatteryWell(state, copy)
     RequestAlerts(state, copy, actions)
 
     ConsoleSection(
@@ -691,7 +712,7 @@ private fun ColumnScope.ProfilePage(
 
     ConsoleSection(
         title = copy.text("Local weather"),
-        description = copy.text("Refresh the weather summary sent to the passenger tablet."),
+        description = copy.text("Weather uses this phone's location automatically while the bridge is on. Refresh now to update the passenger tablet immediately."),
     ) {
         StatusWell(
             label = copy.text("Weather status"),
@@ -704,6 +725,11 @@ private fun ColumnScope.ProfilePage(
         ) {
             Text(copy.text("Refresh local weather"))
         }
+        Text(
+            copy.text("Forecast and current conditions update in the background with Open-Meteo."),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -722,11 +748,132 @@ private fun EditorRow(@DrawableRes icon: Int, label: String, edit: () -> Unit) {
 }
 
 @Composable
+private fun ReadinessSection(
+    items: List<ReadinessItem>,
+    copy: PhoneConsoleCopy,
+    actions: PhoneDriverConsoleActions,
+) {
+    ConsoleSection(
+        title = copy.text("Ready for a ride?"),
+        description = copy.text(DriverReadiness.summary(items)),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                items.forEachIndexed { index, item ->
+                    if (index > 0) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            copy.text(item.title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            copy.text(item.detail),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            copy.text(readinessLevelLabel(item.level)),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = readinessLevelColor(item.level),
+                        )
+                        if (item.action != ReadinessAction.NONE && item.actionLabel.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = { actions.onReadinessAction(item.action) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(copy.text(item.actionLabel))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun readinessLevelColor(level: ReadinessLevel): Color = when (level) {
+    ReadinessLevel.READY -> MaterialTheme.colorScheme.primary
+    ReadinessLevel.ATTENTION -> MaterialTheme.colorScheme.error
+    ReadinessLevel.OPTIONAL -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+private fun readinessLevelLabel(level: ReadinessLevel): String = when (level) {
+    ReadinessLevel.READY -> "Ready"
+    ReadinessLevel.ATTENTION -> "Needs attention"
+    ReadinessLevel.OPTIONAL -> "Optional"
+}
+
+@Composable
+private fun TabletBatteryWell(
+    state: PhoneDriverConsoleState,
+    copy: PhoneConsoleCopy,
+) {
+    val level = state.tabletBatteryLevel?.coerceIn(0, 100)
+    val charging = state.tabletBatteryCharging == true
+    val message = if (level == null) {
+        copy.text("Battery level is not available yet. Connect the tablet.")
+    } else {
+        buildString {
+            append(level)
+            append("% · ")
+            append(copy.text(if (charging) "Charging" else "Not charging"))
+            if (level <= 20 && !charging) {
+                append(". ")
+                append(copy.text("Plug in the tablet before it runs out."))
+            }
+            if (state.tabletBatteryUpdatedAtMs > 0L) {
+                append(" · ")
+                append(copy.text("Checked at"))
+                append(' ')
+                append(DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(state.tabletBatteryUpdatedAtMs)))
+            }
+        }
+    }
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                copy.text("Tablet battery"),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                message,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+    }
+}
+
+@Composable
 private fun NextPassengerAction(
     status: String,
+    undoSeconds: Int,
     copy: PhoneConsoleCopy,
     onClick: () -> Unit,
+    onUndo: () -> Unit,
 ) {
+    val showUndo = undoSeconds > 0
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -743,10 +890,13 @@ private fun NextPassengerAction(
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
             Button(
-                onClick = onClick,
+                onClick = if (showUndo) onUndo else onClick,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
             ) {
-                Text(copy.text("Next passenger · reset tablet"))
+                Text(
+                    if (showUndo) copy.text("Undo reset") + " (${undoSeconds}s)"
+                    else copy.text("Next passenger · reset tablet"),
+                )
             }
         }
     }

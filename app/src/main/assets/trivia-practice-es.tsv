@@ -1,0 +1,136 @@
+#ride-companion-trivia-v1
+es_math_7_mas_8	Matemáticas	¿Cuánto es 7 + 8?	15
+es_math_20_menos_6	Matemáticas	¿Cuánto es 20 - 6?	14
+es_math_6_por_9	Matemáticas	¿Cuánto es 6 × 9?	54
+es_math_48_entre_6	Matemáticas	¿Cuánto es 48 ÷ 6?	8
+es_math_mitad_36	Matemáticas	¿Cuál es la mitad de 36?	18
+es_math_docena	Matemáticas	¿Cuántas unidades hay en una docena?	12
+es_math_hexagono	Matemáticas	¿Cuántos lados tiene un hexágono?	6
+es_math_minutos_hora	Matemáticas	¿Cuántos minutos hay en una hora?	60
+es_math_dias_semana	Matemáticas	¿Cuántos días tiene una semana?	7
+es_math_meses_ano	Matemáticas	¿Cuántos meses tiene un año?	12
+es_math_angulo_recto	Matemáticas	¿Cuántos grados mide un ángulo recto?	90
+es_math_lados_triangulo	Matemáticas	¿Cuántos lados tiene un triángulo?	3
+es_math_lados_cuadrado	Matemáticas	¿Cuántos lados tiene un cuadrado?	4
+es_math_10_por_4	Matemáticas	¿Cuánto es 10 × 4?	40
+es_math_100_menos_25	Matemáticas	¿Cuánto es 100 - 25?	75
+es_math_5_por_5	Matemáticas	¿Cuánto es 5 × 5?	25
+es_math_tercio_9	Matemáticas	¿Cuál es un tercio de 9?	3
+es_math_12_por_2	Matemáticas	¿Cuánto es 12 × 2?	24
+es_sci_planeta_rojo	Ciencia	¿Qué planeta es conocido como el planeta rojo?	Marte
+es_sci_planeta_anillos	Ciencia	¿Qué planeta es famoso por sus anillos?	Saturno
+es_sci_sol_estrella	Ciencia	¿Qué tipo de astro es el Sol?	estrella
+es_sci_satelite_tierra	Ciencia	¿Cuál es el satélite natural de la Tierra?	Luna
+es_sci_gas_respirar	Ciencia	¿Qué gas necesitan las personas para vivir?	oxígeno
+es_sci_organo_corazon	Ciencia	¿Qué órgano bombea la sangre por el cuerpo?	corazón
+es_sci_huesos_adulto	Ciencia	¿Cuántos huesos tiene aproximadamente el cuerpo humano adulto?	206
+es_sci_agua_hervir	Ciencia	¿A cuántos grados Celsius hierve el agua al nivel del mar?	100
+es_sci_agua_congelar	Ciencia	¿A cuántos grados Celsius se congela el agua?	0
+es_sci_mamifero_grande	Ciencia	¿Cuál es el mamífero más grande del mundo?	ballena azul
+es_sci_ave_antartida	Ciencia	¿Qué ave grande no puede volar y vive en la Antártida?	pingüino
+es_sci_insecto_miel	Ciencia	¿Qué insecto produce la miel?	abeja
+es_sci_cria_rana	Ciencia	¿Cómo se llama la cría de la rana?	renacuajo
+es_sci_pulpo_corazones	Ciencia	¿Cuántos corazones tiene un pulpo?	3
+es_sci_pigmento_verde	Ciencia	¿Qué pigmento da el color verde a las plantas?	clorofila
+es_sci_iman	Ciencia	¿Qué objeto atrae al hierro?	imán
+es_sci_evaporacion	Ciencia	¿Cómo se llama el paso de agua líquida a vapor?	evaporación
+es_sci_planeta_grande	Ciencia	¿Cuál es el planeta más grande del sistema solar?	Júpiter
+es_sci_planeta_cerca	Ciencia	¿Cuál es el planeta más cercano al Sol?	Mercurio
+es_sci_galaxia	Ciencia	¿Cómo se llama la galaxia donde está la Tierra?	Vía Láctea
+es_sci_planetas_sistema	Ciencia	¿Cuántos planetas tiene el sistema solar?	8
+es_geo_capital_mexico	Geografía	¿Cuál es la capital de México?	Ciudad de México
+es_geo_capital_espana	Geografía	¿Cuál es la capital de España?	Madrid
+es_geo_capital_francia	Geografía	¿Cuál es la capital de Francia?	París
+es_geo_capital_italia	Geografía	¿Cuál es la capital de Italia?	Roma
+es_geo_capital_japon	Geografía	¿Cuál es la capital de Japón?	Tokio
+es_geo_capital_argentina	Geografía	¿Cuál es la capital de Argentina?	Buenos Aires
+es_geo_capital_colombia	Geografía	¿Cuál es la capital de Colombia?	Bogotá
+es_geo_capital_peru	Geografía	¿Cuál es la capital de Perú?	Lima
+es_geo_rio_amazonas	Geografía	¿Cuál es el río más caudaloso del mundo?	Amazonas
+es_geo_desierto_sahara	Geografía	¿Cuál es el desierto cálido más grande del mundo?	Sahara
+es_geo_oceano_pacifico	Geografía	¿Cuál es el océano más grande del mundo?	Pacífico
+es_geo_montana_everest	Geografía	¿Cuál es la montaña más alta del mundo?	Everest
+es_geo_continente_egipto	Geografía	¿En qué continente está Egipto?	África
+es_geo_pais_taj_mahal	Geografía	¿En qué país está el Taj Mahal?	India
+es_geo_pais_torre_eiffel	Geografía	¿En qué país está la Torre Eiffel?	Francia
+es_geo_estado_alaska	Geografía	¿Cuál es el estado más grande de Estados Unidos por superficie?	Alaska
+es_geo_cordillera_titicaca	Geografía	¿En qué cordillera está el lago Titicaca?	Andes
+es_geo_idioma_brasil	Geografía	¿Qué idioma se habla principalmente en Brasil?	portugués
+es_geo_rio_paris	Geografía	¿Qué río atraviesa París?	Sena
+es_geo_pais_machu_picchu	Geografía	¿En qué país está Machu Picchu?	Perú
+es_geo_isla_madagascar	Geografía	¿Cuál es la isla más grande de África?	Madagascar
+es_geo_mar_mediterraneo	Geografía	¿Qué mar separa Europa de África?	Mediterráneo
+es_len_sinonimo_rapido	Lengua	¿Cuál es un sinónimo de rápido?	veloz
+es_len_antonimo_frio	Lengua	¿Cuál es el antónimo de frío?	caliente
+es_len_plural_lapiz	Lengua	¿Cuál es el plural de lápiz?	lápices
+es_len_plural_flor	Lengua	¿Cuál es el plural de flor?	flores
+es_len_antonimo_alto	Lengua	¿Cuál es el antónimo de alto?	bajo
+es_len_primera_vocal	Lengua	¿Cuál es la primera vocal del alfabeto?	a
+es_len_vocales	Lengua	¿Cuántas vocales tiene el alfabeto español?	5
+es_len_tilde_cancion	Lengua	¿Lleva tilde la palabra canción?	sí
+es_len_plural_ciudad	Lengua	¿Cuál es el plural de ciudad?	ciudades
+es_len_sinonimo_casa	Lengua	¿Cuál es un sinónimo de casa?	hogar
+es_len_antonimo_dia	Lengua	¿Cuál es el antónimo de día?	noche
+es_len_antonimo_abierto	Lengua	¿Cuál es el antónimo de abierto?	cerrado
+es_len_plural_nacion	Lengua	¿Cuál es el plural de nación?	naciones
+es_len_antonimo_rapido	Lengua	¿Cuál es el antónimo de rápido?	lento
+es_len_silabas_casa	Lengua	¿Cuántas sílabas tiene la palabra casa?	2
+es_len_letra_final_sol	Lengua	¿Con qué letra termina la palabra sol?	l
+es_mus_teclas_piano	Música	¿Cuántas teclas tiene un piano moderno estándar?	88
+es_mus_cuerdas_violin	Música	¿Cuántas cuerdas tiene un violín?	4
+es_mus_cuerdas_guitarra	Música	¿Cuántas cuerdas tiene una guitarra clásica?	6
+es_mus_hey_jude	Música	¿Qué grupo británico grabó la canción Hey Jude?	Beatles
+es_mus_flauta_magica	Música	¿Cuál es el apellido del compositor de la ópera La flauta mágica?	Mozart
+es_mus_reggae	Música	¿Qué género musical nació en Jamaica?	reggae
+es_mus_flamenco	Música	¿Qué baile tradicional español se acompaña con palmas y guitarra?	flamenco
+es_mus_novena	Música	¿Cuál es el apellido del compositor sordo que escribió la Novena Sinfonía?	Beethoven
+es_art_mona_lisa_artista	Arte	¿Quién pintó la Mona Lisa?	Leonardo da Vinci
+es_art_mona_lisa_museo	Arte	¿En qué famoso museo de París se exhibe la Mona Lisa?	Louvre
+es_art_noche_estrellada	Arte	¿Cuál es el apellido del pintor de La noche estrellada?	Van Gogh
+es_art_guernica	Arte	¿Cuál es el apellido del pintor de Guernica?	Picasso
+es_art_azul_amarillo	Arte	¿Qué color se obtiene al mezclar azul y amarillo?	verde
+es_art_arcoiris	Arte	¿Cuántos colores tradicionales tiene el arcoíris?	7
+es_art_museo_prado	Arte	¿En qué país está el museo del Prado?	España
+es_art_david	Arte	¿Quién esculpió la escultura del David?	Miguel Ángel
+es_art_acuarela	Arte	¿Qué técnica de pintura usa pigmentos diluidos en agua sobre papel?	acuarela
+es_dep_futbol_jugadores	Deportes	¿Cuántos jugadores tiene un equipo de fútbol en el campo?	11
+es_dep_basquet_jugadores	Deportes	¿Cuántos jugadores tiene un equipo de baloncesto en la cancha?	5
+es_dep_voleibol_jugadores	Deportes	¿Cuántos jugadores tiene un equipo de voleibol en la cancha?	6
+es_dep_beisbol_jugadores	Deportes	¿Cuántos jugadores tiene un equipo de béisbol en el campo?	9
+es_dep_aros_olimpicos	Deportes	¿Cuántos aros tiene el símbolo olímpico?	5
+es_dep_olimpiadas_frecuencia	Deportes	¿Cada cuántos años se celebran los Juegos Olímpicos de verano?	4
+es_dep_futbol_duracion	Deportes	¿Cuántos minutos dura un partido reglamentario de fútbol?	90
+es_dep_triatlon	Deportes	¿Qué deporte combina natación, ciclismo y carrera a pie?	triatlón
+es_dep_mundial_2022	Deportes	¿Qué país ganó la Copa Mundial de Fútbol de 2022?	Argentina
+es_dep_tiro_libre	Deportes	¿Cuántos puntos vale un tiro libre encestado en baloncesto?	1
+es_dep_natacion	Deportes	¿Cómo se llama el deporte de nadar dentro de una piscina?	natación
+es_com_guacamole	Comida	¿Cuál es el ingrediente principal del guacamole?	aguacate
+es_com_pan_harina	Comida	¿De qué ingrediente principal se hace el pan?	harina
+es_com_vino	Comida	¿Qué bebida se obtiene al fermentar uvas?	vino
+es_com_leche_vaca	Comida	¿Qué alimento blanco se obtiene de la vaca?	leche
+es_com_pizza_italia	Comida	¿Qué país es famoso por la pizza?	Italia
+es_com_sushi_japon	Comida	¿Qué país es famoso por el sushi?	Japón
+es_com_hummus	Comida	¿Cuál es el ingrediente principal del hummus?	garbanzo
+es_com_queso	Comida	¿Qué alimento se hace con leche cuajada y puede ser fresco o madurado?	queso
+es_com_arroz_leche	Comida	¿Qué postre se hace con arroz, leche y azúcar?	arroz con leche
+es_com_zanahoria	Comida	¿Qué verdura naranja y alargada es común en ensaladas y sopas?	zanahoria
+es_com_azafran	Comida	¿Qué especia da el color amarillo característico a la paella?	azafrán
+es_com_tortillas_maiz	Comida	¿Qué cereal es la base de las tortillas mexicanas?	maíz
+es_com_te	Comida	¿Qué bebida caliente se prepara con hojas de la planta Camellia sinensis?	té
+es_his_piramides_egipto	Historia	¿En qué país están las pirámides de Guiza?	Egipto
+es_his_luna_apellido	Historia	¿Cuál es el apellido del primer astronauta en caminar sobre la Luna?	Armstrong
+es_his_ano_luna	Historia	¿En qué año llegó el ser humano a la Luna por primera vez?	1969
+es_his_machu_picchu	Historia	¿Qué civilización construyó Machu Picchu?	inca
+es_his_quijote_autor	Historia	¿Cuál es el apellido del autor de Don Quijote de la Mancha?	Cervantes
+es_his_romeo_autor	Historia	¿Cuál es el apellido del autor de Romeo y Julieta?	Shakespeare
+es_his_segunda_guerra	Historia	¿En qué año comenzó la Segunda Guerra Mundial?	1939
+es_his_estatua_libertad	Historia	¿Qué país regaló la Estatua de la Libertad a Estados Unidos?	Francia
+es_his_titanic	Historia	¿Qué barco se hundió en 1912 tras chocar con un iceberg?	Titanic
+es_his_relatividad	Historia	¿Cuál es el apellido del científico que formuló la teoría de la relatividad?	Einstein
+es_his_primer_presidente	Historia	¿Cuál es el apellido del primer presidente de Estados Unidos?	Washington
+es_his_independencia_ciudad	Historia	¿En qué ciudad se firmó la Declaración de Independencia de Estados Unidos?	Filadelfia
+es_gen_baraja	General	¿Cuántas cartas tiene una baraja estándar sin comodines?	52
+es_gen_bisiesto	General	¿Cuántos días tiene un año bisiesto?	366
+es_gen_semaforo	General	¿Cuántos colores tiene un semáforo de tráfico?	3
+es_gen_dedos_mano	General	¿Cuántos dedos tiene una mano humana?	5
+es_gen_febrero	General	¿Cuántos días tiene febrero en un año no bisiesto?	28

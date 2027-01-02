@@ -88,9 +88,17 @@ class ReleaseUpdateApplication : Application() {
         mainHandler.post { showPendingInstallIfNeeded(manual) }
     }
 
+    /** Rechecks a deferred automatic update after the tablet resets between rides. */
+    internal fun onRideEnded() {
+        mainHandler.post { showPendingInstallIfNeeded(manual = false) }
+    }
+
     private fun showPendingInstallIfNeeded(manual: Boolean) {
         val activity = foregroundActivity as? MainActivity ?: return
         if (activity.isFinishing || activity.isDestroyed) return
+        // Keep the ready notification, but do not cover the ride screen or restart
+        // the app mid-trip. Manual install requests still open immediately.
+        if (!manual && RideSessionGuard.isRideActive(this)) return
         val pending = ReleaseUpdater.pendingApk(this, null) ?: return
         if (!ReleaseUpdater.claimInstallPrompt(this, pending.second, manual)) return
         val updateIntent = UpdateInstallActivity.intent(this, pending.first, pending.second, autoInstall = true)

@@ -17,10 +17,13 @@ object BridgeProtocol {
     const val EXTRA_BITCHORD_MEDIA_ID = "mediaId"
     const val EXTRA_BITCHORD_LYRICS_JSON = "lyricsJson"
     const val ACTION_RESET_TABLET = "com.ridecompanion.app.action.RESET_TABLET"
+    const val ACTION_UNDO_RESET_TABLET = "com.ridecompanion.app.action.UNDO_RESET_TABLET"
+    const val ACTION_STEADLANE_RESET_TABLET = "com.ridecompanion.app.action.STEADLANE_RESET_TABLET"
     const val ACTION_RESET_STATUS = "com.ridecompanion.app.action.RESET_STATUS"
     const val ACTION_RIDE_END_DETECTED = "com.ridecompanion.app.action.RIDE_END_DETECTED"
     const val ACTION_RETURN_TO_LAUNCHER = "com.ridecompanion.app.action.RETURN_TO_LAUNCHER"
     const val EXTRA_RESET_STATUS = "reset_status"
+    const val EXTRA_UNDO_SECONDS = "undo_seconds"
 
     private const val BINARY_TRANSFER_START_VERSION: Byte = 0x02
 

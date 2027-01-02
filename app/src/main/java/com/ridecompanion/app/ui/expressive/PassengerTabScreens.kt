@@ -60,6 +60,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -127,6 +128,22 @@ data class PassengerWeatherUi(
     val refreshedLabel: String = "",
     val providerCredit: String = "",
     val disclaimer: String = "",
+    val hourly: List<PassengerWeatherHourUi> = emptyList(),
+    val forecast: List<PassengerWeatherForecastDay> = emptyList(),
+)
+
+data class PassengerWeatherHourUi(
+    val timeLabel: String,
+    val condition: String,
+    val temperature: String,
+    val rain: String = "",
+)
+
+data class PassengerWeatherForecastDay(
+    val dayLabel: String,
+    val condition: String,
+    val highLow: String,
+    val rain: String = "",
 )
 
 data class PassengerHomeActions(
@@ -248,6 +265,8 @@ data class PassengerWeatherDetail(
     val updatedLabel: String,
     val providerCredit: String,
     val disclaimer: String,
+    val hourly: List<PassengerWeatherHourUi> = emptyList(),
+    val forecast: List<PassengerWeatherForecastDay> = emptyList(),
 )
 
 data class PassengerDisplayUiState(
@@ -568,6 +587,7 @@ fun PassengerHomeScreen(
                     val current = listOf(weather.area, weather.conditions, weather.temperature).filter(String::isNotBlank).joinToString(" · ")
                     Text(current.ifBlank { copy.text("Weather isn't available right now.") }, style = MaterialTheme.typography.titleMedium)
                     weather.tip.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
+                    WeatherForecastList(weather.hourly, weather.forecast, copy)
                     weather.refreshedLabel.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     weather.providerCredit.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     weather.disclaimer.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -1149,6 +1169,7 @@ fun PassengerInfoScreen(
                 InfoSection(title = copy.text("Local weather")) {
                     Text(listOf(weather.area, weather.summary, weather.temperature).filter(String::isNotBlank).joinToString(" · "), style = MaterialTheme.typography.titleLarge)
                     weather.tip.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
+                    WeatherForecastList(weather.hourly, weather.forecast, copy)
                     Text(weather.updatedLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(weather.providerCredit, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(weather.disclaimer, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1250,6 +1271,124 @@ private fun InfoSection(title: String? = null, content: @Composable ColumnScope.
             title?.let { Text(it, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() }) }
             content()
         }
+    }
+}
+
+private enum class WeatherForecastMode { DAILY, WEEKLY }
+
+@Composable
+private fun WeatherForecastList(
+    hourly: List<PassengerWeatherHourUi>,
+    forecast: List<PassengerWeatherForecastDay>,
+    copy: PassengerScreenCopy,
+    modifier: Modifier = Modifier,
+) {
+    if (hourly.isEmpty() && forecast.isEmpty()) return
+    var mode by rememberSaveable { mutableStateOf(WeatherForecastMode.WEEKLY) }
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        HorizontalDivider()
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilterChip(
+                selected = mode == WeatherForecastMode.DAILY,
+                onClick = { mode = WeatherForecastMode.DAILY },
+                label = { Text(copy.text("Daily")) },
+                modifier = Modifier.heightIn(min = 48.dp),
+            )
+            FilterChip(
+                selected = mode == WeatherForecastMode.WEEKLY,
+                onClick = { mode = WeatherForecastMode.WEEKLY },
+                label = { Text(copy.text("Weekly")) },
+                modifier = Modifier.heightIn(min = 48.dp),
+            )
+        }
+        Text(
+            copy.text(if (mode == WeatherForecastMode.DAILY) "Next 7 hours" else "Weekly forecast"),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.semantics { heading() },
+        )
+        if (mode == WeatherForecastMode.DAILY) {
+            if (hourly.isEmpty()) {
+                Text(
+                    copy.text("Hourly forecast isn't available right now."),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                hourly.forEachIndexed { index, hour ->
+                    if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    WeatherForecastRow(
+                        label = hour.timeLabel,
+                        condition = hour.condition,
+                        rain = hour.rain,
+                        value = hour.temperature,
+                    )
+                }
+            }
+        } else {
+            if (forecast.isEmpty()) {
+                Text(
+                    copy.text("Daily forecast isn't available right now."),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                forecast.forEachIndexed { index, day ->
+                    if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    WeatherForecastRow(
+                        label = day.dayLabel,
+                        condition = day.condition,
+                        rain = day.rain,
+                        value = day.highLow,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeatherForecastRow(
+    label: String,
+    condition: String,
+    rain: String,
+    value: String,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                label,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val detail = listOf(condition, rain).filter(String::isNotBlank).joinToString(" · ")
+            if (detail.isNotBlank()) {
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Text(
+            value,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

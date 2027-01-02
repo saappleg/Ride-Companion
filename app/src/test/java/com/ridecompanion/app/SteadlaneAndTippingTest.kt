@@ -59,4 +59,75 @@ class SteadlaneAndTippingTest {
         assertEquals(0.5f, SteadlaneRideSupport.computeProgress(1000L, 20, 601_000L), 0.01f)
         assertEquals(0.96f, SteadlaneRideSupport.computeProgress(1000L, 10, 1_200_000L), 0.01f)
     }
+
+    @Test fun resetsPassengerSessionWhenBookingEnds() {
+        assertTrue(shouldResetPassengerSessionForSteadlaneSync(
+            resultActive = false,
+            previousActive = true,
+            previousBookingId = "ride-a",
+            newBookingId = "",
+            lastResetBookingId = "",
+        ))
+    }
+
+    @Test fun resetsPassengerSessionWhenActiveBookingChanges() {
+        assertTrue(shouldResetPassengerSessionForSteadlaneSync(
+            resultActive = true,
+            previousActive = true,
+            previousBookingId = "ride-a",
+            newBookingId = "ride-b",
+            lastResetBookingId = "",
+        ))
+    }
+
+    @Test fun keepsPassengerSessionForSameOrFirstBooking() {
+        assertFalse(shouldResetPassengerSessionForSteadlaneSync(
+            resultActive = true,
+            previousActive = true,
+            previousBookingId = "ride-a",
+            newBookingId = "ride-a",
+            lastResetBookingId = "",
+        ))
+        assertFalse(shouldResetPassengerSessionForSteadlaneSync(
+            resultActive = true,
+            previousActive = false,
+            previousBookingId = "",
+            newBookingId = "ride-a",
+            lastResetBookingId = "",
+        ))
+    }
+
+    @Test fun doesNotResetPassengerSessionTwiceForSameBooking() {
+        assertFalse(shouldResetPassengerSessionForSteadlaneSync(
+            resultActive = false,
+            previousActive = true,
+            previousBookingId = "ride-a",
+            newBookingId = "",
+            lastResetBookingId = "ride-a",
+        ))
+        assertFalse(shouldResetPassengerSessionForSteadlaneSync(
+            resultActive = true,
+            previousActive = true,
+            previousBookingId = "ride-a",
+            newBookingId = "ride-b",
+            lastResetBookingId = " ride-a ",
+        ))
+    }
+
+    @Test fun ignoresBlankBookingIdsForPassengerReset() {
+        assertFalse(shouldResetPassengerSessionForSteadlaneSync(
+            resultActive = false,
+            previousActive = true,
+            previousBookingId = "",
+            newBookingId = "",
+            lastResetBookingId = "",
+        ))
+        assertFalse(shouldResetPassengerSessionForSteadlaneSync(
+            resultActive = true,
+            previousActive = true,
+            previousBookingId = "ride-a",
+            newBookingId = "  ",
+            lastResetBookingId = "",
+        ))
+    }
 }

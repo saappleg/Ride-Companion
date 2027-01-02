@@ -344,7 +344,11 @@ class PixelBridgeService : Service() {
     private var nextRequestNotificationId = REQUEST_NOTIFICATION_ID
     private var pendingTabletResetId: String? = null
     private var pendingTabletResetAutomatic = false
+    private var pendingTabletResetFromSteadlane = false
+    private var pendingTabletResetPreserveName = false
     private var pendingTabletResetNameRevision: Long? = null
+    private var manualResetCountdownRunnable: Runnable? = null
+    private var manualResetSeconds = 0
     private var nativeSearchUnavailableUntilMs = 0L
     private var bridgeStartInProgress = false
     private var bridgeRetryRequired = true
@@ -387,21 +391,29 @@ class PixelBridgeService : Service() {
         if (commandId != null) {
             pendingTabletResetId = null
             val wasAutomatic = pendingTabletResetAutomatic
+            val wasSteadlane = pendingTabletResetFromSteadlane
             pendingTabletResetAutomatic = false
+            pendingTabletResetFromSteadlane = false
+            pendingTabletResetPreserveName = false
             pendingTabletResetNameRevision = null
             removeQueuedDriverCommand(commandId)
             val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
-            if (wasAutomatic && prefs.getBoolean("auto_reset_enabled", false)) {
+            if (wasAutomatic && !wasSteadlane && prefs.getBoolean("auto_reset_enabled", false)) {
                 prefs.edit().putBoolean("auto_reset_pending", true).apply()
                 publishPixelDriverStatus("Ride-end reset was not confirmed. Check the tablet; use Next passenger if it did not reset.")
             } else {
-                publishPixelDriverStatus("Tablet reset was not confirmed. Check the tablet connection.")
+                prefs.edit().putBoolean("auto_reset_pending", false).remove("auto_reset_pending_at_ms").apply()
+                publishPixelDriverStatus(
+                    if (wasSteadlane) "Steadlane ride changed, but the tablet did not reset. Tap Next passenger if needed."
+                    else "Tablet reset was not confirmed. Check the tablet connection.",
+                )
             }
             publishPlayback()
+            (applicationContext as? ReleaseUpdateApplication)?.onRideEnded()
         }
     }
     private val passengerInfoKeys = setOf(
-        "driver_display_name", "driver_note", "driver_favorite", "weather_area", "weather_summary", "weather_tip", "weather_updated_at",
+        "driver_display_name", "driver_note", "driver_favorite", "weather_area", "weather_summary", "weather_tip", "weather_forecast", "weather_hourly", "weather_updated_at",
         "current_rider_name",
         "driver_hometown", "driver_favorite_food", "driver_hobby", "driver_favorite_team", "driver_ask_about", "driver_tip_goal",
         "driver_tip_venmo", "driver_tip_cashapp", "driver_tip_zelle", "driver_tip_paypal", "driver_tip_other",
@@ -436,12 +448,30 @@ class PixelBridgeService : Service() {
                     )
                     val result = SteadlaneApiClient.fetchActiveRide(this@PixelBridgeService, previous)
                     if (result != null && !destroyed) {
-                        val changed = SteadlaneApiClient.applySyncResult(this@PixelBridgeService, result, previous.active)
-                        if (changed) handler.post { publishPassengerInfo() }
+                        val applied = SteadlaneApiClient.applySyncResultWithEvents(this@PixelBridgeService, result, previous.active)
+                        if (applied.changed) handler.post { publishPassengerInfo() }
+                        if (applied.resetForNewSession) handler.post {
+                            requestTabletReset(automatic = true, fromSteadlane = true)
+                        }
                     }
                 }
             }
             if (!destroyed) handler.postDelayed(this, 10_000L)
+        }
+    }
+    private val weatherExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+        Thread(task, "RideCompanion-Weather").apply {
+            priority = Thread.MIN_PRIORITY
+            isDaemon = true
+        }
+    }
+    @Volatile private var weatherRefreshInFlight = false
+    @Volatile private var lastWeatherAttemptAtMs = 0L
+    private val weatherPollRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (destroyed) return
+            maybeAutoRefreshWeather()
+            if (!destroyed) handler.postDelayed(this, WEATHER_POLL_INTERVAL_MS)
         }
     }
 
@@ -464,8 +494,10 @@ class PixelBridgeService : Service() {
         CrashLog.install(this)
         AutoLog.install(this)
         AutoLog.log("app", "phone service start ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})")
+        running = true
         ensurePairingCode()
         getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(passengerInfoPrefsListener)
+        handler.post(weatherPollRunnable)
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, bridgeNotification())
         ContextCompat.registerReceiver(
@@ -672,19 +704,28 @@ class PixelBridgeService : Service() {
             resetIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val undoIntent = Intent(this, PixelBridgeService::class.java).setAction(BridgeProtocol.ACTION_UNDO_RESET_TABLET)
+        val undoPendingIntent = PendingIntent.getService(
+            this,
+            UNDO_RESET_ACTION_REQUEST_CODE,
+            undoIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(riderName?.let { "Current passenger · $it" } ?: "Ride Companion bridge")
             .setContentText(status)
             .addAction(setRiderNameAction)
-            .addAction(android.R.drawable.ic_menu_revert, "Next passenger", resetPendingIntent)
-            // Always request a Live Update so the driver can set a passenger
-            // name from the notification even before any name exists.
             .setRequestPromotedOngoing(true)
             .setShortCriticalText("RIDE")
             .setOngoing(true)
             .setSilent(true)
-            .build()
+        if (manualResetSeconds > 0) {
+            builder.addAction(android.R.drawable.ic_menu_revert, "Undo reset", undoPendingIntent)
+        } else {
+            builder.addAction(android.R.drawable.ic_menu_revert, "Next passenger", resetPendingIntent)
+        }
+        return builder.build()
     }
 
     private fun tabletConnectionNotification(connected: Boolean, text: String): Notification {
@@ -722,6 +763,7 @@ class PixelBridgeService : Service() {
         }
         getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
             .putString(PREF_TABLET_CONNECTION_STATUS, text)
+            .putBoolean(PREF_TABLET_CONNECTED, bluetooth || internet)
             .apply()
         getSystemService(NotificationManager::class.java).notify(
             TABLET_CONNECTION_NOTIFICATION_ID,
@@ -796,6 +838,7 @@ class PixelBridgeService : Service() {
     }
 
     private fun handleRiderNameAck(command: JSONObject) {
+        recordPeerVersionFromCommand(command)
         // Profile, weather and reconnect snapshots also include a name revision.
         // Only a matching reset command result can confirm passenger cleanup.
         val acknowledgedRevision = command.optLong("riderNameRevision", -1L)
@@ -804,6 +847,45 @@ class PixelBridgeService : Service() {
         if (acknowledgedRevision != prefs.getLong(PREF_RIDER_NAME_REVISION, 0L)) return
         pendingNameConfirmation = null
         if (pendingTabletResetId == null) publishRiderNameStatus("Tablet confirmed the passenger name is ready.")
+    }
+
+    private fun recordPeerVersionFromCommand(command: JSONObject) {
+        val before = AppVersionHandshake.readPeerVersion(this)
+        AppVersionHandshake.storePeerVersion(
+            this,
+            command.optString(AppVersionHandshake.KEY_APP_VERSION_NAME),
+            command.optInt(AppVersionHandshake.KEY_APP_VERSION_CODE, 0),
+        )
+        if (AppVersionHandshake.readPeerVersion(this) != before) {
+            sendBroadcast(Intent(ACTION_TABLET_STATUS).setPackage(packageName))
+        }
+    }
+
+    private fun handleTabletStatus(command: JSONObject) {
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val level = command.optInt("batteryLevel", -1)
+        val charging = command.optBoolean("batteryCharging")
+        val before = AppVersionHandshake.readPeerVersion(this)
+        AppVersionHandshake.storePeerVersion(
+            this,
+            command.optString(AppVersionHandshake.KEY_APP_VERSION_NAME),
+            command.optInt(AppVersionHandshake.KEY_APP_VERSION_CODE, 0),
+        )
+        val versionChanged = AppVersionHandshake.readPeerVersion(this) != before
+        if (level in 0..100 || versionChanged) {
+            val editor = prefs.edit()
+            if (level in 0..100) {
+                editor.putInt(PREF_TABLET_BATTERY_LEVEL, level)
+                    .putBoolean(PREF_TABLET_BATTERY_CHARGING, charging)
+                    .putLong(PREF_TABLET_BATTERY_UPDATED_AT_MS, System.currentTimeMillis())
+            }
+            editor.apply()
+            AutoLog.log(
+                "battery",
+                "tablet level=${if (level in 0..100) "$level%" else "unknown"} charging=$charging",
+            )
+            sendBroadcast(Intent(ACTION_TABLET_STATUS).setPackage(packageName))
+        }
     }
 
     private fun handleTabletCrashLog(command: JSONObject) {
@@ -830,13 +912,63 @@ class PixelBridgeService : Service() {
         sendBroadcast(Intent(ACTION_MUSIC_QR_UPDATED).setPackage(packageName))
     }
 
-    private fun publishPixelDriverStatus(status: String) {
+    private fun publishPixelDriverStatus(status: String, undoSeconds: Int = manualResetSeconds) {
         getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit().putString("tablet_reset_status", status).apply()
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, bridgeNotification(status))
         sendBroadcast(Intent(BridgeProtocol.ACTION_RESET_STATUS)
             .setPackage(packageName)
-            .putExtra(BridgeProtocol.EXTRA_RESET_STATUS, status))
+            .putExtra(BridgeProtocol.EXTRA_RESET_STATUS, status)
+            .putExtra(BridgeProtocol.EXTRA_UNDO_SECONDS, undoSeconds))
     }
+
+    private fun scheduleManualTabletReset() {
+        cancelManualResetCountdown()
+        manualResetSeconds = MANUAL_RESET_UNDO_SECONDS
+        AutoLog.log("reset", "manual undo window seconds=$manualResetSeconds")
+        val tick = object : Runnable {
+            override fun run() {
+                if (destroyed) return
+                manualResetSeconds -= 1
+                if (manualResetSeconds > 0) {
+                    publishPixelDriverStatus(manualResetUndoStatus(manualResetSeconds), manualResetSeconds)
+                    handler.postDelayed(this, 1_000L)
+                } else {
+                    manualResetCountdownRunnable = null
+                    manualResetSeconds = 0
+                    AutoLog.log("reset", "manual undo window expired")
+                    endSteadlaneRideForManualReset()
+                    requestTabletReset()
+                }
+            }
+        }
+        manualResetCountdownRunnable = tick
+        publishPixelDriverStatus(manualResetUndoStatus(manualResetSeconds), manualResetSeconds)
+        handler.postDelayed(tick, 1_000L)
+    }
+
+    private fun cancelManualResetCountdown(): Boolean {
+        val runnable = manualResetCountdownRunnable ?: return false
+        handler.removeCallbacks(runnable)
+        manualResetCountdownRunnable = null
+        manualResetSeconds = 0
+        return true
+    }
+
+    private fun undoManualTabletReset() {
+        if (!cancelManualResetCountdown()) return
+        AutoLog.log("reset", "manual reset undone")
+        publishPixelDriverStatus("Next-passenger reset cancelled. The passenger session was not changed.", undoSeconds = 0)
+    }
+
+    private fun endSteadlaneRideForManualReset() {
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        SteadlaneApiClient.revokeShareLinkAsync(applicationContext)
+        prefs.edit().remove(SteadlaneRideSupport.PREF_STEADLANE_RIDE).apply()
+        sendBroadcast(Intent(ACTION_MANUAL_RESET_COMMITTED).setPackage(packageName))
+    }
+
+    private fun manualResetUndoStatus(seconds: Int): String =
+        "Resetting the tablet in $seconds second${if (seconds == 1) "" else "s"}. Tap Undo to cancel."
 
     private fun publishPixelBridgeStatus(status: String) {
         getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit().putString("pixel_bridge_status", status).apply()
@@ -846,19 +978,24 @@ class PixelBridgeService : Service() {
             .putExtra(EXTRA_BRIDGE_STATUS, status))
     }
 
-    private fun requestTabletReset(automatic: Boolean = false) {
+    private fun requestTabletReset(automatic: Boolean = false, fromSteadlane: Boolean = false) {
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
-        if (automatic && !prefs.getBoolean("auto_reset_enabled", false)) return
+        if (automatic && !fromSteadlane && !prefs.getBoolean("auto_reset_enabled", false)) return
+        if (automatic || fromSteadlane) cancelManualResetCountdown()
         pendingNameConfirmation = null
         if (pendingTabletResetId != null) {
             AutoLog.log("reset", "request skipped: already waiting id=${pendingTabletResetId?.take(8)}")
-            if (automatic) prefs.edit().putBoolean("auto_reset_pending", true).apply()
+            if (automatic && !fromSteadlane) prefs.edit().putBoolean("auto_reset_pending", true).apply()
             publishPixelDriverStatus("A tablet reset is already waiting for confirmation.")
             return
         }
         if (!hasConnectedTablet()) {
             AutoLog.log("reset", "request skipped: no tablet connected automatic=$automatic")
-            if (automatic) {
+            if (fromSteadlane) {
+                prefs.edit().putBoolean("auto_reset_pending", false).remove("auto_reset_pending_at_ms").apply()
+                publishPixelDriverStatus("Steadlane ride changed, but the tablet is not connected. Use Next passenger after it reconnects.")
+                (applicationContext as? ReleaseUpdateApplication)?.onRideEnded()
+            } else if (automatic) {
                 prefs.edit().putBoolean("auto_reset_pending", true).apply()
                 publishPixelDriverStatus("Ride end detected while tablet was offline. Confirm the rider exited, then tap Next passenger after reconnecting.")
             } else {
@@ -867,14 +1004,25 @@ class PixelBridgeService : Service() {
             return
         }
         val commandId = System.currentTimeMillis().toString()
-        AutoLog.log("reset", "send id=${commandId.take(8)} automatic=$automatic ble=${subscribers.size} net=${internetBridge?.isTabletConnected() == true}")
+        AutoLog.log("reset", "send id=${commandId.take(8)} automatic=$automatic steadlane=$fromSteadlane ble=${subscribers.size} net=${internetBridge?.isTabletConnected() == true}")
         pendingTabletResetId = commandId
         pendingTabletResetAutomatic = automatic
+        pendingTabletResetFromSteadlane = fromSteadlane
+        pendingTabletResetPreserveName = fromSteadlane && SteadlaneRideSupport.decodeJson(
+            prefs.getString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, "").orEmpty(),
+        ).active
         pendingTabletResetNameRevision = prefs.getLong(PREF_RIDER_NAME_REVISION, 0L)
+        if (!fromSteadlane) SteadlaneApiClient.markActiveBookingReset(this)
         // Keep the in-flight reset marker durable for recovery, but never replay it
         // after a disconnect: the queued event may belong to a later passenger.
         if (automatic) prefs.edit().putBoolean("auto_reset_pending", true).apply()
-        publishPixelDriverStatus(if (automatic) "Ride end detected. Resetting the tablet…" else "Sending next-passenger reset to the tablet…")
+        publishPixelDriverStatus(
+            when {
+                fromSteadlane -> "Steadlane ride changed. Resetting the tablet…"
+                automatic -> "Ride end detected. Resetting the tablet…"
+                else -> "Sending next-passenger reset to the tablet…"
+            },
+        )
         val resetCommand = JSONObject()
             .put("kind", "driverCommand")
             .put("action", "resetForNextPassenger")
@@ -894,11 +1042,15 @@ class PixelBridgeService : Service() {
         handler.removeCallbacks(tabletResetTimeout)
         pendingTabletResetId = null
         val wasAutomatic = pendingTabletResetAutomatic
+        val wasSteadlane = pendingTabletResetFromSteadlane
+        val preserveName = pendingTabletResetPreserveName
         pendingTabletResetAutomatic = false
+        pendingTabletResetFromSteadlane = false
+        pendingTabletResetPreserveName = false
         val resetNameRevision = pendingTabletResetNameRevision
         pendingTabletResetNameRevision = null
         val succeeded = command.optBoolean("succeeded")
-        AutoLog.log("reset", "result id=${command.optString("commandId").take(8)} succeeded=$succeeded automatic=$wasAutomatic")
+        AutoLog.log("reset", "result id=${command.optString("commandId").take(8)} succeeded=$succeeded automatic=$wasAutomatic steadlane=$wasSteadlane")
         if (succeeded) {
             val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
             val riderNameChangedDuringReset = resetNameRevision != null &&
@@ -906,32 +1058,39 @@ class PixelBridgeService : Service() {
             val editor = prefs.edit()
                 .putBoolean("auto_reset_pending", false)
                 .remove("auto_reset_pending_at_ms")
-            if (resetNameRevision != null && prefs.getLong(PREF_RIDER_NAME_REVISION, 0L) == resetNameRevision) {
+            if (!preserveName && resetNameRevision != null && prefs.getLong(PREF_RIDER_NAME_REVISION, 0L) == resetNameRevision) {
                 editor.putLong(PREF_RIDER_NAME_REVISION, nextRiderNameRevision(resetNameRevision))
                     .remove(PREF_CURRENT_RIDER_NAME)
                     .remove(PREF_LEGACY_MANUAL_RIDER_NAME)
             }
             editor.apply()
-            if (riderNameChangedDuringReset) publishPassengerInfo()
+            if (riderNameChangedDuringReset || preserveName) publishPassengerInfo()
             val manager = getSystemService(NotificationManager::class.java)
             for (id in REQUEST_NOTIFICATION_ID until nextRequestNotificationId) manager.cancel(id)
             publishPixelDriverStatus(
                 when {
+                    preserveName -> "Tablet reset for the new Steadlane ride."
                     riderNameChangedDuringReset -> "Tablet reset confirmed. Sending the newer passenger name to the tablet."
                     wasAutomatic -> "Ride ended. Tablet reset and ready for the next passenger."
                     else -> "Tablet reset. Ready for the next passenger."
                 },
             )
             publishPlayback()
+            (applicationContext as? ReleaseUpdateApplication)?.onRideEnded()
         } else {
             val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
-            if (wasAutomatic && prefs.getBoolean("auto_reset_enabled", false)) {
+            if (wasAutomatic && !wasSteadlane && prefs.getBoolean("auto_reset_enabled", false)) {
                 prefs.edit().putBoolean("auto_reset_pending", true).apply()
                 publishPixelDriverStatus("Tablet did not confirm the ride-end reset. Confirm the rider exited, then tap Next passenger if needed.")
             } else {
-                publishPixelDriverStatus("Tablet did not reset. Try again. If it keeps failing, share the crash log from the Connect tab.")
+                prefs.edit().putBoolean("auto_reset_pending", false).remove("auto_reset_pending_at_ms").apply()
+                publishPixelDriverStatus(
+                    if (wasSteadlane) "Steadlane ride changed, but the tablet did not reset. Tap Next passenger if needed."
+                    else "Tablet did not reset. Try again. If it keeps failing, share the crash log from the Connect tab.",
+                )
             }
             publishPlayback()
+            (applicationContext as? ReleaseUpdateApplication)?.onRideEnded()
         }
     }
 
@@ -1352,12 +1511,13 @@ class PixelBridgeService : Service() {
                     handler.postDelayed(::publishPlayback, REQUEST_RESULT_HOLD_MS)
                 }
                 "driverCommandResult" -> handleTabletResetResult(command)
-                "riderNameAck" -> handleRiderNameAck(command)
+                "riderNameAck" -> if (authorizedSender) handleRiderNameAck(command)
+                "tabletStatus" -> if (authorizedSender) handleTabletStatus(command)
                 "crashLog" -> if (authorizedSender) handleTabletCrashLog(command)
                 "autoLog" -> if (authorizedSender) handleTabletAutoLog(command)
                 "musicQr" -> if (authorizedSender) handleMusicQr(command)
             }
-            if (action != "riderRequest" && action != "driverCommandResult" && action != "riderNameAck" && action != "karaokeSubscribe" && action != "crashLog" && action != "autoLog" && action != "musicQr") {
+            if (action != "riderRequest" && action != "driverCommandResult" && action != "riderNameAck" && action != "tabletStatus" && action != "karaokeSubscribe" && action != "crashLog" && action != "autoLog" && action != "musicQr") {
                 handler.postDelayed(::publishCurrentPlayback, 250)
             }
         } catch (error: Exception) {
@@ -2417,12 +2577,87 @@ class PixelBridgeService : Service() {
 
     private fun currentStateBytes() = lastCatalogState.toString().toByteArray(StandardCharsets.UTF_8)
 
+    private fun maybeAutoRefreshWeather() {
+        if (destroyed || weatherRefreshInFlight) return
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val autoLocation = prefs.getBoolean("weather_auto_location", true)
+        val city = prefs.getString("weather_city", "").orEmpty().trim()
+        val latitude = prefs.getString("weather_latitude", "").orEmpty().toDoubleOrNull()
+        val longitude = prefs.getString("weather_longitude", "").orEmpty().toDoubleOrNull()
+        val hasCoordinates = latitude != null && longitude != null &&
+            WeatherLocationResolver.isValidCoordinates(latitude, longitude)
+        if (!autoLocation && city.isBlank()) return
+        if (autoLocation && !hasCoordinates && city.isBlank()) return
+        val providerFresh = prefs.getString("weather_provider", "") == WeatherClient.PROVIDER_ID
+        val hourlyMissing = prefs.getString("weather_hourly", "").orEmpty().isBlank()
+        if (providerFresh && !hourlyMissing && !WeatherClient.shouldAutoRefresh(prefs.getLong("weather_updated_at", 0L))) return
+        val now = System.currentTimeMillis()
+        if (lastWeatherAttemptAtMs > 0L && now >= lastWeatherAttemptAtMs &&
+            now - lastWeatherAttemptAtMs < WEATHER_RETRY_DELAY_MS
+        ) return
+        lastWeatherAttemptAtMs = now
+        weatherRefreshInFlight = true
+        try {
+            weatherExecutor.execute {
+                try {
+                    if (destroyed) return@execute
+                    val apiKey = SecureSecretStore.get(this, "open_meteo_api_key").orEmpty().trim()
+                    val current = when {
+                        autoLocation && hasCoordinates -> WeatherClient.forecastForCoordinates(
+                            latitude!!,
+                            longitude!!,
+                            prefs.getString("weather_location_area", "").orEmpty(),
+                            apiKey,
+                        )
+                        city.isNotBlank() -> WeatherClient.forecastForCity(city, apiKey)
+                        else -> return@execute
+                    }
+                    if (destroyed) return@execute
+                    val area = current.optString("area")
+                    val summary = current.optString("summary")
+                    val tip = current.optString("tip")
+                    val updatedAt = current.optLong("updatedAt", System.currentTimeMillis())
+                    val forecastJson = WeatherClient.encodeForecast(current.optJSONArray("forecast"))
+                    val hourlyJson = WeatherClient.encodeHourly(current.optJSONArray("hourly"))
+                    prefs.edit()
+                        .putString("weather_area", area)
+                        .putString("weather_summary", summary)
+                        .putString("weather_tip", tip)
+                        .putString("weather_forecast", forecastJson)
+                        .putString("weather_hourly", hourlyJson)
+                        .putString("weather_provider", WeatherClient.PROVIDER_ID)
+                        .putLong("weather_updated_at", updatedAt)
+                        .apply()
+                    AutoLog.log(
+                        "weather",
+                        "auto refresh ok days=${WeatherClient.parseForecastDays(forecastJson).size} hours=${WeatherClient.parseForecastHours(hourlyJson).size}",
+                    )
+                } catch (error: Exception) {
+                    AutoLog.logThrottled(
+                        "weather-auto-fail",
+                        "weather",
+                        "auto refresh failed: ${error.message ?: error::class.java.simpleName}",
+                    )
+                } finally {
+                    weatherRefreshInFlight = false
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            weatherRefreshInFlight = false
+        }
+    }
+
     private fun currentPassengerInfoBytes(): ByteArray {
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
         val weatherUpdatedAt = prefs.getLong("weather_updated_at", 0L)
-        val weatherFresh = WeatherClient.isCurrentConditionsFresh(weatherUpdatedAt)
+        val weatherFresh = prefs.getString("weather_provider", "") == WeatherClient.PROVIDER_ID &&
+            WeatherClient.isCurrentConditionsFresh(weatherUpdatedAt)
+        val weatherForecast = if (weatherFresh) prefs.getString("weather_forecast", "").orEmpty().take(MAX_WEATHER_FORECAST_CHARS) else ""
+        val weatherHourly = if (weatherFresh) prefs.getString("weather_hourly", "").orEmpty().take(MAX_WEATHER_FORECAST_CHARS) else ""
         val json = JSONObject()
             .put("kind", "passengerInfo")
+            .put(AppVersionHandshake.KEY_APP_VERSION_NAME, BuildConfig.VERSION_NAME)
+            .put(AppVersionHandshake.KEY_APP_VERSION_CODE, BuildConfig.VERSION_CODE)
             .put("riderName", PassengerName.normalizeFirstName(
                 prefs.getString("current_rider_name", "").orEmpty(),
             ).orEmpty())
@@ -2445,11 +2680,13 @@ class PixelBridgeService : Service() {
             .put("weatherArea", if (weatherFresh) prefs.getString("weather_area", "").orEmpty().take(48) else "")
             .put("weatherSummary", if (weatherFresh) prefs.getString("weather_summary", "").orEmpty().take(60) else "")
             .put("weatherTip", if (weatherFresh) prefs.getString("weather_tip", "").orEmpty().take(90) else "")
+            .put("weatherForecast", weatherForecast)
+            .put("weatherHourly", weatherHourly)
             .put("weatherUpdatedAt", if (weatherFresh) weatherUpdatedAt else 0L)
         return boundedNotificationBytes(
             json,
             listOf(
-                "weatherTip", "weatherSummary", "weatherArea", "weatherUpdatedAt", "driverNote", "driverFavorite", "driverName",
+                "weatherHourly", "weatherForecast", "weatherTip", "weatherSummary", "weatherArea", "weatherUpdatedAt", "driverNote", "driverFavorite", "driverName",
                 "driver_tip_goal", "driver_tip_other", "driver_tip_paypal", "driver_tip_zelle", "driver_tip_cashapp", "driver_tip_venmo",
                 "driver_ask_about", "driver_favorite_team", "driver_favorite_food", "driver_hobby", "driver_hometown",
                 "steadlaneRide",
@@ -3717,12 +3954,17 @@ class PixelBridgeService : Service() {
             BridgeProtocol.ACTION_RESET_TABLET -> {
                 internetBridge?.reconnectNow()
                 try {
-                    requestTabletReset()
+                    scheduleManualTabletReset()
                 } catch (error: Exception) {
                     Log.e(TAG, "Couldn't start the next-passenger reset", error)
                     CrashLog.record(this, "Couldn't start the next-passenger reset on the phone", error)
                     runCatching { publishPixelDriverStatus("The next-passenger reset couldn't start. Tap Next passenger again.") }
                 }
+            }
+            BridgeProtocol.ACTION_UNDO_RESET_TABLET -> undoManualTabletReset()
+            BridgeProtocol.ACTION_STEADLANE_RESET_TABLET -> {
+                internetBridge?.reconnectNow()
+                requestTabletReset(automatic = true, fromSteadlane = true)
             }
             ACTION_SET_RIDER_NAME -> {
                 if (bridgeRetryRequired && !bridgeStartInProgress) startBluetoothBridge()
@@ -3754,9 +3996,22 @@ class PixelBridgeService : Service() {
 
     override fun onDestroy() {
         destroyed = true
+        running = false
+        val disconnectText = "Not connected to the tablet. Looking for it now."
+        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
+            .putString(PREF_TABLET_CONNECTION_STATUS, disconnectText)
+            .putBoolean(PREF_TABLET_CONNECTED, false)
+            .apply()
+        sendBroadcast(
+            Intent(ACTION_TABLET_CONNECTION)
+                .setPackage(packageName)
+                .putExtra(EXTRA_TABLET_CONNECTION_STATUS, disconnectText),
+        )
         getSystemService(NotificationManager::class.java).cancel(TABLET_CONNECTION_NOTIFICATION_ID)
         internetBridge?.close()
         internetBridge = null
+        handler.removeCallbacks(weatherPollRunnable)
+        weatherExecutor.shutdownNow()
         handler.removeCallbacks(steadlanePollRunnable)
         steadlaneExecutor.shutdownNow()
         karaokeSubscribers.clear()
@@ -3805,6 +4060,8 @@ class PixelBridgeService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        @Volatile private var running = false
+        fun isRunning(): Boolean = running
         const val ACTION_BRIDGE_STATUS = "com.ridecompanion.app.action.BRIDGE_STATUS"
         const val EXTRA_BRIDGE_STATUS = "bridge_status"
         const val ACTION_RIDER_NAME_UPDATED = "com.ridecompanion.app.action.RIDER_NAME_UPDATED"
@@ -3814,6 +4071,12 @@ class PixelBridgeService : Service() {
         const val PREF_TABLET_CONNECTION_STATUS = "tablet_connection_status"
         const val ACTION_CRASH_LOG_UPDATED = "com.ridecompanion.app.action.CRASH_LOG_UPDATED"
         const val ACTION_MUSIC_QR_UPDATED = "com.ridecompanion.app.action.MUSIC_QR_UPDATED"
+        const val ACTION_TABLET_STATUS = "com.ridecompanion.app.action.TABLET_STATUS"
+        const val ACTION_MANUAL_RESET_COMMITTED = "com.ridecompanion.app.action.MANUAL_RESET_COMMITTED"
+        const val PREF_TABLET_CONNECTED = "tablet_connected"
+        const val PREF_TABLET_BATTERY_LEVEL = "tablet_battery_level"
+        const val PREF_TABLET_BATTERY_CHARGING = "tablet_battery_charging"
+        const val PREF_TABLET_BATTERY_UPDATED_AT_MS = "tablet_battery_updated_at_ms"
         const val PREF_PHONE_MUSIC_QR_LINK = "phone_music_qr_link"
         const val PREF_PHONE_MUSIC_QR_EXPIRES_AT_MS = "phone_music_qr_expires_at_ms"
         const val ACTION_EDIT_RIDER_NAME = "com.ridecompanion.app.action.EDIT_RIDER_NAME"
@@ -3840,6 +4103,8 @@ class PixelBridgeService : Service() {
         private const val TABLET_CONNECTION_NOTIFICATION_ID = 700
         private const val REQUEST_NOTIFICATION_ID = 702
         private const val RESET_ACTION_REQUEST_CODE = 712
+        private const val UNDO_RESET_ACTION_REQUEST_CODE = 715
+        private const val MANUAL_RESET_UNDO_SECONDS = 5
         private const val TABLET_CONNECTION_ACTION_REQUEST_CODE = 714
         private const val REQUEST_RESULT_HOLD_MS = 1_500L
         private const val NATIVE_SEARCH_TIMEOUT_MS = 5_000L
@@ -3848,6 +4113,9 @@ class PixelBridgeService : Service() {
         private const val TABLET_RESET_TIMEOUT_MS = 6_000L
         private const val TABLET_RESET_COMMAND_TTL_MS = 5_000L
         private const val AUTO_RESET_PENDING_MAX_AGE_MS = 5 * 60_000L
+        private const val WEATHER_POLL_INTERVAL_MS = 60_000L
+        private const val WEATHER_RETRY_DELAY_MS = 5 * 60_000L
+        private const val MAX_WEATHER_FORECAST_CHARS = 2_000
         private const val NATIVE_SEARCH_RETRY_AFTER_MS = 5_000L
         private const val PASSENGER_INFO_DELAY_MS = 220L
         private const val PAGE_SIZE = 4

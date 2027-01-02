@@ -574,9 +574,17 @@ object PassengerStrings {
         "Add a favorite spot" to "Agrega un lugar favorito",
         "Local favorite" to "Lugar local favorito",
         "Local weather" to "Clima local",
-        "Local weather · WeatherAPI.com" to "Clima local · WeatherAPI.com",
-        "Weather will appear after the driver adds a city and WeatherAPI.com key on the phone." to "El clima aparecerá cuando el conductor agregue una ciudad y una clave de WeatherAPI.com en el teléfono.",
-        "Weather data by WeatherAPI.com" to "Datos del clima de WeatherAPI.com",
+        "Local weather · Open-Meteo.com" to "Clima local · Open-Meteo.com",
+        "Weather will appear after the driver turns on weather on the phone." to "El clima aparecerá cuando el conductor active el clima en el teléfono.",
+        "Weather data by Open-Meteo.com" to "Datos del clima de Open-Meteo.com",
+        "Weather is shown on the tablet. The phone can use its location automatically with Open-Meteo; no API key is needed for personal use." to "El clima se muestra en la tableta. El teléfono puede usar su ubicación automáticamente con Open-Meteo; no se necesita una clave para uso personal.",
+        "Weather city (optional)" to "Ciudad del clima (opcional)",
+        "Leave blank to use this phone's location automatically. Enter a city to override it, such as Cincinnati, OH." to "Déjalo en blanco para usar la ubicación de este teléfono automáticamente. Escribe una ciudad para cambiarla, por ejemplo Cincinnati, OH.",
+        "Open-Meteo customer API key (optional)" to "Clave de cliente de Open-Meteo (opcional)",
+        "Only needed for commercial use. The free Open-Meteo API needs no key for non-commercial use. The key stays on this phone." to "Solo se necesita para uso comercial. La API gratuita de Open-Meteo no necesita clave para uso no comercial. La clave permanece en este teléfono.",
+        "Uses phone location automatically" to "Usa la ubicación del teléfono automáticamente",
+        "Open-Meteo customer key saved on phone" to "Clave de cliente de Open-Meteo guardada en el teléfono",
+        "Choose a section to update. Longer profile fields allow up to 1,000 characters. Any weather key you add stays on this phone." to "Elige una sección para actualizar. Los campos largos permiten hasta 1,000 caracteres. Cualquier clave del clima que agregues permanece en este teléfono.",
         "Weather information displayed here is provided for general informational purposes only. Forecasts and conditions are probabilistic and may not be accurate for your specific location or time. This data should not be used as the sole basis for decisions involving personal safety, aviation, marine navigation, emergency planning, or other safety-critical activities. Always consult official meteorological services and relevant authorities for decisions where accuracy is critical." to "La información meteorológica que se muestra aquí es solo para fines informativos generales. Los pronósticos y las condiciones son probabilísticos y pueden no ser precisos para tu ubicación u horario. Estos datos no deben ser la única base para decisiones sobre seguridad personal, aviación, navegación marítima, planificación de emergencias u otras actividades críticas para la seguridad. Para decisiones en las que la precisión sea importante, consulta siempre los servicios meteorológicos oficiales y las autoridades pertinentes.",
         "No weather note right now." to "No hay avisos del clima por ahora.",
         "Rain is nearby—an umbrella may help." to "Se acerca la lluvia; un paraguas puede ayudar.",
@@ -901,8 +909,13 @@ object PassengerStrings {
         "Allow Nearby devices, then tap Next passenger again." to "Permite el acceso a dispositivos cercanos y vuelve a tocar Próximo pasajero.",
         "Sending next-passenger reset to the tablet…" to "Enviando a la tableta el restablecimiento para el próximo pasajero…",
         "Could not reach the phone bridge. Start it and try again." to "No se pudo conectar con el puente del teléfono. Inícialo e inténtalo de nuevo.",
-        "Set a weather city in the passenger-facing profile first." to "Primero agrega una ciudad del clima en el perfil para pasajeros.",
-        "Add a free WeatherAPI.com API key in the passenger-facing profile to enable weather." to "Agrega una clave gratuita de WeatherAPI.com en el perfil para pasajeros para activar el clima.",
+        "Current location" to "Ubicación actual",
+        "Weather city not set" to "Ciudad del clima no configurada",
+        "Enter a weather city or clear it to use this phone's location automatically." to "Escribe una ciudad del clima o déjalo vacío para usar la ubicación de este teléfono automáticamente.",
+        "Allow location access so weather can follow this phone automatically." to "Permite el acceso a la ubicación para que el clima siga a este teléfono automáticamente.",
+        "Location permission wasn't granted. Allow location for automatic weather, or enter a city in the weather profile." to "No se concedió el permiso de ubicación. Permite la ubicación para el clima automático o escribe una ciudad en el perfil del clima.",
+        "Finding your location for weather…" to "Buscando tu ubicación para el clima…",
+        "Location isn't available. Turn on Location and try again, or enter a city in the weather profile." to "La ubicación no está disponible. Activa Ubicación e inténtalo de nuevo, o escribe una ciudad en el perfil del clima.",
         "Request alerts remain off. The bridge and BitChord controls are unaffected." to "Las alertas de solicitudes siguen desactivadas. El puente y los controles de BitChord no se ven afectados.",
         "Passenger request alerts are available." to "Las alertas de solicitudes de pasajeros están disponibles.",
         "Passenger request alerts are off. The bridge and BitChord controls can still run." to "Las alertas de solicitudes de pasajeros están desactivadas. El puente y los controles de BitChord pueden seguir funcionando.",
@@ -930,11 +943,140 @@ object PassengerStrings {
         "Install update" to "Instalar actualización",
         "Update status" to "Estado de la actualización",
         "Tap Check for update to look for a new version." to "Toca Buscar actualización para buscar una versión nueva.",
+        "The phone bridge is running." to "El puente del teléfono está activo.",
+        "The phone bridge is off. Start it before pickup." to "El puente del teléfono está apagado. Inícialo antes de recoger al pasajero.",
+        "Start bridge" to "Iniciar puente",
+        "Nearby devices" to "Dispositivos cercanos",
+        "Bluetooth access is allowed." to "El acceso a Bluetooth está permitido.",
+        "Allow Nearby devices so the phone can find the tablet." to "Permite Dispositivos cercanos para que el teléfono encuentre la tableta.",
+        "Allow access" to "Permitir acceso",
+        "Request alerts" to "Alertas de solicitudes",
+        "Comfort requests can reach this phone." to "Las solicitudes de comodidad pueden llegar a este teléfono.",
+        "Allow request notifications so passenger requests reach you." to "Permite las notificaciones de solicitudes para recibir las solicitudes de los pasajeros.",
+        "Allow alerts" to "Permitir alertas",
+        "The tablet is connected to this phone." to "La tableta está conectada a este teléfono.",
+        "The tablet is not connected. Keep both apps open and retry the connection." to "La tableta no está conectada. Mantén abiertas ambas aplicaciones y reintenta la conexión.",
+        "Retry connection" to "Reintentar conexión",
+        "App versions" to "Versiones de la aplicación",
+        "Connect the tablet to compare app versions." to "Conecta la tableta para comparar las versiones de la aplicación.",
+        "Check for updates" to "Buscar actualizaciones",
+        "Background battery" to "Batería en segundo plano",
+        "Android allows the bridge to run in the background." to "Android permite que el puente funcione en segundo plano.",
+        "Android may pause the bridge in the background. Set Battery usage to Unrestricted." to "Android puede pausar el puente en segundo plano. Configura el uso de batería como Sin restricciones.",
+        "Open battery settings" to "Abrir ajustes de batería",
+        "On. Adds artwork sync and optional ride-end reset." to "Activado. Añade la sincronización de portadas y el restablecimiento opcional al finalizar el viaje.",
+        "Off. Optional for artwork sync and ride-end reset." to "Desactivado. Es opcional para la sincronización de portadas y el restablecimiento al finalizar el viaje.",
+        "Enable access" to "Activar acceso",
+        "On. The passenger name and ride controls stay at the top of Android." to "Activado. El nombre del pasajero y los controles del viaje permanecen en la parte superior de Android.",
+        "Off. The regular ongoing notification still works." to "Desactivado. La notificación fija normal sigue funcionando.",
+        "Open settings" to "Abrir ajustes",
+        "Tablet battery" to "Batería de la tableta",
+        "Tablet battery is" to "La batería de la tableta está en",
+        "Ready for a ride?" to "¿Listo para un viaje?",
+        "Ready" to "Listo",
+        "Needs attention" to "Requiere atención",
+        "Optional" to "Opcional",
+        "Phone and tablet app versions match." to "Las versiones de la aplicación del teléfono y la tableta coinciden.",
+        "App update" to "Actualización de la aplicación",
+        "Version" to "Versión",
+        "All required checks pass. Ready for pickup." to "Todas las comprobaciones necesarias pasaron. Listo para recoger al pasajero.",
+        "1 item needs attention before pickup." to "1 elemento requiere atención antes de recoger al pasajero.",
+        "No readiness checks are available yet." to "Todavía no hay comprobaciones de preparación disponibles.",
+        "Battery level is not available yet. Connect the tablet." to "El nivel de batería aún no está disponible. Conecta la tableta.",
+        "Charging" to "Cargando",
+        "Not charging" to "Sin cargar",
+        "Plug in the tablet before it runs out." to "Conecta la tableta antes de que se agote la batería.",
+        "Checked at" to "Comprobado a las",
+        "Undo reset" to "Deshacer restablecimiento",
+        "Tablet reset for the new Steadlane ride." to "Tableta restablecida para el nuevo viaje de Steadlane.",
+        "Steadlane ride changed. Resetting the tablet…" to "El viaje de Steadlane cambió. Restableciendo la tableta…",
+        "Steadlane ride changed, but the tablet is not connected. Use Next passenger after it reconnects." to "El viaje de Steadlane cambió, pero la tableta no está conectada. Usa Próximo pasajero cuando se reconecte.",
+        "Steadlane ride changed, but the tablet did not reset. Tap Next passenger if needed." to "El viaje de Steadlane cambió, pero la tableta no se restableció. Toca Próximo pasajero si es necesario.",
+        "Next-passenger reset cancelled. The passenger session was not changed." to "Se canceló el restablecimiento para el próximo pasajero. La sesión del pasajero no cambió.",
+        "Preparing the next-passenger reset…" to "Preparando el restablecimiento para el próximo pasajero…",
+        "Couldn't save the weather key securely. Try again." to "No se pudo guardar la clave del clima de forma segura. Inténtalo de nuevo.",
+        "Could not undo the reset. Tap Next passenger again if needed." to "No se pudo deshacer el restablecimiento. Toca Próximo pasajero de nuevo si es necesario.",
+        "Android couldn't open battery settings. Open Settings → Apps → Ride Companion → Battery and choose Unrestricted." to "Android no pudo abrir los ajustes de batería. Abre Ajustes → Apps → Ride Companion → Batería y elige Sin restricciones.",
+        "Steadlane ride changed, but the reset could not start. Tap Next passenger." to "El viaje de Steadlane cambió, pero no se pudo iniciar el restablecimiento. Toca Próximo pasajero.",
+        "Weather uses this phone's location automatically while the bridge is on. Refresh now to update the passenger tablet immediately." to "El clima usa la ubicación de este teléfono automáticamente mientras el puente está activo. Actualiza ahora para enviar los cambios al tablet de inmediato.",
+        "Forecast and current conditions update in the background with Open-Meteo." to "El pronóstico y las condiciones actuales se actualizan en segundo plano con Open-Meteo.",
+        "Daily" to "Diario",
+        "Weekly" to "Semanal",
+        "Next 7 hours" to "Próximas 7 horas",
+        "Weekly forecast" to "Pronóstico semanal",
+        "Hourly forecast isn't available right now." to "El pronóstico por hora no está disponible por ahora.",
+        "Daily forecast isn't available right now." to "El pronóstico diario no está disponible por ahora.",
+        "Today" to "Hoy",
+        "Tomorrow" to "Mañana",
+        "High" to "Máx.",
+        "Low" to "Mín.",
+        "Updated automatically" to "Se actualiza automáticamente",
+        "Mon" to "Lun",
+        "Tue" to "Mar",
+        "Wed" to "Mié",
+        "Thu" to "Jue",
+        "Fri" to "Vie",
+        "Sat" to "Sáb",
+        "Sun" to "Dom",
+        "Tap anywhere for snow" to "Toca en cualquier lugar para que nieve",
+        "Tap anywhere for fireworks" to "Toca en cualquier lugar para lanzar fuegos artificiales",
+        "Tap anywhere for hearts" to "Toca en cualquier lugar para lanzar corazones",
+        "Tap anywhere for shamrocks" to "Toca en cualquier lugar para lanzar tréboles",
+        "Tap anywhere for leaves" to "Toca en cualquier lugar para lanzar hojas",
+        "Tap anywhere for bats" to "Toca en cualquier lugar para lanzar murciélagos",
+        "Tap anywhere for autumn leaves" to "Toca en cualquier lugar para lanzar hojas de otoño",
     )
 
     fun translate(context: Context, value: String): String {
         val language = context.getSharedPreferences(BridgeProtocol.PREFS, Context.MODE_PRIVATE)
             .getString("passenger_language", "en")
-        return if (language == "es") spanish[value] ?: value else value
+        if (language != "es") return value
+        spanish[value]?.let { return it }
+        return dynamicSpanish(value)
+    }
+
+    private fun dynamicSpanish(value: String): String {
+        Regex("^Happy New Year (\\d{4})$").matchEntire(value)?.let {
+            return "¡Feliz Año Nuevo ${it.groupValues[1]}!"
+        }
+        Regex("^Refreshing weather for (.+)…$").matchEntire(value)?.let {
+            return "Actualizando el clima para ${it.groupValues[1]}…"
+        }
+        Regex("^Weather unavailable: (.+)$").matchEntire(value)?.let {
+            return "Clima no disponible: ${it.groupValues[1]}"
+        }
+        Regex("^Phone and tablet match on (.+)\\.$").matchEntire(value)?.let {
+            return "El teléfono y la tableta coinciden en ${it.groupValues[1]}."
+        }
+        Regex("^Update the tablet to (.+?)\\. It is running (.+)\\.$").matchEntire(value)?.let {
+            return "Actualiza la tableta a ${it.groupValues[1]}. Tiene la versión ${it.groupValues[2]}."
+        }
+        Regex("^Update the phone to (.+?)\\. It is running (.+)\\.$").matchEntire(value)?.let {
+            return "Actualiza el teléfono a ${it.groupValues[1]}. Tiene la versión ${it.groupValues[2]}."
+        }
+        Regex("^Phone and tablet app versions differ \\((.+)\\)\\. Update both devices to the same version\\.$").matchEntire(value)?.let {
+            return "Las versiones de la aplicación del teléfono y la tableta son distintas (${it.groupValues[1]}). Actualiza ambos dispositivos a la misma versión."
+        }
+        Regex("^Version (.+) is ready\\. Install it after the ride\\.$").matchEntire(value)?.let {
+            return "La versión ${it.groupValues[1]} está lista. Instálala después del viaje."
+        }
+        Regex("^(\\d+) items need attention before pickup\\.$").matchEntire(value)?.let {
+            return "${it.groupValues[1]} elementos necesitan atención antes de recoger al pasajero."
+        }
+        Regex("^Tablet battery is (\\d+)% and not charging\\. Plug it in before it runs out\\.$").matchEntire(value)?.let {
+            return "La batería de la tableta está al ${it.groupValues[1]}% y no se está cargando. Conéctala antes de que se agote."
+        }
+        Regex("^Tablet battery is (\\d+)% and charging\\.$").matchEntire(value)?.let {
+            return "La batería de la tableta está al ${it.groupValues[1]}% y se está cargando."
+        }
+        Regex("^Tablet battery is (\\d+)% and not charging\\.$").matchEntire(value)?.let {
+            return "La batería de la tableta está al ${it.groupValues[1]}% y no se está cargando."
+        }
+        Regex("^Resetting the tablet in (\\d+) seconds?\\. Tap Undo to cancel\\.$").matchEntire(value)?.let {
+            val seconds = it.groupValues[1]
+            val unit = if (seconds == "1") "segundo" else "segundos"
+            return "Restableciendo la tableta en $seconds $unit. Toca Deshacer para cancelar."
+        }
+        return value
     }
 }

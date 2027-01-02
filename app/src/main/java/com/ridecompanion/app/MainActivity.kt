@@ -120,7 +120,10 @@ import com.ridecompanion.app.ui.expressive.PassengerSteadlaneRideUi
 import com.ridecompanion.app.ui.expressive.PassengerSteadlaneScreen
 import com.ridecompanion.app.ui.expressive.PassengerTab
 import com.ridecompanion.app.ui.expressive.PassengerTipOption
+import com.ridecompanion.app.ui.expressive.HolidayEffectsOverlay
 import com.ridecompanion.app.ui.expressive.PassengerWeatherDetail
+import com.ridecompanion.app.ui.expressive.PassengerWeatherForecastDay
+import com.ridecompanion.app.ui.expressive.PassengerWeatherHourUi
 import com.ridecompanion.app.ui.expressive.PassengerWeatherUi
 import com.ridecompanion.app.ui.expressive.PassengerWelcomeOverlay
 import com.ridecompanion.app.ui.expressive.PassengerWifiScreen
@@ -355,6 +358,13 @@ class MainActivity : ComponentActivity() {
     private var karaokeSnapshot by mutableStateOf(KaraokeSnapshot())
     private var karaokeOverlayView: ComposeView? = null
     private var welcomeOverlayView: ComposeView? = null
+    private var holidayEffectView: ComposeView? = null
+    private val holidayEffectState = mutableStateOf<HolidayEffect?>(null)
+    private val holidayGreetingState = mutableStateOf<String?>(null)
+    private val holidayHintState = mutableStateOf("")
+    private val holidayTapState = mutableStateOf<HolidayTap?>(null)
+    private var holidayTapSequence = 0L
+    private var lastHolidayTapAtMs = 0L
     private var welcomeRiderName = ""
     private var guestWifiAvailable = false
     private var currentTrackArtwork = ""
@@ -442,6 +452,9 @@ class MainActivity : ComponentActivity() {
     private var weatherAreaValue = ""
     private var weatherSummaryValue = ""
     private var weatherTipValue = ""
+    private var weatherForecastDays: List<WeatherForecastDay> = emptyList()
+    private var weatherForecastHours: List<WeatherForecastHour> = emptyList()
+    @Volatile private var localWeatherRefreshInFlight = false
     private val phoneConsoleState = mutableStateOf(
         PhoneDriverConsoleState(
             pairingCode = "",
@@ -457,6 +470,11 @@ class MainActivity : ComponentActivity() {
     )
     private val weatherExpiryHandler = Handler(Looper.getMainLooper())
     private val weatherExpiryCheck = Runnable { expirePassengerWeatherIfNeeded() }
+    private val weatherPrefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+        if (!isTablet && key in setOf("weather_area", "weather_summary", "weather_tip", "weather_updated_at", "weather_forecast", "weather_hourly", "weather_provider", "weather_city", "weather_auto_location")) {
+            phoneConsoleState.value = phoneConsoleState.value.copy(weatherStatus = phoneWeatherStatusText(prefs))
+        }
+    }
     private var driverProfileValues = mapOf(
         "driver_hometown" to "",
         "driver_favorite_food" to "",
@@ -474,6 +492,8 @@ class MainActivity : ComponentActivity() {
     private var pixelResetReceiverRegistered = false
     private var pendingBridgeStartAfterPermissions = false
     private var pendingAutoResetEnable = false
+    private var tabletBatteryLevel: Int? = null
+    private var tabletBatteryCharging: Boolean? = null
     private var notificationAccessSettingsPending = false
     private var liveUpdatePromotionSettingsUnavailable = false
     private val profileImageExecutor = Executors.newSingleThreadExecutor()
@@ -516,19 +536,23 @@ class MainActivity : ComponentActivity() {
         override fun onReceive(context: android.content.Context?, intent: Intent?) {
             when (intent?.action) {
                 BridgeProtocol.ACTION_RESET_STATUS -> {
+                    val undoSeconds = intent.getIntExtra(BridgeProtocol.EXTRA_UNDO_SECONDS, 0).coerceIn(0, 60)
                     phoneConsoleState.value = phoneConsoleState.value.copy(
                         resetStatus = intent.getStringExtra(BridgeProtocol.EXTRA_RESET_STATUS).orEmpty(),
                         currentRiderName = PassengerName.normalizeFirstName(
                             getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
                                 .getString("current_rider_name", "").orEmpty(),
                         ).orEmpty(),
+                        nextPassengerUndoSeconds = undoSeconds,
                     )
+                    refreshReadinessUi()
                 }
                 PixelBridgeService.ACTION_BRIDGE_STATUS -> {
                     val status = intent.getStringExtra(PixelBridgeService.EXTRA_BRIDGE_STATUS).orEmpty()
                     phoneConsoleState.value = phoneConsoleState.value.copy(
                         bridgeStatus = normalizeLegacyDeviceCopy(status),
                     )
+                    refreshReadinessUi()
                 }
                 PixelBridgeService.ACTION_RIDER_NAME_UPDATED -> {
                     val riderName = PassengerName.normalizeFirstName(
@@ -540,10 +564,36 @@ class MainActivity : ComponentActivity() {
                     phoneConsoleState.value = phoneConsoleState.value.copy(
                         tabletConnectionStatus = intent.getStringExtra(PixelBridgeService.EXTRA_TABLET_CONNECTION_STATUS).orEmpty(),
                     )
+                    refreshReadinessUi()
+                }
+                PixelBridgeService.ACTION_TABLET_STATUS -> {
+                    updateTabletBatteryUi()
+                    refreshReadinessUi()
+                }
+                PixelBridgeService.ACTION_MANUAL_RESET_COMMITTED -> {
+                    updateSteadlaneRideUi()
+                    updateCurrentRiderNameUi()
+                    refreshReadinessUi()
                 }
                 PixelBridgeService.ACTION_CRASH_LOG_UPDATED -> updateCrashLogUi()
                 PixelBridgeService.ACTION_MUSIC_QR_UPDATED -> updatePhoneMusicQrUi()
             }
+        }
+    }
+    private var tabletBatteryReceiverRegistered = false
+    private val tabletBatteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (!isTablet || intent?.action != Intent.ACTION_BATTERY_CHANGED) return
+            val level = intent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100)
+            val percent = if (level >= 0 && scale > 0) (level * 100 / scale).coerceIn(0, 100) else null
+            val status = intent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
+            val charging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == android.os.BatteryManager.BATTERY_STATUS_FULL
+            val changed = percent != tabletBatteryLevel || charging != tabletBatteryCharging
+            tabletBatteryLevel = percent
+            tabletBatteryCharging = charging
+            if (changed) sendTabletStatus()
         }
     }
     private val weatherExecutor = Executors.newSingleThreadExecutor()
@@ -575,6 +625,11 @@ class MainActivity : ComponentActivity() {
             "app",
             "${if (isTablet) "tablet" else "phone app"} start ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
         )
+        migrateLegacySecrets()
+        if (!isTablet) {
+            getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+                .registerOnSharedPreferenceChangeListener(weatherPrefsListener)
+        }
         if (isTablet && loadAdUris().isNotEmpty()) auditSelectedAdMedia()
         onBackPressedDispatcher.addCallback(this, phoneTabletPreviewBackCallback)
         onBackPressedDispatcher.addCallback(this, karaokeBackCallback)
@@ -748,6 +803,7 @@ class MainActivity : ComponentActivity() {
         tabPages.clear()
         tabPageBuilders.clear()
         tabItems.clear()
+        refreshHolidayEffect()
         val root = FrameLayout(this).apply {
             setBackgroundColor(backgroundColor(PAGE))
         }
@@ -1063,7 +1119,35 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        val showHolidayEffect = holidayEffectState.value != null && isTablet && !phoneTabletPreviewMode
+        holidayEffectView = ComposeView(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            visibility = if (showHolidayEffect) View.VISIBLE else View.GONE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent {
+                val revision = expressiveRevision.intValue
+                val effect = holidayEffectState.value
+                if (revision >= 0 && effect != null && isTablet && !phoneTabletPreviewMode) {
+                    val baseDensity = LocalDensity.current
+                    val textScale = PassengerDisplaySettings.textScale(this@MainActivity)
+                    CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, baseDensity.fontScale * textScale)) {
+                        RideCompanionExpressiveTheme(isDark = PassengerDisplaySettings.isNightMode(this@MainActivity)) {
+                            HolidayEffectsOverlay(
+                                effect = effect,
+                                greeting = holidayGreetingState.value,
+                                hint = holidayHintState.value,
+                                tap = holidayTapState.value,
+                                isNightMode = PassengerDisplaySettings.isNightMode(this@MainActivity),
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
         root.addView(shell, FrameLayout.LayoutParams(-1, -1))
+        root.addView(holidayEffectView, FrameLayout.LayoutParams(-1, -1))
         root.addView(welcomeOverlayView, FrameLayout.LayoutParams(-1, -1))
         welcomeBackCallback.isEnabled = isTablet && welcomeRiderName.isNotBlank() && !phoneTabletPreviewMode
         return root
@@ -1608,6 +1692,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateExpressiveScreens() {
+        refreshHolidayEffect()
         val now = SystemClock.elapsedRealtime()
         expressiveScreenRefreshCount++
         if (expressiveScreenLogWindowAtMs == 0L || now - expressiveScreenLogWindowAtMs >= UI_REFRESH_LOG_INTERVAL_MS) {
@@ -2283,8 +2368,10 @@ class MainActivity : ComponentActivity() {
             conditions = weatherSummaryValue,
             tip = weatherTipValue,
             refreshedLabel = weatherUpdatedLabel(prefs),
-            providerCredit = tr("Weather data by WeatherAPI.com"),
+            providerCredit = tr("Weather data by Open-Meteo.com"),
             disclaimer = tr("Weather information displayed here is provided for general informational purposes only. Forecasts and conditions are probabilistic and may not be accurate for your specific location or time. This data should not be used as the sole basis for decisions involving personal safety, aviation, marine navigation, emergency planning, or other safety-critical activities. Always consult official meteorological services and relevant authorities for decisions where accuracy is critical."),
+            hourly = passengerWeatherHours(),
+            forecast = passengerWeatherForecast(),
         )
         return PassengerHomeUiState(
             phoneConnected = playerConnected,
@@ -2483,8 +2570,10 @@ class MainActivity : ComponentActivity() {
             temperature = "",
             tip = tr(weatherTipValue),
             updatedLabel = weatherUpdatedLabel(prefs),
-            providerCredit = tr("Weather data by WeatherAPI.com"),
+            providerCredit = tr("Weather data by Open-Meteo.com"),
             disclaimer = tr("Weather information displayed here is provided for general informational purposes only. Forecasts and conditions are probabilistic and may not be accurate for your specific location or time. This data should not be used as the sole basis for decisions involving personal safety, aviation, marine navigation, emergency planning, or other safety-critical activities. Always consult official meteorological services and relevant authorities for decisions where accuracy is critical."),
+            hourly = passengerWeatherHours(),
+            forecast = passengerWeatherForecast(),
         )
         return PassengerInfoUiState(
             driverName = prefs.getString("driver_display_name", "").orEmpty(),
@@ -2510,7 +2599,47 @@ class MainActivity : ComponentActivity() {
     private fun weatherUpdatedLabel(prefs: android.content.SharedPreferences): String {
         val updatedAt = prefs.getLong("weather_updated_at", 0L)
         if (updatedAt <= 0L || !WeatherClient.isCurrentConditionsFresh(updatedAt)) return tr("Weather updated recently")
-        return "${tr("Updated")} ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(updatedAt))}"
+        val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(updatedAt))
+        return "${tr("Updated")} $time · ${tr("Updated automatically")}"
+    }
+
+    private fun passengerWeatherHours(): List<PassengerWeatherHourUi> =
+        weatherForecastHours.map { hour ->
+            PassengerWeatherHourUi(
+                timeLabel = hour.time,
+                condition = tr(hour.condition),
+                temperature = "${hour.temperatureF}°F",
+                rain = if (hour.rainChance > 0) "${tr("Rain")} ${hour.rainChance}%" else "",
+            )
+        }
+
+    private fun passengerWeatherForecast(): List<PassengerWeatherForecastDay> =
+        weatherForecastDays.mapIndexed { index, day ->
+            val dayLabel = when (index) {
+                0 -> tr("Today")
+                1 -> tr("Tomorrow")
+                else -> weekdayShortLabel(day.date)
+            }
+            PassengerWeatherForecastDay(
+                dayLabel = dayLabel,
+                condition = tr(day.condition),
+                highLow = "${tr("High")} ${day.highF}°F · ${tr("Low")} ${day.lowF}°F",
+                rain = if (day.rainChance > 0) "${tr("Rain")} ${day.rainChance}%" else "",
+            )
+        }
+
+    private fun weekdayShortLabel(isoDate: String): String {
+        val date = runCatching { java.time.LocalDate.parse(isoDate) }.getOrNull() ?: return isoDate
+        val key = when (date.dayOfWeek.value) {
+            1 -> "Mon"
+            2 -> "Tue"
+            3 -> "Wed"
+            4 -> "Thu"
+            5 -> "Fri"
+            6 -> "Sat"
+            else -> "Sun"
+        }
+        return tr(key)
     }
 
     private fun scheduleExpressiveCatalogArtwork(items: List<JSONObject>) {
@@ -3585,7 +3714,7 @@ class MainActivity : ComponentActivity() {
             val summary = text(weatherCardText(), 14f, MUTED).apply { setPadding(0, dp(3), 0, 0) }
             weatherView = summary
             addView(summary)
-            addView(text("Weather data by WeatherAPI.com", 12f, MUTED).apply {
+            addView(text("Weather data by Open-Meteo.com", 12f, MUTED).apply {
                 setPadding(0, dp(4), 0, 0)
             })
             addView(text(
@@ -4222,16 +4351,21 @@ class MainActivity : ComponentActivity() {
 
     private fun loadFreshWeather(prefs: android.content.SharedPreferences) {
         val updatedAt = prefs.getLong("weather_updated_at", 0L)
-        if (!WeatherClient.isCurrentConditionsFresh(updatedAt)) {
+        val providerFresh = prefs.getString("weather_provider", "") == WeatherClient.PROVIDER_ID
+        if (!providerFresh || !WeatherClient.isCurrentConditionsFresh(updatedAt)) {
             clearStoredWeather(prefs)
             weatherAreaValue = ""
             weatherSummaryValue = ""
             weatherTipValue = ""
+            weatherForecastDays = emptyList()
+            weatherForecastHours = emptyList()
             return
         }
         weatherAreaValue = prefs.getString("weather_area", "").orEmpty()
         weatherSummaryValue = prefs.getString("weather_summary", "").orEmpty()
         weatherTipValue = prefs.getString("weather_tip", "").orEmpty()
+        weatherForecastDays = WeatherClient.parseForecastDays(prefs.getString("weather_forecast", ""))
+        weatherForecastHours = WeatherClient.parseForecastHours(prefs.getString("weather_hourly", ""))
         scheduleWeatherExpiry(updatedAt)
     }
 
@@ -4240,16 +4374,23 @@ class MainActivity : ComponentActivity() {
             .remove("weather_area")
             .remove("weather_summary")
             .remove("weather_tip")
+            .remove("weather_forecast")
+            .remove("weather_hourly")
             .remove("weather_updated_at")
+            .remove("weather_provider")
             .apply()
     }
 
     private fun phoneWeatherStatusText(prefs: android.content.SharedPreferences): String {
         val updatedAt = prefs.getLong("weather_updated_at", 0L)
-        return if (WeatherClient.isCurrentConditionsFresh(updatedAt)) {
+        val providerFresh = prefs.getString("weather_provider", "") == WeatherClient.PROVIDER_ID
+        return if (providerFresh && WeatherClient.isCurrentConditionsFresh(updatedAt)) {
             "${prefs.getString("weather_area", "").orEmpty()} · ${prefs.getString("weather_summary", "").orEmpty()}"
         } else {
-            "${prefs.getString("weather_city", "Weather city not set").orEmpty()} · No update yet"
+            val place = prefs.getString("weather_city", "").orEmpty().trim().ifBlank {
+                if (prefs.getBoolean("weather_auto_location", true)) "Current location" else "Weather city not set"
+            }
+            "$place · No update yet"
         }
     }
 
@@ -4268,7 +4409,8 @@ class MainActivity : ComponentActivity() {
     private fun expirePassengerWeatherIfNeeded() {
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
         val updatedAt = prefs.getLong("weather_updated_at", 0L)
-        if (WeatherClient.isCurrentConditionsFresh(updatedAt)) {
+        val providerFresh = prefs.getString("weather_provider", "") == WeatherClient.PROVIDER_ID
+        if (providerFresh && WeatherClient.isCurrentConditionsFresh(updatedAt)) {
             scheduleWeatherExpiry(updatedAt)
             return
         }
@@ -4276,6 +4418,8 @@ class MainActivity : ComponentActivity() {
         weatherAreaValue = ""
         weatherSummaryValue = ""
         weatherTipValue = ""
+        weatherForecastDays = emptyList()
+        weatherForecastHours = emptyList()
         weatherView?.text = weatherCardText()
         weatherCardView?.visibility = View.GONE
         weatherTipView?.text = ""
@@ -4540,8 +4684,46 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (event.action == MotionEvent.ACTION_DOWN) resetIdleTimer()
+        if (event.action == MotionEvent.ACTION_DOWN) {
+            resetIdleTimer()
+            recordHolidayTap(event.x, event.y)
+        }
         return super.dispatchTouchEvent(event)
+    }
+
+    private fun refreshHolidayEffect() {
+        val today = java.time.LocalDate.now()
+        val effect = HolidayEffects.effectFor(today)
+        holidayEffectState.value = effect
+        holidayGreetingState.value = effect?.let { HolidayEffects.greeting(it, today) }?.let(::tr)
+        holidayHintState.value = when (effect) {
+            HolidayEffect.CHRISTMAS -> tr("Tap anywhere for snow")
+            HolidayEffect.NEW_YEAR, HolidayEffect.INDEPENDENCE_DAY -> tr("Tap anywhere for fireworks")
+            HolidayEffect.VALENTINES_DAY -> tr("Tap anywhere for hearts")
+            HolidayEffect.ST_PATRICKS_DAY -> tr("Tap anywhere for shamrocks")
+            HolidayEffect.EARTH_DAY -> tr("Tap anywhere for leaves")
+            HolidayEffect.HALLOWEEN -> tr("Tap anywhere for bats")
+            HolidayEffect.THANKSGIVING -> tr("Tap anywhere for autumn leaves")
+            null -> ""
+        }
+        val show = effect != null && isTablet && !phoneTabletPreviewMode
+        holidayEffectView?.visibility = if (show) View.VISIBLE else View.GONE
+        if (!show) holidayTapState.value = null
+    }
+
+    private fun recordHolidayTap(x: Float, y: Float) {
+        if (!isTablet || phoneTabletPreviewMode || holidayEffectState.value == null) return
+        val root = passengerRoot ?: return
+        if (root.width <= 0 || root.height <= 0) return
+        val now = SystemClock.elapsedRealtime()
+        if (lastHolidayTapAtMs > 0L && now - lastHolidayTapAtMs < 180L) return
+        lastHolidayTapAtMs = now
+        holidayTapSequence += 1
+        holidayTapState.value = HolidayTap(
+            id = holidayTapSequence,
+            xFraction = (x / root.width).coerceIn(0f, 1f),
+            yFraction = (y / root.height).coerceIn(0f, 1f),
+        )
     }
 
     override fun onResume() {
@@ -4556,6 +4738,7 @@ class MainActivity : ComponentActivity() {
             refreshTabletConnectionHealth()
             updateScreensaverStatus()
             updateScreensaverDiagnostics()
+            sendTabletStatus()
         } else {
             val bridgeStatus = normalizeLegacyDeviceCopy(
                 getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
@@ -4565,6 +4748,15 @@ class MainActivity : ComponentActivity() {
             updatePassengerNotificationStatus()
             val notificationAccessEnabled = isNotificationAccessEnabled()
             val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+            phoneConsoleState.value = phoneConsoleState.value.copy(weatherStatus = phoneWeatherStatusText(prefs))
+            val weatherDue = prefs.getString("weather_provider", "") != WeatherClient.PROVIDER_ID ||
+                prefs.getString("weather_hourly", "").orEmpty().isBlank() ||
+                WeatherClient.shouldAutoRefresh(prefs.getLong("weather_updated_at", 0L))
+            if (prefs.getBoolean("weather_auto_location", true) && weatherDue &&
+                WeatherLocationResolver.hasLocationPermission(this)
+            ) {
+                refreshLocalWeather(requestLocationPermission = false)
+            }
             val autoResetWasDisabledByRevocation = !notificationAccessEnabled &&
                 prefs.getBoolean("auto_reset_enabled", false)
             if (autoResetWasDisabledByRevocation) {
@@ -4588,6 +4780,7 @@ class MainActivity : ComponentActivity() {
             updateLiveUpdatesUi()
             updateCrashLogUi()
             updateTabletConnectionUi()
+            updateTabletBatteryUi()
             updatePhoneMusicQrUi()
             updateAppUpdateUi()
             if (notificationAccessSettingsPending) {
@@ -4612,6 +4805,7 @@ class MainActivity : ComponentActivity() {
                 },
             )
 
+            refreshReadinessUi()
             if (pendingAutoResetEnable) {
                 if (!isNotificationAccessEnabled()) {
                     pendingAutoResetEnable = false
@@ -4668,12 +4862,23 @@ class MainActivity : ComponentActivity() {
                     addAction(PixelBridgeService.ACTION_BRIDGE_STATUS)
                     addAction(PixelBridgeService.ACTION_RIDER_NAME_UPDATED)
                     addAction(PixelBridgeService.ACTION_TABLET_CONNECTION)
+                    addAction(PixelBridgeService.ACTION_TABLET_STATUS)
+                    addAction(PixelBridgeService.ACTION_MANUAL_RESET_COMMITTED)
                     addAction(PixelBridgeService.ACTION_CRASH_LOG_UPDATED)
                     addAction(PixelBridgeService.ACTION_MUSIC_QR_UPDATED)
                 },
                 ContextCompat.RECEIVER_NOT_EXPORTED,
             )
             pixelResetReceiverRegistered = true
+        }
+        if (isTablet && !tabletBatteryReceiverRegistered) {
+            ContextCompat.registerReceiver(
+                this,
+                tabletBatteryReceiver,
+                IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+            tabletBatteryReceiverRegistered = true
         }
     }
 
@@ -4687,6 +4892,10 @@ class MainActivity : ComponentActivity() {
         if (pixelResetReceiverRegistered) {
             unregisterReceiver(pixelResetStatusReceiver)
             pixelResetReceiverRegistered = false
+        }
+        if (tabletBatteryReceiverRegistered) {
+            unregisterReceiver(tabletBatteryReceiver)
+            tabletBatteryReceiverRegistered = false
         }
         if (updateStatusReceiverRegistered) {
             unregisterReceiver(updateStatusReceiver)
@@ -5141,6 +5350,11 @@ class MainActivity : ComponentActivity() {
                     val riderName = PassengerName.normalizeFirstName(data.optString("riderName")).orEmpty()
                     val riderNameRevision = data.optLong("riderNameRevision", -1L)
                     val welcomePrefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+                    AppVersionHandshake.storePeerVersion(
+                        this,
+                        data.optString(AppVersionHandshake.KEY_APP_VERSION_NAME),
+                        data.optInt(AppVersionHandshake.KEY_APP_VERSION_CODE, 0),
+                    )
                     val showWelcome = isTablet && !phoneTabletPreviewMode && PassengerWelcome.shouldShow(
                         riderName = riderName,
                         revision = riderNameRevision,
@@ -5153,9 +5367,13 @@ class MainActivity : ComponentActivity() {
                     steadlaneRideState = SteadlaneRideSupport.decodeJson(syncedSteadlaneJson)
                     val weatherUpdatedAt = data.optLong("weatherUpdatedAt", 0L)
                     val weatherFresh = WeatherClient.isCurrentConditionsFresh(weatherUpdatedAt)
+                    val weatherForecast = if (weatherFresh) data.optString("weatherForecast") else ""
+                    val weatherHourly = if (weatherFresh) data.optString("weatherHourly") else ""
                     weatherAreaValue = if (weatherFresh) data.optString("weatherArea") else ""
                     weatherSummaryValue = if (weatherFresh) data.optString("weatherSummary") else ""
                     weatherTipValue = if (weatherFresh) data.optString("weatherTip") else ""
+                    weatherForecastDays = WeatherClient.parseForecastDays(weatherForecast)
+                    weatherForecastHours = WeatherClient.parseForecastHours(weatherHourly)
                     welcomePrefs.edit()
                         .putString("current_rider_name", riderName)
                         .putString(PassengerWelcome.PREF_SHOWN_NAME, riderName)
@@ -5166,6 +5384,8 @@ class MainActivity : ComponentActivity() {
                         .putString("weather_area", weatherAreaValue)
                         .putString("weather_summary", weatherSummaryValue)
                         .putString("weather_tip", weatherTipValue)
+                        .putString("weather_forecast", weatherForecast)
+                        .putString("weather_hourly", weatherHourly)
                         .putLong("weather_updated_at", if (weatherFresh) weatherUpdatedAt else 0L)
                         .putString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, syncedSteadlaneJson)
                         .also { editor -> DRIVER_PROFILE_KEYS.forEach { key -> editor.putString(key, driverProfileValues[key].orEmpty()) } }
@@ -5192,10 +5412,14 @@ class MainActivity : ComponentActivity() {
                                 .put("action", "riderNameAck")
                                 .put("riderNameRevision", riderNameRevision)
                                 .put("riderNamePresent", riderName.isNotBlank())
+                                .put(AppVersionHandshake.KEY_APP_VERSION_NAME, BuildConfig.VERSION_NAME)
+                                .put(AppVersionHandshake.KEY_APP_VERSION_CODE, BuildConfig.VERSION_CODE)
                                 .toString()
                                 .toByteArray(Charsets.UTF_8),
                         )
                     }
+                    sendTabletStatus()
+                    refreshTabletConnectionHealth()
                 }
                 "driverPhoto" -> if (isTablet) {
                     val photoData = data.optString("photoData")
@@ -5515,7 +5739,25 @@ class MainActivity : ComponentActivity() {
         val lastError = prefs.getString("tablet_pixel_last_error", null)
             ?.takeIf(String::isNotBlank)
             ?.let { "Last issue: ${normalizeLegacyDeviceCopy(it)}" }
-        connectionHealthStatus?.text = listOfNotNull(permissionStatus, currentStatus, lastConnected, lastError).joinToString("\n")
+        val peer = AppVersionHandshake.readPeerVersion(this)
+        val versionLine = AppVersionHandshake.relation(
+            localIsPhone = false,
+            localName = BuildConfig.VERSION_NAME,
+            localCode = BuildConfig.VERSION_CODE,
+            remoteName = peer?.name.orEmpty(),
+            remoteCode = peer?.code ?: 0,
+        ).let { relation ->
+            if (relation == AppVersionRelation.MATCH || relation == AppVersionRelation.UNKNOWN) null
+            else AppVersionHandshake.mismatchMessage(
+                localIsPhone = false,
+                localName = BuildConfig.VERSION_NAME,
+                localCode = BuildConfig.VERSION_CODE,
+                remoteName = peer?.name.orEmpty(),
+                remoteCode = peer?.code ?: 0,
+            )
+        }
+        connectionHealthStatus?.text = listOfNotNull(permissionStatus, currentStatus, versionLine, lastConnected, lastError)
+            .joinToString("\n")
     }
 
     private fun isBluetoothConnectionError(message: String): Boolean {
@@ -6397,6 +6639,9 @@ class MainActivity : ComponentActivity() {
         activeWebsiteCleanupCommandId = null
         request.callbacks.toList().forEach { it() }
         startNextWebsiteCleanup()
+        resetCompletionHandler.postDelayed({
+            (application as? ReleaseUpdateApplication)?.onRideEnded()
+        }, 2_500L)
     }
 
     private data class WebsiteCleanupRequest(
@@ -6450,6 +6695,8 @@ class MainActivity : ComponentActivity() {
         }
         val resetSaved = edit
             .remove("current_rider_name")
+            .remove(PassengerWelcome.PREF_SHOWN_NAME)
+            .remove(PassengerWelcome.PREF_SHOWN_REVISION)
             .remove(RECENT_SEARCHES_KEY)
             .putString("passenger_language", DEFAULT_PASSENGER_LANGUAGE)
             .putString(PREF_APPLIED_TABLET_RESET_COMMAND_ID, commandId)
@@ -7422,9 +7669,11 @@ class MainActivity : ComponentActivity() {
         updateLiveUpdatesUi()
         updateCrashLogUi()
         updateTabletConnectionUi()
+        updateTabletBatteryUi()
         updatePhoneMusicQrUi()
         updateSteadlaneRideUi()
         updateAppUpdateUi()
+        refreshReadinessUi()
 
         WindowCompat.enableEdgeToEdge(window)
         applyPhoneSystemBarAppearance()
@@ -7457,6 +7706,8 @@ class MainActivity : ComponentActivity() {
                             onSyncSteadlaneNow = ::syncSteadlaneRideNow,
                             onSignOutSteadlane = ::disconnectSteadlaneAccount,
                             onUpdateAction = ::requestUpdateFromDriverUi,
+                            onReadinessAction = ::handleReadinessAction,
+                            onUndoNextPassenger = ::undoNextPassengerReset,
                         ),
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -7546,9 +7797,20 @@ class MainActivity : ComponentActivity() {
                     Toast.makeText(this, tr("Could not reach Steadlane right now."), Toast.LENGTH_LONG).show()
                     return@runOnUiThread
                 }
-                SteadlaneApiClient.applySyncResult(applicationContext, result, previous.active)
+                val applied = SteadlaneApiClient.applySyncResultWithEvents(applicationContext, result, previous.active)
                 updateCurrentRiderNameUi()
                 updateSteadlaneRideUi()
+                if (applied.resetForNewSession) {
+                    try {
+                        ContextCompat.startForegroundService(
+                            this@MainActivity,
+                            Intent(this@MainActivity, PixelBridgeService::class.java)
+                                .setAction(BridgeProtocol.ACTION_STEADLANE_RESET_TABLET),
+                        )
+                    } catch (_: Exception) {
+                        setPhoneResetStatus("Steadlane ride changed, but the reset could not start. Tap Next passenger.")
+                    }
+                }
                 if (result.message.isNotBlank()) Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
             }
         }, "steadlane-sync").start()
@@ -7660,6 +7922,7 @@ class MainActivity : ComponentActivity() {
             pairingCode = nextPin,
             bridgeStatus = "The previous tablet pairing was cleared. Start the bridge again, then enter the new code on the tablet.",
         )
+        refreshReadinessUi()
     }
 
     private fun setKaraokeSyncAdjustment(value: Int) {
@@ -7787,11 +8050,35 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun setPhoneResetStatus(status: String) {
+    private fun setPhoneResetStatus(status: String, undoSeconds: Int = 0) {
         getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
             .putString("tablet_reset_status", status)
             .apply()
-        phoneConsoleState.value = phoneConsoleState.value.copy(resetStatus = status)
+        phoneConsoleState.value = phoneConsoleState.value.copy(
+            resetStatus = status,
+            nextPassengerUndoSeconds = undoSeconds.coerceIn(0, 60),
+        )
+    }
+
+    private fun passengerRequestAlertsEnabled(): Boolean {
+        val permissionGranted = Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        val notificationManager = getSystemService(android.app.NotificationManager::class.java)
+        val requestChannelEnabled = Build.VERSION.SDK_INT < 26 ||
+            notificationManager.getNotificationChannel("ride-companion-passenger-requests")?.importance !=
+            android.app.NotificationManager.IMPORTANCE_NONE
+        return permissionGranted && notificationManager.areNotificationsEnabled() && requestChannelEnabled
+    }
+
+    private fun liveUpdatesAllowedNow(): Boolean {
+        val manager = getSystemService(NotificationManager::class.java)
+        val supported = Build.VERSION.SDK_INT >= 36
+        val bridgeChannelImportance = manager.getNotificationChannel("ride-companion-bridge")?.importance
+        val notificationsEnabled = manager.areNotificationsEnabled() &&
+            bridgeChannelImportance != NotificationManager.IMPORTANCE_NONE
+        val bridgeChannelAllowsPromotion =
+            bridgeChannelImportance == null || bridgeChannelImportance > NotificationManager.IMPORTANCE_MIN
+        return supported && manager.canPostPromotedNotifications() && notificationsEnabled && bridgeChannelAllowsPromotion
     }
 
     private fun requestPassengerNotificationPermission() {
@@ -7811,13 +8098,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updatePassengerNotificationStatus() {
-        val permissionGranted = Build.VERSION.SDK_INT < 33 ||
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        val notificationManager = getSystemService(android.app.NotificationManager::class.java)
-        val requestChannelEnabled = Build.VERSION.SDK_INT < 26 ||
-            notificationManager.getNotificationChannel("ride-companion-passenger-requests")?.importance !=
-            android.app.NotificationManager.IMPORTANCE_NONE
-        val enabled = permissionGranted && notificationManager.areNotificationsEnabled() && requestChannelEnabled
+        val enabled = passengerRequestAlertsEnabled()
         phoneConsoleState.value = phoneConsoleState.value.copy(
             passengerNotificationStatus = if (enabled) {
                 "Passenger request alerts are available."
@@ -7830,6 +8111,7 @@ class MainActivity : ComponentActivity() {
                 "Allow request notifications"
             },
         )
+        refreshReadinessUi()
     }
 
     private fun explainNotificationAccess() {
@@ -7886,6 +8168,7 @@ class MainActivity : ComponentActivity() {
             },
             accessLabel = if (enabled) "Manage notification access" else "Enable notification access",
         )
+        refreshReadinessUi()
     }
 
     private fun updateLiveUpdatesUi() {
@@ -7896,10 +8179,7 @@ class MainActivity : ComponentActivity() {
             bridgeChannelImportance != NotificationManager.IMPORTANCE_NONE
         val bridgeChannelAllowsPromotion =
             bridgeChannelImportance == null || bridgeChannelImportance > NotificationManager.IMPORTANCE_MIN
-        val allowed = supported &&
-            manager.canPostPromotedNotifications() &&
-            notificationsEnabled &&
-            bridgeChannelAllowsPromotion
+        val allowed = liveUpdatesAllowedNow()
         phoneConsoleState.value = phoneConsoleState.value.copy(
             liveUpdateStatus = when {
                 !supported -> "Live Updates require Android 16 or later. The regular ongoing notification still works on this phone."
@@ -7916,6 +8196,7 @@ class MainActivity : ComponentActivity() {
                 else -> "Enable Live Updates"
             },
         )
+        refreshReadinessUi()
     }
 
     private fun updateTabletConnectionUi() {
@@ -7923,6 +8204,123 @@ class MainActivity : ComponentActivity() {
             .getString(PixelBridgeService.PREF_TABLET_CONNECTION_STATUS, "")
             .orEmpty()
         phoneConsoleState.value = phoneConsoleState.value.copy(tabletConnectionStatus = status)
+        refreshReadinessUi()
+    }
+
+    private fun sendTabletStatus() {
+        if (!isTablet || phoneTabletPreviewMode) return
+        val status = JSONObject()
+            .put("action", "tabletStatus")
+            .put("batteryLevel", tabletBatteryLevel ?: -1)
+            .put("batteryCharging", tabletBatteryCharging == true)
+            .put(AppVersionHandshake.KEY_APP_VERSION_NAME, BuildConfig.VERSION_NAME)
+            .put(AppVersionHandshake.KEY_APP_VERSION_CODE, BuildConfig.VERSION_CODE)
+        tabletBleClient?.send(status.toString().toByteArray(Charsets.UTF_8))
+    }
+
+    private fun updateTabletBatteryUi() {
+        if (isTablet) return
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val level = prefs.getInt(PixelBridgeService.PREF_TABLET_BATTERY_LEVEL, -1).takeIf { it in 0..100 }
+        phoneConsoleState.value = phoneConsoleState.value.copy(
+            tabletBatteryLevel = level,
+            tabletBatteryCharging = if (level != null) {
+                prefs.getBoolean(PixelBridgeService.PREF_TABLET_BATTERY_CHARGING, false)
+            } else null,
+            tabletBatteryUpdatedAtMs = if (level != null) {
+                prefs.getLong(PixelBridgeService.PREF_TABLET_BATTERY_UPDATED_AT_MS, 0L)
+            } else 0L,
+        )
+    }
+
+    private fun migrateLegacySecrets() {
+        listOf(
+            "open_meteo_api_key",
+            "weather_api_key",
+            SteadlaneApiClient.PREF_ACCESS_TOKEN,
+            SteadlaneApiClient.PREF_REFRESH_TOKEN,
+            SteadlaneApiClient.PREF_SUPABASE_KEY,
+            SteadlaneApiClient.PREF_SHARE_WRITE_TOKEN,
+        ).forEach { key -> SecureSecretStore.get(this, key) }
+    }
+
+    private fun refreshReadinessUi() {
+        if (isTablet || phoneTabletPreviewMode) return
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val peer = AppVersionHandshake.readPeerVersion(this)
+        val updateStatus = ReleaseUpdater.currentStatus(this)
+        val bridgeRunning = PixelBridgeService.isRunning()
+        val batteryLevel = prefs.getInt(PixelBridgeService.PREF_TABLET_BATTERY_LEVEL, -1).takeIf { it in 0..100 }
+        val batteryCharging = if (batteryLevel != null) {
+            prefs.getBoolean(PixelBridgeService.PREF_TABLET_BATTERY_CHARGING, false)
+        } else null
+        val powerManager = getSystemService(android.os.PowerManager::class.java)
+        val batteryUnrestricted = Build.VERSION.SDK_INT < 23 ||
+            powerManager?.isIgnoringBatteryOptimizations(packageName) == true
+        val items = DriverReadiness.items(
+            ReadinessInputs(
+                bridgeRunning = bridgeRunning,
+                tabletConnected = bridgeRunning && prefs.getBoolean(PixelBridgeService.PREF_TABLET_CONNECTED, false),
+                bluetoothAllowed = hasBluetoothPermissions(advertise = true),
+                requestAlertsAllowed = passengerRequestAlertsEnabled(),
+                notificationAccessAllowed = isNotificationAccessEnabled(),
+                liveUpdatesAllowed = liveUpdatesAllowedNow(),
+                batteryUnrestricted = batteryUnrestricted,
+                localVersionName = BuildConfig.VERSION_NAME,
+                localVersionCode = BuildConfig.VERSION_CODE,
+                remoteVersionName = peer?.name.orEmpty(),
+                remoteVersionCode = peer?.code ?: 0,
+                updateReadyVersion = if (updateStatus.state == ReleaseUpdater.UpdateState.READY) {
+                    updateStatus.versionName
+                } else "",
+                tabletBatteryLevel = batteryLevel,
+                tabletBatteryCharging = batteryCharging,
+            ),
+        )
+        phoneConsoleState.value = phoneConsoleState.value.copy(readinessItems = items)
+    }
+
+    private fun handleReadinessAction(action: ReadinessAction) {
+        when (action) {
+            ReadinessAction.NONE -> Unit
+            ReadinessAction.START_BRIDGE -> startPixelBridgeFromSetup()
+            ReadinessAction.FIX_BLUETOOTH -> requestBluetoothPermissions(advertise = true)
+            ReadinessAction.REQUEST_NOTIFICATIONS -> requestPassengerNotificationPermission()
+            ReadinessAction.NOTIFICATION_ACCESS -> explainNotificationAccess()
+            ReadinessAction.LIVE_UPDATES -> openLiveUpdateSettings()
+            ReadinessAction.BATTERY_SETTINGS -> openBatteryOptimizationSettings()
+            ReadinessAction.CHECK_UPDATE -> requestUpdateFromDriverUi()
+        }
+    }
+
+    private fun openBatteryOptimizationSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        } catch (_: Exception) {
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:$packageName"),
+                    ),
+                )
+            } catch (_: Exception) {
+                phoneConsoleState.value = phoneConsoleState.value.copy(
+                    bridgeStatus = "Android couldn't open battery settings. Open Settings → Apps → Ride Companion → Battery and choose Unrestricted.",
+                )
+            }
+        }
+    }
+
+    private fun undoNextPassengerReset() {
+        try {
+            ContextCompat.startForegroundService(
+                this,
+                Intent(this, PixelBridgeService::class.java).setAction(BridgeProtocol.ACTION_UNDO_RESET_TABLET),
+            )
+        } catch (_: Exception) {
+            setPhoneResetStatus("Could not undo the reset. Tap Next passenger again if needed.")
+        }
     }
 
     private fun updateCrashLogUi() {
@@ -8266,20 +8664,20 @@ class MainActivity : ComponentActivity() {
             DriverProfileSection(
                 key = "weather",
                 title = "Local weather",
-                description = "Weather is shown on the tablet. A free WeatherAPI.com key stays on this phone.",
+                description = "Weather is shown on the tablet. The phone can use its location automatically with Open-Meteo; no API key is needed for personal use.",
                 fields = listOf(
                     DriverProfileField(
                         key = "weather_city",
-                        label = "Weather city",
-                        help = "Use a city name, such as Cincinnati, OH.",
+                        label = "Weather city (optional)",
+                        help = "Leave blank to use this phone's location automatically. Enter a city to override it, such as Cincinnati, OH.",
                         maxChars = 120,
                         multiline = false,
                         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES,
                     ),
                     DriverProfileField(
-                        key = "weather_api_key",
-                        label = "WeatherAPI.com free API key",
-                        help = "Create a free key at weatherapi.com. It stays on this phone and is never sent to the tablet.",
+                        key = "open_meteo_api_key",
+                        label = "Open-Meteo customer API key (optional)",
+                        help = "Only needed for commercial use. The free Open-Meteo API needs no key for non-commercial use. The key stays on this phone.",
                         maxChars = 256,
                         multiline = false,
                         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
@@ -8291,11 +8689,24 @@ class MainActivity : ComponentActivity() {
         val summaries = mutableMapOf<String, TextView>()
 
         fun sectionSummary(section: DriverProfileSection): String {
-            val values = section.fields.filter { it.includeInSummary }
-                .mapNotNull { field -> prefs.getString(field.key, null)?.trim()?.takeIf(String::isNotBlank) }
-                .toMutableList()
-            if (section.key == "weather" && prefs.getString("weather_api_key", "").orEmpty().isNotBlank()) {
-                values += "WeatherAPI key saved on phone"
+            val values = if (section.key == "weather") {
+                val weatherValues = mutableListOf<String>()
+                val city = prefs.getString("weather_city", "").orEmpty().trim()
+                if (prefs.getBoolean("weather_auto_location", true)) {
+                    weatherValues += "Uses phone location automatically"
+                } else if (city.isNotBlank()) {
+                    weatherValues += city
+                } else {
+                    weatherValues += "Weather city not set"
+                }
+                if (SecureSecretStore.get(this, "open_meteo_api_key").orEmpty().isNotBlank()) {
+                    weatherValues += "Open-Meteo customer key saved on phone"
+                }
+                weatherValues
+            } else {
+                section.fields.filter { it.includeInSummary }
+                    .mapNotNull { field -> prefs.getString(field.key, null)?.trim()?.takeIf(String::isNotBlank) }
+                    .toMutableList()
             }
             val joined = values.joinToString(" · ")
             return when {
@@ -8385,7 +8796,13 @@ class MainActivity : ComponentActivity() {
                     inputType = if (field.multiline) {
                         field.inputType or InputType.TYPE_TEXT_FLAG_MULTI_LINE
                     } else field.inputType
-                    setText(prefs.getString(field.key, field.defaultValue).orEmpty())
+                    val initialValue = when {
+                        field.key == "open_meteo_api_key" ->
+                            SecureSecretStore.get(this@MainActivity, field.key).orEmpty()
+                        field.key == "weather_city" && prefs.getBoolean("weather_auto_location", true) -> ""
+                        else -> prefs.getString(field.key, field.defaultValue).orEmpty()
+                    }
+                    setText(initialValue)
                     hint = field.label
                     textSize = scaled(16f)
                     filters = arrayOf(android.text.InputFilter.LengthFilter(field.maxChars))
@@ -8431,14 +8848,66 @@ class MainActivity : ComponentActivity() {
                 )
             }
             fun saveSection() {
+                val previousWeatherCity = if (section.key == "weather") {
+                    prefs.getString("weather_city", "").orEmpty().trim()
+                } else ""
+                val previousWeatherAuto = if (section.key == "weather") {
+                    prefs.getBoolean("weather_auto_location", true)
+                } else true
+                val previousWeatherKey = if (section.key == "weather") {
+                    SecureSecretStore.get(this@MainActivity, "open_meteo_api_key").orEmpty().trim()
+                } else ""
                 val changes = prefs.edit()
+                var secureSaveFailed = false
                 section.fields.forEach { field ->
                     val value = inputs[field.key]?.text?.toString()?.trim().orEmpty()
-                    changes.putString(field.key, value.ifBlank { field.defaultValue })
+                    val storedValue = value.ifBlank { field.defaultValue }
+                    if (field.key == "open_meteo_api_key") {
+                        if (!SecureSecretStore.put(this@MainActivity, field.key, storedValue)) {
+                            secureSaveFailed = true
+                        }
+                    } else {
+                        changes.putString(field.key, storedValue)
+                    }
+                }
+                if (section.key == "weather") {
+                    val newCity = inputs["weather_city"]?.text?.toString()?.trim().orEmpty()
+                    val useAutoLocation = newCity.isBlank()
+                    changes.putBoolean("weather_auto_location", useAutoLocation)
+                    if (useAutoLocation) {
+                        changes.remove("weather_city")
+                        changes.remove("weather_latitude")
+                        changes.remove("weather_longitude")
+                        changes.remove("weather_location_area")
+                    }
                 }
                 changes.apply()
                 summaries[section.key]?.text = sectionSummary(section)
-                Toast.makeText(this, "${section.title} saved.", Toast.LENGTH_SHORT).show()
+                if (section.key == "weather" && !secureSaveFailed) {
+                    val cityChanged = prefs.getString("weather_city", "").orEmpty().trim() != previousWeatherCity
+                    val autoChanged = prefs.getBoolean("weather_auto_location", true) != previousWeatherAuto
+                    val keyChanged = SecureSecretStore.get(this@MainActivity, "open_meteo_api_key").orEmpty().trim() != previousWeatherKey
+                    if (cityChanged || autoChanged || keyChanged) {
+                        clearStoredWeather(prefs)
+                        weatherAreaValue = ""
+                        weatherSummaryValue = ""
+                        weatherTipValue = ""
+                        weatherForecastDays = emptyList()
+                        weatherForecastHours = emptyList()
+                        weatherView?.text = weatherCardText()
+                        weatherCardView?.visibility = View.GONE
+                        weatherTipView?.text = ""
+                        weatherTipView?.visibility = View.GONE
+                    }
+                    refreshLocalWeather()
+                }
+                Toast.makeText(
+                    this,
+                    if (secureSaveFailed) {
+                        "Couldn't save the weather key securely. Try again."
+                    } else "${section.title} saved.",
+                    Toast.LENGTH_SHORT,
+                ).show()
             }
 
             val editor: android.app.AlertDialog
@@ -8523,7 +8992,7 @@ class MainActivity : ComponentActivity() {
         }
         val dialog = passengerDialogBuilder()
             .setTitle("Passenger profile settings")
-            .setMessage("Choose a section to update. Longer profile fields allow up to 1,000 characters. The weather key stays on this phone.")
+            .setMessage("Choose a section to update. Longer profile fields allow up to 1,000 characters. Any weather key you add stays on this phone.")
             .setView(dashboardScroll)
             .setNegativeButton("Done", null)
             .create()
@@ -8536,8 +9005,7 @@ class MainActivity : ComponentActivity() {
             setPhoneResetStatus("Allow Nearby devices, then tap Next passenger again.")
             return
         }
-        endSteadlaneRide()
-        setPhoneResetStatus("Sending next-passenger reset to the tablet…")
+        setPhoneResetStatus("Preparing the next-passenger reset…")
         try {
             ContextCompat.startForegroundService(
                 this,
@@ -8740,56 +9208,114 @@ class MainActivity : ComponentActivity() {
             .show()
     }
 
-    private fun refreshLocalWeather() {
+    private fun refreshLocalWeather(requestLocationPermission: Boolean = true) {
+        if (localWeatherRefreshInFlight) return
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val apiKey = SecureSecretStore.get(this, "open_meteo_api_key").orEmpty().trim()
+        val autoLocation = prefs.getBoolean("weather_auto_location", true)
         val city = prefs.getString("weather_city", "").orEmpty().trim()
-        val apiKey = prefs.getString("weather_api_key", "").orEmpty().trim()
-        if (city.isBlank()) {
+        if (!autoLocation && city.isBlank()) {
             phoneConsoleState.value = phoneConsoleState.value.copy(
-                weatherStatus = "Set a weather city in the passenger-facing profile first.",
+                weatherStatus = "Enter a weather city or clear it to use this phone's location automatically.",
             )
             return
         }
-        if (apiKey.isBlank()) {
-            phoneConsoleState.value = phoneConsoleState.value.copy(
-                weatherStatus = "Add a free WeatherAPI.com API key in the passenger-facing profile to enable weather.",
-            )
-            return
+        val locationAllowed = WeatherLocationResolver.hasLocationPermission(this)
+        if (autoLocation && !locationAllowed) {
+            if (requestLocationPermission) {
+                phoneConsoleState.value = phoneConsoleState.value.copy(
+                    weatherStatus = "Allow location access so weather can follow this phone automatically.",
+                )
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION),
+                    REQUEST_WEATHER_LOCATION,
+                )
+                return
+            }
+            if (city.isBlank()) {
+                phoneConsoleState.value = phoneConsoleState.value.copy(
+                    weatherStatus = "Location permission wasn't granted. Allow location for automatic weather, or enter a city in the weather profile.",
+                )
+                return
+            }
         }
-        phoneConsoleState.value = phoneConsoleState.value.copy(weatherStatus = "Refreshing weather for $city…")
-        weatherExecutor.execute {
-            try {
-                val current = WeatherClient.currentForCity(city, apiKey)
-                val area = current.optString("area")
-                val summary = current.optString("summary")
-                val tip = current.optString("tip")
-                val updatedAt = current.optLong("updatedAt", System.currentTimeMillis())
-                prefs.edit()
-                    .putString("weather_area", area)
-                    .putString("weather_summary", summary)
-                    .putString("weather_tip", tip)
-                    .putLong("weather_updated_at", updatedAt)
-                    .apply()
-                runOnUiThread {
-                    weatherAreaValue = area
-                    weatherSummaryValue = summary
-                    weatherTipValue = tip
-                    weatherView?.text = weatherCardText()
-                    weatherCardView?.visibility = if (summary.isBlank()) View.GONE else View.VISIBLE
-                    weatherTipView?.text = tr(tip)
-                    weatherTipView?.visibility = if (tip.isBlank()) View.GONE else View.VISIBLE
-                    scheduleWeatherExpiry(updatedAt)
-                    phoneConsoleState.value = phoneConsoleState.value.copy(
-                        weatherStatus = "$area · $summary · Updated now",
-                    )
-                }
-            } catch (error: Exception) {
-                runOnUiThread {
-                    phoneConsoleState.value = phoneConsoleState.value.copy(
-                        weatherStatus = "Weather unavailable: ${error.message ?: "try again later"}",
-                    )
+        val useLocation = autoLocation && locationAllowed
+        phoneConsoleState.value = phoneConsoleState.value.copy(
+            weatherStatus = if (useLocation) "Finding your location for weather…" else "Refreshing weather for $city…",
+        )
+        localWeatherRefreshInFlight = true
+        try {
+            weatherExecutor.execute {
+                try {
+                    val current = if (useLocation) {
+                        val coordinates = WeatherLocationResolver.currentCoordinates(this@MainActivity)
+                        if (coordinates != null) {
+                            val areaHint = WeatherLocationResolver.resolveAreaName(this@MainActivity, coordinates)
+                                .ifBlank { "Current location" }
+                            prefs.edit()
+                                .putString("weather_latitude", coordinates.latitude.toString())
+                                .putString("weather_longitude", coordinates.longitude.toString())
+                                .putString("weather_location_area", areaHint)
+                                .apply()
+                            WeatherClient.forecastForCoordinates(
+                                coordinates.latitude,
+                                coordinates.longitude,
+                                areaHint,
+                                apiKey,
+                            )
+                        } else if (city.isNotBlank()) {
+                            WeatherClient.forecastForCity(city, apiKey)
+                        } else {
+                            throw java.io.IOException("Location isn't available. Turn on Location and try again, or enter a city in the weather profile.")
+                        }
+                    } else {
+                        WeatherClient.forecastForCity(city, apiKey)
+                    }
+                    val area = current.optString("area")
+                    val summary = current.optString("summary")
+                    val tip = current.optString("tip")
+                    val updatedAt = current.optLong("updatedAt", System.currentTimeMillis())
+                    val forecastJson = WeatherClient.encodeForecast(current.optJSONArray("forecast"))
+                    val forecastDays = WeatherClient.parseForecastDays(forecastJson)
+                    val hourlyJson = WeatherClient.encodeHourly(current.optJSONArray("hourly"))
+                    val forecastHours = WeatherClient.parseForecastHours(hourlyJson)
+                    prefs.edit()
+                        .putString("weather_area", area)
+                        .putString("weather_summary", summary)
+                        .putString("weather_tip", tip)
+                        .putString("weather_forecast", forecastJson)
+                        .putString("weather_hourly", hourlyJson)
+                        .putString("weather_provider", WeatherClient.PROVIDER_ID)
+                        .putLong("weather_updated_at", updatedAt)
+                        .apply()
+                    runOnUiThread {
+                        weatherAreaValue = area
+                        weatherSummaryValue = summary
+                        weatherTipValue = tip
+                        weatherForecastDays = forecastDays
+                        weatherForecastHours = forecastHours
+                        weatherView?.text = weatherCardText()
+                        weatherCardView?.visibility = if (summary.isBlank()) View.GONE else View.VISIBLE
+                        weatherTipView?.text = tr(tip)
+                        weatherTipView?.visibility = if (tip.isBlank()) View.GONE else View.VISIBLE
+                        scheduleWeatherExpiry(updatedAt)
+                        phoneConsoleState.value = phoneConsoleState.value.copy(
+                            weatherStatus = "$area · $summary · Updated now",
+                        )
+                    }
+                } catch (error: Exception) {
+                    runOnUiThread {
+                        phoneConsoleState.value = phoneConsoleState.value.copy(
+                            weatherStatus = "Weather unavailable: ${error.message ?: "try again later"}",
+                        )
+                    }
+                } finally {
+                    localWeatherRefreshInFlight = false
                 }
             }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            localWeatherRefreshInFlight = false
         }
     }
 
@@ -8805,6 +9331,10 @@ class MainActivity : ComponentActivity() {
             presenceDetectionStatus?.text = tr(if (granted) "Presence detection is on." else "Camera permission wasn't granted. Presence detection is off.")
             return
         }
+        if (requestCode == REQUEST_WEATHER_LOCATION) {
+            refreshLocalWeather(requestLocationPermission = false)
+            return
+        }
         if (requestCode == REQUEST_PASSENGER_NOTIFICATIONS) {
             updatePassengerNotificationStatus()
             if (Build.VERSION.SDK_INT >= 33 &&
@@ -8814,6 +9344,7 @@ class MainActivity : ComponentActivity() {
                     passengerNotificationStatus = "Comfort requests cannot reach you. Allow request notifications on this phone.",
                 )
             }
+            refreshReadinessUi()
             return
         }
         if (requestCode != 90) return
@@ -8836,6 +9367,7 @@ class MainActivity : ComponentActivity() {
                 )
             } else startPixelBridge()
         }
+        refreshReadinessUi()
     }
 
     private fun isNotificationAccessEnabled(): Boolean {
@@ -8849,6 +9381,11 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (!isTablet) {
+            getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+                .unregisterOnSharedPreferenceChangeListener(weatherPrefsListener)
+        }
+        holidayEffectView = null
         dismissPassengerDialogs()
         mediaPopup?.dismiss()
         resetCompletionHandler.removeCallbacksAndMessages(null)
@@ -9005,6 +9542,7 @@ class MainActivity : ComponentActivity() {
             updateActionEnabled = status.state != ReleaseUpdater.UpdateState.CHECKING &&
                 status.state != ReleaseUpdater.UpdateState.DOWNLOADING,
         )
+        refreshReadinessUi()
     }
 
     /** Starts an update check, or opens the install screen when a downloaded update is ready. */
@@ -9096,6 +9634,7 @@ class MainActivity : ComponentActivity() {
         private const val NIGHT_DISPLAY_CHECK_MS = 60_000L
         private const val NIGHT_PHOTO_ALPHA = 0.72f
         private const val REQUEST_CAMERA_PRESENCE = 93
+        private const val REQUEST_WEATHER_LOCATION = 96
         private const val DEFAULT_PASSENGER_LANGUAGE = "en"
         private val DRIVER_PROFILE_KEYS = listOf(
             "driver_hometown",

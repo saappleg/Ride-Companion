@@ -296,7 +296,7 @@ class LauncherPreviewActivity : ComponentActivity() {
         driverNote = "Welcome aboard. I am happy to help with bags and local recommendations.",
         profileFacts = listOf(PassengerProfileFact("Local favorite", "Findlay Market"), PassengerProfileFact("On the road", "Cincinnati since 2018")),
         localRecommendations = listOf(PassengerLocalRecommendation("Findlay Market", "Food stalls, produce and locally owned shops.")),
-        weather = PassengerWeatherDetail("Cincinnati", "Partly cloudy", "68°", "A light jacket may feel comfortable.", "Updated just now", "WeatherAPI", "Conditions can change."),
+        weather = PassengerWeatherDetail("Cincinnati", "Partly cloudy", "68°", "A light jacket may feel comfortable.", "Updated just now", "Open-Meteo", "Conditions can change."),
         display = PassengerDisplayUiState("English", "Dark", 70f, "Default", true),
     )
 

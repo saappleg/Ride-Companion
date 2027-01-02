@@ -1,5 +1,21 @@
 # Changelog
 
+## Version 1.0.0-beta.6
+
+- Defers automatic update install prompts during an active ride and opens the ready update after the next-passenger reset completes. Manual install requests still open immediately.
+- Adds a **Ready for a ride?** checklist to the phone Overview tab for the bridge, Nearby devices, request alerts, tablet connection, matching app versions, battery optimization, optional notification access, optional Live Updates, tablet battery, and a ready update.
+- Exchanges app version names and build codes between the phone and tablet. A mismatch warns which device needs the update on the phone checklist and the tablet connection health card.
+- Sends tablet battery level and charging state to the phone and shows it in **Tablet battery**, with a low-battery warning when the tablet is at 20% or lower and not charging.
+- Adds a 5-second Undo window for manual **Next passenger** resets on the phone console and bridge notification. Automatic and Steadlane resets stay immediate.
+- Resets the passenger tablet when a Steadlane booking starts or finishes, including a direct change from one booking to another, without resetting twice for the same booking. A reset for an active new booking keeps that new passenger name and re-sends the welcome after the tablet clears.
+- Stores Steadlane access/refresh tokens, the share-link write token, the Supabase key, and the optional Open-Meteo customer API key with Android Keystore AES/GCM encryption. Existing plaintext values migrate on first read and are removed after encryption succeeds.
+- Adds a 135-question Spanish typed-answer practice bank and enables **Write-in challenge** for Spanish. Spanish practice strips leading articles and diacritics when checking answers and keeps separate progress from English.
+- Switches tablet weather to Open-Meteo for current conditions, the next 7 hourly readings, and a 7-day forecast. The tablet Home and Info weather cards have a **Daily / Weekly** switch: **Daily** shows the next 7 hours and **Weekly** shows the next 7 days. The phone uses its approximate location automatically (with an optional city override in the profile), and an Open-Meteo customer API key is optional for commercial use. Automatic updates still run every 20 minutes while the phone bridge is running, and **Refresh local weather** updates immediately.
+- Expands seasonal tablet effects with tap interaction: Christmas snowfall and little Christmas trees (Dec 24–25), New Year fireworks with **Happy New Year YYYY** (Dec 31–Jan 2), red, white, and blue Fourth of July fireworks (Jul 4), drifting hearts for Valentine's Day (Feb 14), shamrocks for St. Patrick's Day (Mar 17), green leaves for Earth Day (Apr 22), bats and pumpkins for Halloween (Oct 31), and autumn leaves and pumpkins for Thanksgiving (fourth Thursday of November). Taps anywhere on the passenger display add particles without blocking controls.
+- Adds a repeatable physical-device checklist at `qa/1.0-phone-tablet-acceptance.md`. The real phone/tablet acceptance pass is still pending.
+- Physical phone and tablet verification of these changes remains pending.
+- Build 111.
+
 ## Version 1.0.0-beta.5
 
 - Adds a full-screen tablet welcome when the driver enters a new passenger name. It shows **Welcome [name]**, **Hope you enjoy your ride.**, **If you need anything, please ask.**, and **Tap here to continue your experience**. Tap anywhere to go back to the ride screens. It uses the app's matching light and dark palette, flat surfaces, left-aligned text, and a plain underlined tap action. It shows once per name update, stays hidden during next-passenger reset, and has Spanish text.

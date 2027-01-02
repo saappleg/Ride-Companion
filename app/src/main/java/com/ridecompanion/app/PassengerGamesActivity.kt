@@ -124,11 +124,10 @@ class PassengerGamesActivity : Activity() {
         topicPickerVisible = false
         val spanish = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).getString("passenger_language", "en") == "es"
         if (mode == MODE_BRAIN_BREAK) selectedTopic = ""
-        if (writeIn && !spanish) {
-            loadWriteInRound()
+        if (writeIn) {
+            loadWriteInRound(spanish)
             return
         }
-        if (writeIn) selectedTopic = PassengerTriviaBank.TOPIC_MIX
         val factBank = if (spanish) PassengerTriviaBank.factsSpanish else PassengerTriviaBank.factsEnglish
         val bank = when {
             mode == MODE_BRAIN_BREAK -> if (spanish) brainBreakQuestionsEs else brainBreakQuestions
@@ -141,7 +140,7 @@ class PassengerGamesActivity : Activity() {
         beginRound(chooseQuestions(bank, if (mode == MODE_BRAIN_BREAK) "recent_brain_break_ids" else "recent_trivia_ids"))
     }
 
-    private fun loadWriteInRound() {
+    private fun loadWriteInRound(spanish: Boolean) {
         val request = ++workbookRequest
         loadingWorkbook = true
         val root = LinearLayout(this).apply {
@@ -161,11 +160,16 @@ class PassengerGamesActivity : Activity() {
         setContentView(root)
         val app = applicationContext
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
-        val seed = prefs.getLong("trivia_book_seed", Random.nextLong())
-        val cursor = prefs.getInt("trivia_book_index", 0)
-        val tail = prefs.getStringSet("trivia_book_tail", emptySet()).orEmpty().toSet()
+        val languageCode = if (spanish) "es" else "en"
+        val keyPrefix = if (spanish) "trivia_book_es" else "trivia_book"
+        val seedKey = "${keyPrefix}_seed"
+        val indexKey = "${keyPrefix}_index"
+        val tailKey = "${keyPrefix}_tail"
+        val seed = prefs.getLong(seedKey, Random.nextLong())
+        val cursor = prefs.getInt(indexKey, 0)
+        val tail = prefs.getStringSet(tailKey, emptySet()).orEmpty().toSet()
         Thread({
-            val draw = TriviaAssetRepository.draw(app, seed, cursor, tail, ROUND_LENGTH)
+            val draw = TriviaAssetRepository.draw(app, languageCode, seed, cursor, tail, ROUND_LENGTH)
             runOnUiThread {
                 if (request != workbookRequest) return@runOnUiThread
                 loadingWorkbook = false
@@ -174,8 +178,8 @@ class PassengerGamesActivity : Activity() {
                     status.text = labelText("The question book couldn’t be opened.")
                     return@runOnUiThread
                 }
-                prefs.edit().putLong("trivia_book_seed", draw.seed)
-                    .putInt("trivia_book_index", draw.nextIndex).putStringSet("trivia_book_tail", draw.tailIds).apply()
+                prefs.edit().putLong(seedKey, draw.seed)
+                    .putInt(indexKey, draw.nextIndex).putStringSet(tailKey, draw.tailIds).apply()
                 beginRound(draw.questions.map { Question(it.prompt, listOf(it.answer), 0, it.id, it.topic) })
             }
         }, "trivia-book").start()
@@ -361,7 +365,7 @@ class PassengerGamesActivity : Activity() {
             PassengerTriviaBank.TOPIC_CLASSIC,
             "$classicCount ${labelText("classic questions")} · ${labelText("broad general knowledge")}",
         ) { selectedTopic = PassengerTriviaBank.TOPIC_CLASSIC; startRound() }, LinearLayout.LayoutParams(-1, -2))
-        if (!spanish) content.addView(topicChoice(TOPIC_WRITE_IN, "Type your answer or pass. Five questions for practice.") {
+        content.addView(topicChoice(TOPIC_WRITE_IN, "Type your answer or pass. Five questions for practice.") {
             selectedTopic = TOPIC_WRITE_IN
             startRound()
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
