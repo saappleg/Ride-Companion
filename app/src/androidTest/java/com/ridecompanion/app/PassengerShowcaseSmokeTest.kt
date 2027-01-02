@@ -69,6 +69,14 @@ class PassengerShowcaseSmokeTest {
         assertVisible("Jordan")
     }
 
+    @Test fun welcomeScreenShowsRiderNameAndContinueHint() {
+        launch("welcome")
+        assertVisible("Welcome, Sam")
+        assertVisible("Hope you enjoy your ride.")
+        assertVisible("If you need anything, please ask.")
+        assertVisible("Tap here to continue your experience")
+    }
+
     @Test fun wifiRestModeAndDriverConsoleRender() {
         launch("wifi")
         assertVisible("Guest Wi-Fi")

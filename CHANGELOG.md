@@ -1,5 +1,11 @@
 # Changelog
 
+## Version 1.0.0-beta.5
+
+- Adds a full-screen tablet welcome when the driver enters a new passenger name. It shows **Welcome [name]**, **Hope you enjoy your ride.**, **If you need anything, please ask.**, and **Tap here to continue your experience**. Tap anywhere to go back to the ride screens. It uses the app's matching light and dark palette, flat surfaces, left-aligned text, and a plain underlined tap action. It shows once per name update, stays hidden during next-passenger reset, and has Spanish text.
+- Physical phone and tablet verification remains pending.
+- Build 110.
+
 ## Version 1.0.0-beta.4
 
 - Fixes the tablet music cover and karaoke display refreshing during playback. The phone now sends a player update only when the song, title, artist, play state, or error changes; playback position travels in the smaller karaoke clock update. The tablet also skips redundant UI redraws when the visible player state did not change.

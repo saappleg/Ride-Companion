@@ -122,6 +122,7 @@ import com.ridecompanion.app.ui.expressive.PassengerTab
 import com.ridecompanion.app.ui.expressive.PassengerTipOption
 import com.ridecompanion.app.ui.expressive.PassengerWeatherDetail
 import com.ridecompanion.app.ui.expressive.PassengerWeatherUi
+import com.ridecompanion.app.ui.expressive.PassengerWelcomeOverlay
 import com.ridecompanion.app.ui.expressive.PassengerWifiScreen
 import com.ridecompanion.app.ui.expressive.PassengerWifiUiState
 import com.ridecompanion.app.ui.expressive.PhoneConsoleCopy
@@ -295,6 +296,11 @@ class MainActivity : ComponentActivity() {
             setKaraokeMode(false)
         }
     }
+    private val welcomeBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            dismissRiderWelcome()
+        }
+    }
     private var renderedNightMode = false
     private var tabContentHost: FrameLayout? = null
     private var tabNavigationBar: View? = null
@@ -348,6 +354,8 @@ class MainActivity : ComponentActivity() {
     private var karaokeSubscribed = false
     private var karaokeSnapshot by mutableStateOf(KaraokeSnapshot())
     private var karaokeOverlayView: ComposeView? = null
+    private var welcomeOverlayView: ComposeView? = null
+    private var welcomeRiderName = ""
     private var guestWifiAvailable = false
     private var currentTrackArtwork = ""
     private var currentTrackArtworkBitmap: android.graphics.Bitmap? = null
@@ -551,7 +559,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     private val idleScreensaver = Runnable {
-        if (isTablet && !isFinishing && !karaokeMode && !adsPausedForRide && loadAdUris().isNotEmpty()) {
+        if (isTablet && !isFinishing && !karaokeMode && welcomeRiderName.isBlank() && !adsPausedForRide && loadAdUris().isNotEmpty()) {
             startActivity(Intent(this, AdScreensaverActivity::class.java))
         }
     }
@@ -570,6 +578,7 @@ class MainActivity : ComponentActivity() {
         if (isTablet && loadAdUris().isNotEmpty()) auditSelectedAdMedia()
         onBackPressedDispatcher.addCallback(this, phoneTabletPreviewBackCallback)
         onBackPressedDispatcher.addCallback(this, karaokeBackCallback)
+        onBackPressedDispatcher.addCallback(this, welcomeBackCallback)
         window.requestFeature(android.view.Window.FEATURE_NO_TITLE)
         renderedNightMode = PassengerDisplaySettings.isNightMode(this)
         if (!isTablet) {
@@ -739,6 +748,9 @@ class MainActivity : ComponentActivity() {
         tabPages.clear()
         tabPageBuilders.clear()
         tabItems.clear()
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(backgroundColor(PAGE))
+        }
         val shell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(backgroundColor(PAGE))
@@ -1027,7 +1039,34 @@ class MainActivity : ComponentActivity() {
         tabPageBuilders["Fun"] = { listOf(buildExpressivePage("Fun")) }
         tabPageBuilders["Info"] = { listOf(buildExpressivePage("Info")) }
         showPassengerTab(activePassengerTab)
-        return shell
+        welcomeOverlayView = ComposeView(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            visibility = if (welcomeRiderName.isNotBlank() && !phoneTabletPreviewMode) View.VISIBLE else View.GONE
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            contentDescription = tr("Welcome screen")
+            setContent {
+                val revision = expressiveRevision.intValue
+                val riderName = welcomeRiderName
+                if (revision >= 0 && riderName.isNotBlank() && !phoneTabletPreviewMode) {
+                    val baseDensity = LocalDensity.current
+                    val textScale = PassengerDisplaySettings.textScale(this@MainActivity)
+                    CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, baseDensity.fontScale * textScale)) {
+                        RideCompanionExpressiveTheme(isDark = PassengerDisplaySettings.isNightMode(this@MainActivity)) {
+                            PassengerWelcomeOverlay(
+                                riderName = riderName,
+                                copy = PassengerScreenCopy(::tr),
+                                onContinue = { dismissRiderWelcome() },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        root.addView(shell, FrameLayout.LayoutParams(-1, -1))
+        root.addView(welcomeOverlayView, FrameLayout.LayoutParams(-1, -1))
+        welcomeBackCallback.isEnabled = isTablet && welcomeRiderName.isNotBlank() && !phoneTabletPreviewMode
+        return root
     }
 
     private fun buildPhoneTabletPreviewShell(content: View): View {
@@ -4495,7 +4534,7 @@ class MainActivity : ComponentActivity() {
 
     private fun resetIdleTimer() {
         idleHandler.removeCallbacks(idleScreensaver)
-        if (!isTablet || passengerRoot == null || isFinishing || karaokeMode || adsPausedForRide) return
+        if (!isTablet || passengerRoot == null || isFinishing || karaokeMode || welcomeRiderName.isNotBlank() || adsPausedForRide) return
         val minutes = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).getInt("screensaver_idle_minutes", 5).coerceIn(1, 60)
         idleHandler.postDelayed(idleScreensaver, minutes * 60_000L)
     }
@@ -5100,6 +5139,14 @@ class MainActivity : ComponentActivity() {
                 "passengerInfo" -> {
                     val name = data.optString("driverName").ifBlank { "Your driver" }
                     val riderName = PassengerName.normalizeFirstName(data.optString("riderName")).orEmpty()
+                    val riderNameRevision = data.optLong("riderNameRevision", -1L)
+                    val welcomePrefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+                    val showWelcome = isTablet && !phoneTabletPreviewMode && PassengerWelcome.shouldShow(
+                        riderName = riderName,
+                        revision = riderNameRevision,
+                        shownName = welcomePrefs.getString(PassengerWelcome.PREF_SHOWN_NAME, "").orEmpty(),
+                        shownRevision = welcomePrefs.getLong(PassengerWelcome.PREF_SHOWN_REVISION, -1L),
+                    )
                     val note = data.optString("driverNote").ifBlank { "Happy to help with bags or a local recommendation." }
                     driverProfileValues = DRIVER_PROFILE_KEYS.associateWith { key -> data.optString(key) }
                     val syncedSteadlaneJson = data.optString("steadlaneRide")
@@ -5109,8 +5156,10 @@ class MainActivity : ComponentActivity() {
                     weatherAreaValue = if (weatherFresh) data.optString("weatherArea") else ""
                     weatherSummaryValue = if (weatherFresh) data.optString("weatherSummary") else ""
                     weatherTipValue = if (weatherFresh) data.optString("weatherTip") else ""
-                    getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
+                    welcomePrefs.edit()
                         .putString("current_rider_name", riderName)
+                        .putString(PassengerWelcome.PREF_SHOWN_NAME, riderName)
+                        .putLong(PassengerWelcome.PREF_SHOWN_REVISION, riderNameRevision)
                         .putString("driver_display_name", name)
                         .putString("driver_note", note)
                         .putString("driver_favorite", data.optString("driverFavorite"))
@@ -5121,6 +5170,11 @@ class MainActivity : ComponentActivity() {
                         .putString(SteadlaneRideSupport.PREF_STEADLANE_RIDE, syncedSteadlaneJson)
                         .also { editor -> DRIVER_PROFILE_KEYS.forEach { key -> editor.putString(key, driverProfileValues[key].orEmpty()) } }
                         .apply()
+                    if (showWelcome) {
+                        showRiderWelcome(riderName, riderNameRevision)
+                    } else if (riderName.isBlank()) {
+                        dismissRiderWelcome()
+                    }
                     if (weatherFresh) scheduleWeatherExpiry(weatherUpdatedAt) else weatherExpiryHandler.removeCallbacks(weatherExpiryCheck)
                     driverNameView?.text = name
                     driverProfileInitial?.text = name.trim().firstOrNull()?.uppercase() ?: "R"
@@ -5132,7 +5186,6 @@ class MainActivity : ComponentActivity() {
                     weatherTipView?.text = tr(weatherTipValue)
                     weatherTipView?.visibility = if (weatherTipValue.isBlank()) View.GONE else View.VISIBLE
                     updateExpressiveScreens()
-                    val riderNameRevision = data.optLong("riderNameRevision", -1L)
                     if (riderNameRevision >= 0L) {
                         tabletBleClient?.send(
                             JSONObject()
@@ -6069,6 +6122,26 @@ class MainActivity : ComponentActivity() {
         return sent
     }
 
+    private fun showRiderWelcome(riderName: String, revision: Long) {
+        if (!isTablet || phoneTabletPreviewMode || riderName.isBlank()) return
+        welcomeRiderName = riderName
+        welcomeOverlayView?.visibility = View.VISIBLE
+        welcomeBackCallback.isEnabled = true
+        resetIdleTimer()
+        AutoLog.log("tablet", "welcome show rev=$revision")
+        updateExpressiveScreens()
+    }
+
+    private fun dismissRiderWelcome() {
+        if (welcomeRiderName.isBlank()) return
+        welcomeRiderName = ""
+        welcomeOverlayView?.visibility = View.GONE
+        welcomeBackCallback.isEnabled = false
+        resetIdleTimer()
+        AutoLog.log("tablet", "welcome dismissed")
+        updateExpressiveScreens()
+    }
+
     private fun setKaraokeMode(enabled: Boolean) {
         if (!isTablet || phoneTabletPreviewMode || karaokeMode == enabled) return
         karaokeMode = enabled
@@ -6386,6 +6459,7 @@ class MainActivity : ComponentActivity() {
             return false
         }
         setKaraokeMode(false)
+        dismissRiderWelcome()
         passengerGeneration++
         dismissPassengerDialogs()
         expressiveBrightnessPreview = null

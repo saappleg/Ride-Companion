@@ -63,6 +63,7 @@ import com.ridecompanion.app.ui.expressive.PassengerQuickPick
 import com.ridecompanion.app.ui.expressive.PassengerScreenCopy
 import com.ridecompanion.app.ui.expressive.PassengerWeatherDetail
 import com.ridecompanion.app.ui.expressive.PassengerWeatherUi
+import com.ridecompanion.app.ui.expressive.PassengerWelcomeOverlay
 import com.ridecompanion.app.ui.expressive.PassengerWifiScreen
 import com.ridecompanion.app.ui.expressive.PassengerWifiUiState
 import com.ridecompanion.app.ui.expressive.PhoneConsoleCopy
@@ -220,6 +221,7 @@ class LauncherPreviewActivity : ComponentActivity() {
                 onMemoryMatch = {}, onFindDifferences = {}, onHighScores = {}, modifier = modifier, textScale = textScale,
             )
             "info" -> PassengerInfoScreen(infoState(), copy, infoActions(), modifier)
+            "welcome" -> PassengerWelcomeOverlay("Sam", copy, onContinue = {}, modifier = modifier)
             "now-playing" -> PassengerMediaSidePanel(dockState(isDark, offline, compact = false), dockCopy(), dockActions(), modifier)
             else -> PassengerHomeScreen(
                 homeState(offline),
