@@ -1,5 +1,14 @@
 # Changelog
 
+## Version 1.0.0-beta.8
+
+- Redesigns the tablet Home and Info forecast for **Hourly** and **Weekly** modes with a blue sky panel, drawn weather icons, and shorter labels.
+- Weekly shows seven day cards with the day name, a weather icon, high and low temperatures, a short condition, and a rain drop with percent when rain is possible. All seven cards fit in one row when space allows; on narrow screens they scroll sideways.
+- Hourly shows a compact strip with the time, weather icon, temperature, and a rain drop with percent when rain is possible. All seven hours fit when space allows; otherwise the strip scrolls sideways.
+- Renames the Daily chip to **Hourly** and adds short labels and Spanish text for the new forecast cards.
+- Physical phone and tablet verification of the new forecast layout remains pending.
+- Build 113.
+
 ## Version 1.0.0-beta.7
 
 - Switches tablet weather to MET Norway Locationforecast, which is free to use for any purpose, including paid apps and ads, under CC BY 4.0 and needs no API key. Shows current conditions, the next 7 hourly readings, and a 7-day forecast. The tablet Home and Info weather cards keep the **Daily / Weekly** switch: **Daily** shows the next 7 hours and **Weekly** shows the next 7 days. The phone uses its approximate location automatically (with an optional city override in the profile), and city lookup uses Android's built-in geocoder. Automatic updates wait for the provider's cache window (at least 30 minutes, with a 3-hour fallback), **Refresh local weather** checks for new weather after that window, and current conditions expire after 6 hours. The weather card credits **Weather data by MET Norway (CC BY 4.0)**.

@@ -123,6 +123,7 @@ import com.ridecompanion.app.ui.expressive.PassengerTipOption
 import com.ridecompanion.app.ui.expressive.HolidayEffectsOverlay
 import com.ridecompanion.app.ui.expressive.PassengerWeatherDetail
 import com.ridecompanion.app.ui.expressive.PassengerWeatherForecastDay
+import com.ridecompanion.app.ui.expressive.PassengerWeatherGlyph
 import com.ridecompanion.app.ui.expressive.PassengerWeatherHourUi
 import com.ridecompanion.app.ui.expressive.PassengerWeatherUi
 import com.ridecompanion.app.ui.expressive.PassengerWelcomeOverlay
@@ -2608,9 +2609,10 @@ class MainActivity : ComponentActivity() {
         weatherForecastHours.map { hour ->
             PassengerWeatherHourUi(
                 timeLabel = hour.time,
-                condition = tr(hour.condition),
+                condition = tr(shortWeatherConditionKey(hour.condition)),
                 temperature = "${hour.temperatureF}°F",
-                rain = if (hour.rainChance > 0) "${tr("Rain")} ${hour.rainChance}%" else "",
+                rainPercent = hour.rainChance.takeIf { it > 0 },
+                glyph = weatherGlyph(hour.condition),
             )
         }
 
@@ -2623,11 +2625,38 @@ class MainActivity : ComponentActivity() {
             }
             PassengerWeatherForecastDay(
                 dayLabel = dayLabel,
-                condition = tr(day.condition),
-                highLow = "${tr("High")} ${day.highF}°F · ${tr("Low")} ${day.lowF}°F",
-                rain = if (day.rainChance > 0) "${tr("Rain")} ${day.rainChance}%" else "",
+                condition = tr(shortWeatherConditionKey(day.condition)),
+                high = "${day.highF}°F",
+                low = "${tr("Low")} ${day.lowF}°F",
+                rainPercent = day.rainChance.takeIf { it > 0 },
+                glyph = weatherGlyph(day.condition),
             )
         }
+
+    private fun shortWeatherConditionKey(condition: String): String = when (condition) {
+        "Overcast" -> "Cloudy"
+        "Foggy" -> "Fog"
+        "Thunderstorms" -> "Storms"
+        "Snow showers" -> "Flurries"
+        "Rain showers" -> "Showers"
+        "Current weather" -> "Weather"
+        else -> condition
+    }
+
+    private fun weatherGlyph(condition: String): PassengerWeatherGlyph = when (condition) {
+        "Clear" -> PassengerWeatherGlyph.CLEAR
+        "Partly cloudy" -> PassengerWeatherGlyph.PARTLY_CLOUDY
+        "Overcast" -> PassengerWeatherGlyph.CLOUDY
+        "Foggy" -> PassengerWeatherGlyph.FOG
+        "Thunderstorms" -> PassengerWeatherGlyph.STORM
+        "Sleet" -> PassengerWeatherGlyph.SLEET
+        "Snow showers" -> PassengerWeatherGlyph.SNOW_SHOWERS
+        "Snow" -> PassengerWeatherGlyph.SNOW
+        "Drizzle" -> PassengerWeatherGlyph.DRIZZLE
+        "Rain showers" -> PassengerWeatherGlyph.SHOWERS
+        "Rain" -> PassengerWeatherGlyph.RAIN
+        else -> PassengerWeatherGlyph.UNKNOWN
+    }
 
     private fun weekdayShortLabel(isoDate: String): String {
         val date = runCatching { java.time.LocalDate.parse(isoDate) }.getOrNull() ?: return isoDate

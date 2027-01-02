@@ -1,8 +1,11 @@
 package com.ridecompanion.app.ui.expressive
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
@@ -72,6 +75,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -80,6 +84,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -132,18 +137,36 @@ data class PassengerWeatherUi(
     val forecast: List<PassengerWeatherForecastDay> = emptyList(),
 )
 
+enum class PassengerWeatherGlyph {
+    CLEAR,
+    PARTLY_CLOUDY,
+    CLOUDY,
+    FOG,
+    STORM,
+    SLEET,
+    SNOW,
+    SNOW_SHOWERS,
+    DRIZZLE,
+    SHOWERS,
+    RAIN,
+    UNKNOWN,
+}
+
 data class PassengerWeatherHourUi(
     val timeLabel: String,
     val condition: String,
     val temperature: String,
-    val rain: String = "",
+    val rainPercent: Int? = null,
+    val glyph: PassengerWeatherGlyph = PassengerWeatherGlyph.UNKNOWN,
 )
 
 data class PassengerWeatherForecastDay(
     val dayLabel: String,
     val condition: String,
-    val highLow: String,
-    val rain: String = "",
+    val high: String,
+    val low: String = "",
+    val rainPercent: Int? = null,
+    val glyph: PassengerWeatherGlyph = PassengerWeatherGlyph.UNKNOWN,
 )
 
 data class PassengerHomeActions(
@@ -1274,7 +1297,40 @@ private fun InfoSection(title: String? = null, content: @Composable ColumnScope.
     }
 }
 
-private enum class WeatherForecastMode { DAILY, WEEKLY }
+private enum class WeatherForecastMode { HOURLY, WEEKLY }
+
+private data class WeatherSkyPalette(
+    val skyTop: Color,
+    val skyBottom: Color,
+    val tile: Color,
+    val tileInk: Color,
+    val tileMuted: Color,
+    val accent: Color,
+)
+
+@Composable
+private fun weatherSkyPalette(): WeatherSkyPalette {
+    val night = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    return if (night) {
+        WeatherSkyPalette(
+            skyTop = Color(0xFF0D2734),
+            skyBottom = Color(0xFF184454),
+            tile = Color(0xFF1F4657),
+            tileInk = Color(0xFFF2FAFD),
+            tileMuted = Color(0xFFBBD7E3),
+            accent = Color(0xFF8AD9F5),
+        )
+    } else {
+        WeatherSkyPalette(
+            skyTop = Color(0xFF155E7E),
+            skyBottom = Color(0xFF2B87A4),
+            tile = Color(0xFFF4FBFE),
+            tileInk = Color(0xFF103545),
+            tileMuted = Color(0xFF3F6879),
+            accent = Color(0xFF176A93),
+        )
+    }
+}
 
 @Composable
 private fun WeatherForecastList(
@@ -1285,7 +1341,7 @@ private fun WeatherForecastList(
 ) {
     if (hourly.isEmpty() && forecast.isEmpty()) return
     var mode by rememberSaveable { mutableStateOf(WeatherForecastMode.WEEKLY) }
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         HorizontalDivider()
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
@@ -1293,9 +1349,9 @@ private fun WeatherForecastList(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             FilterChip(
-                selected = mode == WeatherForecastMode.DAILY,
-                onClick = { mode = WeatherForecastMode.DAILY },
-                label = { Text(copy.text("Daily")) },
+                selected = mode == WeatherForecastMode.HOURLY,
+                onClick = { mode = WeatherForecastMode.HOURLY },
+                label = { Text(copy.text("Hourly")) },
                 modifier = Modifier.heightIn(min = 48.dp),
             )
             FilterChip(
@@ -1305,13 +1361,7 @@ private fun WeatherForecastList(
                 modifier = Modifier.heightIn(min = 48.dp),
             )
         }
-        Text(
-            copy.text(if (mode == WeatherForecastMode.DAILY) "Next 7 hours" else "Weekly forecast"),
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.semantics { heading() },
-        )
-        if (mode == WeatherForecastMode.DAILY) {
+        if (mode == WeatherForecastMode.HOURLY) {
             if (hourly.isEmpty()) {
                 Text(
                     copy.text("Hourly forecast isn't available right now."),
@@ -1319,32 +1369,20 @@ private fun WeatherForecastList(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                hourly.forEachIndexed { index, hour ->
-                    if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    WeatherForecastRow(
-                        label = hour.timeLabel,
-                        condition = hour.condition,
-                        rain = hour.rain,
-                        value = hour.temperature,
-                    )
+                WeatherSkyPanel(copy.text("Next 7 hours")) { palette ->
+                    HourlyForecastStrip(hourly, copy, palette)
                 }
             }
         } else {
             if (forecast.isEmpty()) {
                 Text(
-                    copy.text("Daily forecast isn't available right now."),
+                    copy.text("Weekly forecast isn't available right now."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                forecast.forEachIndexed { index, day ->
-                    if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    WeatherForecastRow(
-                        label = day.dayLabel,
-                        condition = day.condition,
-                        rain = day.rain,
-                        value = day.highLow,
-                    )
+                WeatherSkyPanel(copy.text("Weekly forecast")) { palette ->
+                    WeeklyForecastTiles(forecast, copy, palette)
                 }
             }
         }
@@ -1352,43 +1390,397 @@ private fun WeatherForecastList(
 }
 
 @Composable
-private fun WeatherForecastRow(
-    label: String,
-    condition: String,
-    rain: String,
-    value: String,
+private fun WeatherSkyPanel(
+    title: String,
+    content: @Composable ColumnScope.(WeatherSkyPalette) -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    val palette = weatherSkyPalette()
+    Column(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+            .background(Brush.verticalGradient(listOf(palette.skyTop, palette.skyBottom)))
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            title,
+            color = Color.White,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.semantics { heading() },
+        )
+        content(palette)
+    }
+}
+
+@Composable
+private fun WeeklyForecastTiles(
+    days: List<PassengerWeatherForecastDay>,
+    copy: PassengerScreenCopy,
+    palette: WeatherSkyPalette,
+) {
+    val gap = 8.dp
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val minTileWidth = 92.dp
+        val fitAll = maxWidth >= minTileWidth * days.size.toFloat() + gap * (days.size - 1).coerceAtLeast(0).toFloat()
+        if (fitAll) {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                days.forEach { day ->
+                    WeeklyForecastTile(day, copy, palette, Modifier.weight(1f).fillMaxHeight())
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                days.forEach { day ->
+                    WeeklyForecastTile(day, copy, palette, Modifier.width(102.dp).fillMaxHeight())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeeklyForecastTile(
+    day: PassengerWeatherForecastDay,
+    copy: PassengerScreenCopy,
+    palette: WeatherSkyPalette,
+    modifier: Modifier = Modifier,
+) {
+    val description = buildList {
+        add(day.dayLabel)
+        add("${copy.text("High")} ${day.high}")
+        if (day.low.isNotBlank()) add(day.low)
+        add(day.condition)
+        day.rainPercent?.let { add("${copy.text("Rain")} $it%") }
+    }.joinToString(", ")
+    Surface(
+        modifier = modifier.clearAndSetSemantics { contentDescription = description },
+        shape = RoundedCornerShape(18.dp),
+        color = palette.tile,
+        contentColor = palette.tileInk,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             Text(
-                label,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
+                day.dayLabel,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
             )
-            val detail = listOf(condition, rain).filter(String::isNotBlank).joinToString(" · ")
-            if (detail.isNotBlank()) {
+            WeatherGlyphArt(day.glyph, Modifier.size(52.dp))
+            Text(
+                day.high,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+            if (day.low.isNotBlank()) {
                 Text(
-                    detail,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
+                    day.low,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.tileMuted,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            Text(
+                day.condition,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.tileInk.copy(alpha = 0.86f),
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                minLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.weight(1f))
+            if (day.rainPercent != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    RainDropGlyph(palette.accent, Modifier.size(10.dp))
+                    Text(
+                        "${day.rainPercent}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.accent,
+                    )
+                }
+            } else {
+                Spacer(Modifier.height(16.dp))
+            }
         }
+    }
+}
+
+@Composable
+private fun HourlyForecastStrip(
+    hours: List<PassengerWeatherHourUi>,
+    copy: PassengerScreenCopy,
+    palette: WeatherSkyPalette,
+) {
+    val gap = 4.dp
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val fitAll = maxWidth >= 68.dp * hours.size.toFloat() + gap * (hours.size - 1).coerceAtLeast(0).toFloat()
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = palette.tile,
+            contentColor = palette.tileInk,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+        ) {
+            if (fitAll) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    hours.forEach { hour ->
+                        HourlyForecastColumn(hour, copy, palette, Modifier.weight(1f))
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    hours.forEach { hour ->
+                        HourlyForecastColumn(hour, copy, palette, Modifier.width(72.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HourlyForecastColumn(
+    hour: PassengerWeatherHourUi,
+    copy: PassengerScreenCopy,
+    palette: WeatherSkyPalette,
+    modifier: Modifier = Modifier,
+) {
+    val description = buildList {
+        add(hour.timeLabel)
+        add(hour.condition)
+        add(hour.temperature)
+        hour.rainPercent?.let { add("${copy.text("Rain")} $it%") }
+    }.joinToString(", ")
+    Column(
+        modifier = modifier.clearAndSetSemantics { contentDescription = description },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
         Text(
-            value,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 2,
+            hour.timeLabel,
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.tileMuted,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
         )
+        WeatherGlyphArt(hour.glyph, Modifier.size(38.dp))
+        Text(
+            hour.temperature,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
+        if (hour.rainPercent != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                RainDropGlyph(palette.accent, Modifier.size(9.dp))
+                Text(
+                    "${hour.rainPercent}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.accent,
+                )
+            }
+        } else {
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun RainDropGlyph(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val drop = Path().apply {
+            moveTo(w * 0.5f, 0f)
+            cubicTo(w * 0.72f, h * 0.32f, w, h * 0.55f, w * 0.5f, h)
+            cubicTo(0f, h * 0.55f, w * 0.28f, h * 0.32f, w * 0.5f, 0f)
+            close()
+        }
+        drawPath(drop, color)
+    }
+}
+
+@Composable
+private fun WeatherGlyphArt(glyph: PassengerWeatherGlyph, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val u = minOf(w, h)
+        val cloudOutline = Color(0xFF4F95B8)
+        val cloudFill = Color(0xFFF2FBFE)
+        val cloudShade = Color(0xFFD2EAF6)
+        val rainBlue = Color(0xFF2B8FD3)
+        val snowBlue = Color(0xFF6DB9DF)
+        val sunFill = Color(0xFFFFC83D)
+        val sunRay = Color(0xFFFF9C2E)
+        val sunLight = Color(0xFFFFE59A)
+        val boltFill = Color(0xFFFFC83D)
+        val fogBlue = Color(0xFF7FB4CA)
+
+        fun drawSun(cx: Float, cy: Float, radius: Float) {
+            val inner = radius * 1.35f
+            val outer = radius * 1.82f
+            for (i in 0 until 8) {
+                val angle = (i * 45.0) * Math.PI / 180.0
+                val dx = kotlin.math.cos(angle).toFloat()
+                val dy = kotlin.math.sin(angle).toFloat()
+                drawLine(
+                    color = sunRay,
+                    start = Offset(cx + dx * inner, cy + dy * inner),
+                    end = Offset(cx + dx * outer, cy + dy * outer),
+                    strokeWidth = u * 0.07f,
+                    cap = StrokeCap.Round,
+                )
+            }
+            drawCircle(sunFill, radius, Offset(cx, cy))
+            drawCircle(sunLight, radius * 0.38f, Offset(cx - radius * 0.28f, cy - radius * 0.28f))
+        }
+
+        fun drawCloud(cx: Float, top: Float, scale: Float) {
+            val cw = u * 0.72f * scale
+            val ch = u * 0.28f * scale
+            val left = cx - cw / 2f
+            fun body(color: Color, grow: Float) {
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(left - grow, top + ch * 0.26f - grow),
+                    size = Size(cw + grow * 2f, ch * 0.78f + grow * 2f),
+                    cornerRadius = CornerRadius(ch * 0.39f + grow, ch * 0.39f + grow),
+                )
+                drawCircle(color, u * 0.21f * scale + grow, Offset(left + cw * 0.32f, top + ch * 0.16f))
+                drawCircle(color, u * 0.16f * scale + grow, Offset(left + cw * 0.63f, top + ch * 0.27f))
+            }
+            body(cloudOutline, u * 0.028f)
+            body(cloudFill, 0f)
+            drawRoundRect(
+                color = cloudShade,
+                topLeft = Offset(left + cw * 0.16f, top + ch * 0.62f),
+                size = Size(cw * 0.70f, ch * 0.24f),
+                cornerRadius = CornerRadius(ch * 0.12f, ch * 0.12f),
+            )
+        }
+
+        fun drawRain(cx: Float, top: Float, count: Int, length: Float) {
+            val spread = u * 0.18f
+            for (i in 0 until count) {
+                val offset = (i - (count - 1) / 2f) * spread
+                drawLine(
+                    color = rainBlue,
+                    start = Offset(cx + offset + u * 0.035f, top),
+                    end = Offset(cx + offset - u * 0.035f, top + length),
+                    strokeWidth = u * 0.07f,
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+
+        fun drawSnow(cx: Float, top: Float, count: Int) {
+            val spread = u * 0.19f
+            for (i in 0 until count) {
+                val offset = (i - (count - 1) / 2f) * spread
+                val cy = top + if (i % 2 == 0) 0f else u * 0.06f
+                drawCircle(snowBlue, u * 0.05f, Offset(cx + offset, cy))
+                drawCircle(cloudFill, u * 0.025f, Offset(cx + offset - u * 0.015f, cy - u * 0.015f))
+            }
+        }
+
+        when (glyph) {
+            PassengerWeatherGlyph.CLEAR -> drawSun(w * 0.5f, h * 0.5f, u * 0.20f)
+            PassengerWeatherGlyph.PARTLY_CLOUDY -> {
+                drawSun(w * 0.34f, h * 0.34f, u * 0.16f)
+                drawCloud(w * 0.55f, h * 0.42f, 0.86f)
+            }
+            PassengerWeatherGlyph.CLOUDY -> {
+                drawCloud(w * 0.43f, h * 0.27f, 0.74f)
+                drawCloud(w * 0.55f, h * 0.43f, 0.86f)
+            }
+            PassengerWeatherGlyph.FOG -> {
+                drawCloud(w * 0.5f, h * 0.23f, 0.84f)
+                for (i in 0 until 3) {
+                    val y = h * (0.66f + i * 0.095f)
+                    val inset = u * (0.14f + i * 0.05f)
+                    drawLine(
+                        color = fogBlue,
+                        start = Offset(w * 0.18f + inset, y),
+                        end = Offset(w * 0.82f - inset, y),
+                        strokeWidth = u * 0.055f,
+                        cap = StrokeCap.Round,
+                    )
+                }
+            }
+            PassengerWeatherGlyph.STORM -> {
+                drawCloud(w * 0.5f, h * 0.27f, 0.9f)
+                val bolt = Path().apply {
+                    moveTo(w * 0.54f, h * 0.48f)
+                    lineTo(w * 0.40f, h * 0.70f)
+                    lineTo(w * 0.50f, h * 0.70f)
+                    lineTo(w * 0.43f, h * 0.92f)
+                    lineTo(w * 0.65f, h * 0.62f)
+                    lineTo(w * 0.53f, h * 0.62f)
+                    lineTo(w * 0.61f, h * 0.48f)
+                    close()
+                }
+                drawPath(bolt, boltFill)
+            }
+            PassengerWeatherGlyph.SLEET -> {
+                drawCloud(w * 0.5f, h * 0.27f, 0.88f)
+                drawRain(w * 0.42f, h * 0.70f, 1, u * 0.17f)
+                drawSnow(w * 0.58f, h * 0.78f, 1)
+            }
+            PassengerWeatherGlyph.SNOW -> {
+                drawCloud(w * 0.5f, h * 0.27f, 0.88f)
+                drawSnow(w * 0.5f, h * 0.76f, 3)
+            }
+            PassengerWeatherGlyph.SNOW_SHOWERS -> {
+                drawSun(w * 0.31f, h * 0.31f, u * 0.13f)
+                drawCloud(w * 0.53f, h * 0.38f, 0.82f)
+                drawSnow(w * 0.53f, h * 0.78f, 3)
+            }
+            PassengerWeatherGlyph.DRIZZLE -> {
+                drawCloud(w * 0.5f, h * 0.30f, 0.88f)
+                drawRain(w * 0.45f, h * 0.72f, 2, u * 0.12f)
+            }
+            PassengerWeatherGlyph.SHOWERS -> {
+                drawSun(w * 0.31f, h * 0.31f, u * 0.13f)
+                drawCloud(w * 0.53f, h * 0.38f, 0.82f)
+                drawRain(w * 0.53f, h * 0.72f, 2, u * 0.16f)
+            }
+            PassengerWeatherGlyph.RAIN -> {
+                drawCloud(w * 0.5f, h * 0.27f, 0.88f)
+                drawRain(w * 0.5f, h * 0.70f, 3, u * 0.18f)
+            }
+            PassengerWeatherGlyph.UNKNOWN -> drawCloud(w * 0.5f, h * 0.33f, 0.86f)
+        }
     }
 }
 
