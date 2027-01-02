@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -35,6 +34,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Surface
+import androidx.compose.material3.rememberSliderState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -166,7 +166,6 @@ fun PhoneDriverConsole(
                 )
                 FrostedGlassSurface(
                     modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 24.dp,
                     tint = MaterialTheme.colorScheme.surface,
                 ) {
                     NavigationBar(
@@ -412,11 +411,15 @@ private fun ColumnScope.ConnectPage(
             else -> "0 ms · ${copy.text("Default")}"
         }
         Text(amount, style = MaterialTheme.typography.titleMedium)
-        Slider(
+        val timingSlider = rememberSliderState(
             value = adjustment.toFloat(),
-            onValueChange = { actions.onKaraokeSyncAdjustmentChanged(it.toInt()) },
-            valueRange = -1_500f..1_500f,
             steps = 29,
+            trackRange = -1_500f..1_500f,
+        )
+        timingSlider.value = adjustment.toFloat()
+        Slider(
+            state = timingSlider,
+            onValueChange = { actions.onKaraokeSyncAdjustmentChanged(it.toInt()) },
             modifier = Modifier.fillMaxWidth().semantics {
                 contentDescription = copy.text("Karaoke lyric timing")
             },
@@ -524,8 +527,8 @@ private fun ColumnScope.ConnectPage(
                     modifier = Modifier
                         .size(220.dp)
                         .semantics { contentDescription = copy.text("Music control QR code") },
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color.White,
+                    shape = MaterialTheme.shapes.medium,
+                    color = QrCodeSurface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
                     Image(
@@ -877,7 +880,6 @@ private fun NextPassengerAction(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 1.dp,
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),

@@ -5,13 +5,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -33,10 +34,14 @@ internal fun TabletJamDialog(jam: TabletJam, qr: ImageBitmap?, language: String,
     var tab by remember { mutableIntStateOf(0) }
     val tabs = listOf(label("Requests", "Pedidos"), label("Group picks", "Sugerencias"), label("Search", "Buscar"))
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxWidth(.94f).fillMaxHeight(.94f), shape = RoundedCornerShape(24.dp)) {
+        Surface(Modifier.fillMaxWidth(.94f).fillMaxHeight(.94f), shape = MaterialTheme.shapes.extraLarge) {
             Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Car Jam", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        "Car Jam",
+                        Modifier.weight(1f).semantics { heading() },
+                        style = MaterialTheme.typography.headlineSmallEmphasized,
+                    )
                     if (!connected) Text(label("Reconnecting to phone…", "Reconectando al teléfono…"),
                         style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = close) { Text(label("Done", "Cerrar")) }
@@ -45,32 +50,45 @@ internal fun TabletJamDialog(jam: TabletJam, qr: ImageBitmap?, language: String,
                     LazyColumn(Modifier.width(176.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         if (qr != null) item {
                             Image(qr, label("Join Car Jam", "Unirse a Car Jam"),
-                                Modifier.size(156.dp).background(Color.White).padding(7.dp))
+                                Modifier.size(156.dp).background(QrCodeSurface, MaterialTheme.shapes.medium).padding(7.dp))
                             Text(label("Scan or use this screen", "Escanea o usa la pantalla"),
                                 style = MaterialTheme.typography.bodySmall)
                         }
-                        item { Text(label("Tablet avatar", "Avatar de la tableta"), Modifier.padding(top = 10.dp)) }
+                        item {
+                            Text(
+                                label("Tablet avatar", "Avatar de la tableta"),
+                                Modifier.padding(top = 10.dp).semantics { heading() },
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                        }
                         items(jam.faces.chunked(3)) { icons ->
                             Row {
                                 icons.forEach { icon ->
+                                    val isMine = jam.face == icon
                                     TextButton(onClick = { jam.send("avatar", jam.faces.indexOf(icon).toString()) },
-                                        modifier = Modifier.size(52.dp),
+                                        modifier = Modifier
+                                            .size(52.dp)
+                                            .semantics { selected = isMine },
                                         contentPadding = PaddingValues(0.dp),
+                                        shape = MaterialTheme.shapes.medium,
                                         colors = ButtonDefaults.textButtonColors(containerColor =
-                                            if (jam.face == icon) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                                            if (isMine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
                                     ) { Text(icon, style = MaterialTheme.typography.titleLarge) }
                                 }
                             }
                         }
                     }
                     Column(Modifier.weight(1f)) {
-                        Row(Modifier.fillMaxWidth()) {
+                        PrimaryTabRow(
+                            selectedTabIndex = tab,
+                            containerColor = MaterialTheme.colorScheme.surface,
+                        ) {
                             tabs.forEachIndexed { i, name ->
-                                TextButton(onClick = { tab = i }, modifier = Modifier.weight(1f),
-                                    contentPadding = PaddingValues(horizontal = 3.dp),
-                                    colors = ButtonDefaults.textButtonColors(containerColor =
-                                        if (i == tab) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                                ) { Text(name) }
+                                Tab(
+                                    selected = tab == i,
+                                    onClick = { tab = i },
+                                    text = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                )
                             }
                         }
                         if (tab == 2) {

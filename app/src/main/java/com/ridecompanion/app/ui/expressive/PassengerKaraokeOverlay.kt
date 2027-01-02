@@ -12,7 +12,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import android.animation.ValueAnimator
 import androidx.compose.foundation.layout.Arrangement
@@ -28,12 +27,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,7 +55,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.window.core.layout.WindowSizeClass
 import com.ridecompanion.app.KaraokeLine
 import com.ridecompanion.app.KaraokeLyrics
 import com.ridecompanion.app.KaraokeSnapshot
@@ -103,16 +102,18 @@ internal fun PassengerKaraokeOverlay(
     modifier: Modifier = Modifier,
     artwork: ImageBitmap? = null,
 ) {
-    val foreground = if (isNightMode) Color(0xFFF9F8FF) else Color(0xFF201733)
-    val secondary = if (isNightMode) Color(0xFFD1CDE6) else Color(0xFF46375E)
-    val accent = if (isNightMode) Color(0xFFFFD77C) else Color(0xFF5621A1)
-    val sky = if (isNightMode) listOf(Color(0xFF30205C), Color(0xFF14142E), Color(0xFF093445))
-        else listOf(Color(0xFFE9DEFF), Color(0xFFFFF4EE), Color(0xFFC5F5F1))
-    val compact = LocalConfiguration.current.screenHeightDp < 520 || LocalDensity.current.fontScale > 1.3f
+    val palette = karaokeColors(isNightMode)
+    val foreground = palette.foreground
+    val secondary = palette.secondary
+    val accent = palette.accent
+    val sky = palette.sky
+    val compact = !currentWindowAdaptiveInfoV2().windowSizeClass
+        .isHeightAtLeastBreakpoint(WindowSizeClass.HEIGHT_DP_MEDIUM_LOWER_BOUND) ||
+        LocalDensity.current.fontScale > 1.3f
     Box(modifier = modifier.fillMaxSize().drawBehind {
         drawRect(Brush.linearGradient(sky))
-        val glow = if (isNightMode) Color(0xFFBB4DFF) else Color(0xFFA061FF)
-        val rim = if (isNightMode) Color(0xFF10E3BC) else Color(0xFF0DB0BF)
+        val glow = palette.glow
+        val rim = palette.rim
         drawRect(Brush.radialGradient(listOf(glow.copy(alpha = .32f), Color.Transparent),
             Offset(size.width * .09f, 0f), size.width * .52f))
         drawRect(Brush.radialGradient(listOf(rim.copy(alpha = .23f), Color.Transparent),
@@ -141,13 +142,13 @@ internal fun PassengerKaraokeOverlay(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                val cover = Modifier.size(if (compact) 52.dp else 84.dp).clip(RoundedCornerShape(16.dp))
+                val cover = Modifier.size(if (compact) 52.dp else 84.dp).clip(MaterialTheme.shapes.large)
                 if (artwork != null) {
                     Image(artwork, null, cover, contentScale = ContentScale.Crop)
                 } else {
-                    Box(cover.background(Brush.linearGradient(listOf(Color(0xFF713DB4), Color(0xFF156582)))),
+                    Box(cover.background(Brush.linearGradient(palette.artworkCover)),
                         contentAlignment = Alignment.Center) {
-                        Icon(painterResource(R.drawable.ic_tab_music), null, Modifier.size(32.dp), tint = Color.White)
+                        Icon(painterResource(R.drawable.ic_tab_music), null, Modifier.size(32.dp), tint = palette.onArtwork)
                     }
                 }
                 Spacer(Modifier.width(14.dp))
@@ -155,9 +156,7 @@ internal fun PassengerKaraokeOverlay(
                     Text(
                         text = copy.heading,
                         color = accent,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 2.sp,
+                        style = MaterialTheme.typography.labelLargeEmphasized,
                     )
                     Text(
                         text = title,
@@ -187,7 +186,7 @@ internal fun PassengerKaraokeOverlay(
                         },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Text("×", color = foreground, fontSize = 30.sp, lineHeight = 30.sp)
+                        Text("×", color = foreground, style = MaterialTheme.typography.headlineSmall)
                     }
                 }
             }
@@ -221,7 +220,7 @@ internal fun PassengerKaraokeOverlay(
                         Spacer(Modifier.height(12.dp))
                         Surface(
                             onClick = actions.onRetry,
-                            shape = RoundedCornerShape(16.dp),
+                            shape = MaterialTheme.shapes.large,
                             color = accent.copy(alpha = 0.13f),
                             contentColor = accent,
                         ) {
@@ -302,8 +301,7 @@ private fun SyncedKaraokeLines(
         Text(
             text = previous.text,
             color = secondary,
-            fontSize = 20.sp,
-            lineHeight = 28.sp,
+            style = MaterialTheme.typography.titleLarge,
             textAlign = TextAlign.Center,
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,
@@ -324,9 +322,7 @@ private fun SyncedKaraokeLines(
         Text(
             text = highlightedLine(current, positionMs, foreground, accent),
             color = foreground,
-            fontSize = if (compact) 26.sp else 40.sp,
-            lineHeight = if (compact) 32.sp else 50.sp,
-            fontWeight = FontWeight.SemiBold,
+            style = if (compact) MaterialTheme.typography.headlineSmallEmphasized else MaterialTheme.typography.displaySmallEmphasized,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
         )
@@ -350,14 +346,12 @@ private fun SyncedKaraokeLines(
         Text(
             text = copy.nextUp,
             color = accent,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.labelSmallEmphasized,
         )
         Text(
             text = next.text,
             color = secondary,
-            fontSize = if (compact) 17.sp else 22.sp,
-            lineHeight = if (compact) 22.sp else 30.sp,
+            style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
             textAlign = TextAlign.Center,
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,

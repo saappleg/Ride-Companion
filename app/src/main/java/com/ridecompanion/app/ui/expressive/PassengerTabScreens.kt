@@ -37,7 +37,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
@@ -54,11 +53,16 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
+import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,7 +77,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -82,11 +86,11 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.window.core.layout.WindowSizeClass
 
 /** Resolves passenger-facing copy through the app's existing English/Spanish string table. */
 fun interface PassengerScreenCopy {
@@ -352,7 +356,6 @@ fun PassengerWifiScreen(
                 Text(
                     copy.text("Guest Wi-Fi"),
                     style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.semantics { heading() },
                 )
                 TextButton(onClick = onClose, modifier = Modifier.heightIn(min = 48.dp)) {
@@ -406,9 +409,8 @@ fun PassengerWifiScreen(
 private fun WifiQrImage(bitmap: ImageBitmap, size: androidx.compose.ui.unit.Dp, copy: PassengerScreenCopy) {
     Surface(
         modifier = Modifier.size(size),
-        color = Color.White,
+        color = QrCodeSurface,
         shape = MaterialTheme.shapes.large,
-        tonalElevation = 1.dp,
     ) {
         Image(
             bitmap = bitmap,
@@ -434,7 +436,7 @@ private fun WifiDetails(
         Text(copy.text("Scan this QR code to join. Or use the network name and password below."), style = MaterialTheme.typography.bodyLarge)
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(copy.text("Network name"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(state.networkName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text(state.networkName, style = MaterialTheme.typography.titleLarge)
         }
         if (state.password.isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -466,11 +468,15 @@ fun PassengerHomeScreen(
     actions: PassengerHomeActions,
     modifier: Modifier = Modifier,
 ) {
-    val screenHeightDp = LocalConfiguration.current.screenHeightDp
-    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-    val compactHome = LocalConfiguration.current.screenWidthDp < 600 || screenHeightDp < 520 || (screenHeightDp < 640 && fontScale >= 1.4f)
+    val density = LocalDensity.current
+    val windowSizeClass = currentWindowAdaptiveInfoV2().windowSizeClass
+    val fontScale = density.fontScale.coerceAtLeast(1f)
+    val heightDp = with(density) { LocalWindowInfo.current.containerSize.height.toDp() }
+    val compactHome = !windowSizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND) ||
+        !windowSizeClass.isHeightAtLeastBreakpoint(WindowSizeClass.HEIGHT_DP_MEDIUM_LOWER_BOUND) ||
+        (heightDp < 640.dp && fontScale >= 1.4f)
 
-    val tileHeight = if (compactHome) 64.dp else (screenHeightDp * 0.19f).coerceIn(96f, 184f).dp
+    val tileHeight = if (compactHome) 64.dp else (heightDp.value * 0.19f).coerceIn(96f, 184f).dp
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -541,7 +547,7 @@ fun PassengerHomeScreen(
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                Text(copy.text("Quick requests"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(copy.text("Quick requests"), style = MaterialTheme.typography.titleMedium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf("Cooler", "Warmer", "Quiet ride", "Charger").forEach { request ->
                         FilterChip(
@@ -571,7 +577,7 @@ fun PassengerHomeScreen(
         if (state.phoneConnected && state.quickPicks.isNotEmpty()) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(copy.text("Music picks"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(copy.text("Music picks"), style = MaterialTheme.typography.titleMedium)
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
                         val count = when {
                             maxWidth >= 580.dp -> 3
@@ -585,12 +591,12 @@ fun PassengerHomeScreen(
                                         Card(
                                             onClick = { actions.onSearchQuickPick(pick) },
                                             modifier = Modifier.weight(1f).fillMaxHeight(),
-                                            shape = RoundedCornerShape(18.dp),
+                                            shape = MaterialTheme.shapes.largeIncreased,
                                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
                                         ) {
                                             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                                 Column(Modifier.weight(1f)) {
-                                                    Text(pick.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                                    Text(pick.label, style = MaterialTheme.typography.titleMediumEmphasized)
                                                     Text(pick.query, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                                 }
                                                 Text("↗", style = MaterialTheme.typography.titleLarge)
@@ -658,15 +664,14 @@ private fun PassengerHomeHeader(
     }.orEmpty()
 
     val night = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val sky = if (night) listOf(Color(0xFF142B41), Color(0xFF215265), Color(0xFF955C68))
-        else listOf(Color(0xFF124555), Color(0xFF15696F), Color(0xFFE79C73))
+    val palette = homeHeaderPalette(night)
     Column(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
-            .background(Brush.horizontalGradient(sky))
+        modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraLarge)
+            .background(Brush.horizontalGradient(palette.sky))
             .drawBehind {
                 val w = size.width
                 val h = size.height
-                drawCircle(Color(0xFFFFDEA5), minOf(h * .23f, w * .048f), Offset(w * .87f, h * .42f))
+                drawCircle(palette.sun, minOf(h * .23f, w * .048f), Offset(w * .87f, h * .42f))
                 fun ridge(y: Float, tone: Color) {
                     val path = Path().apply {
                         moveTo(w * .54f, h)
@@ -677,20 +682,20 @@ private fun PassengerHomeHeader(
                     }
                     drawPath(path, tone)
                 }
-                ridge(.38f, Color(0xFF336178))
-                ridge(.57f, Color(0xFF173E52))
-                ridge(.71f, Color(0xFF102E40))
+                ridge(.38f, palette.ridgeFar)
+                ridge(.57f, palette.ridgeMid)
+                ridge(.71f, palette.ridgeNear)
             }
             .padding(horizontal = if (compactHeight) 14.dp else 22.dp, vertical = if (compactHeight) 6.dp else 20.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(greeting, Modifier.fillMaxWidth(.77f).semantics { heading() }, color = Color.White,
-            style = if (compactHeight) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(welcomeDetail, Modifier.fillMaxWidth(.73f), color = Color.White,
+        Text(greeting, Modifier.fillMaxWidth(.77f).semantics { heading() }, color = palette.ink,
+            style = if (compactHeight) MaterialTheme.typography.titleLargeEmphasized else MaterialTheme.typography.headlineMediumEmphasized,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(welcomeDetail, Modifier.fillMaxWidth(.73f), color = palette.ink,
             style = MaterialTheme.typography.bodyMedium, maxLines = if (compactHeight) 1 else 2, overflow = TextOverflow.Ellipsis)
         if (weatherLine.isNotBlank()) {
-            Text(weatherLine, Modifier.fillMaxWidth(.73f), color = Color.White, style = MaterialTheme.typography.labelMedium,
+            Text(weatherLine, Modifier.fillMaxWidth(.73f), color = palette.ink, style = MaterialTheme.typography.labelMedium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -712,13 +717,13 @@ private fun HomeDashboardCard(
     modifier: Modifier,
 ) {
     val (tone, hint) = when (action.labelKey) {
-        "Music" -> Color(0xFF38CEB4) to "Find a song"
-        "Comfort" -> Color(0xFFFFA661) to "Temperature & more"
-        "Karaoke" -> Color(0xFFBE96FF) to "Sing along"
-        "Games & breaks" -> Color(0xFF7AB7FF) to "Pick a game"
-        "Guest Wi-Fi" -> Color(0xFF59CADB) to "Connect your phone"
-        "Enjoyed this ride?" -> Color(0xFF3A9D8F) to "Click here to book with me directly."
-        else -> Color(0xFF989FFF) to "Dim the screen"
+        "Music" -> HomeTileTones.Music to "Find a song"
+        "Comfort" -> HomeTileTones.Comfort to "Temperature & more"
+        "Karaoke" -> HomeTileTones.Karaoke to "Sing along"
+        "Games & breaks" -> HomeTileTones.Games to "Pick a game"
+        "Guest Wi-Fi" -> HomeTileTones.Wifi to "Connect your phone"
+        "Enjoyed this ride?" -> HomeTileTones.Ride to "Click here to book with me directly."
+        else -> HomeTileTones.Rest to "Dim the screen"
     }
     val night = MaterialTheme.colorScheme.surface.luminance() < .5f
     val ink = MaterialTheme.colorScheme.onSurface
@@ -726,7 +731,7 @@ private fun HomeDashboardCard(
     Card(
         onClick = action.onClick,
         modifier = modifier.heightIn(min = tileHeight),
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.largeIncreased,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
         Row(
@@ -736,8 +741,8 @@ private fun HomeDashboardCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 14.dp),
         ) {
-            Box(Modifier.size(if (compact) 28.dp else 48.dp).background(if (action.brandMark) Color(0xFF123D38) else tone, CircleShape), contentAlignment = Alignment.Center) {
-                val iconInk = Color(0xFF102132)
+            Box(Modifier.size(if (compact) 28.dp else 48.dp).background(if (action.brandMark) HomeTileTones.BrandBadge else tone, CircleShape), contentAlignment = Alignment.Center) {
+                val iconInk = HomeTileTones.Ink
                 if (action.iconResource != null && action.brandMark) {
                     Image(
                         painterResource(action.iconResource),
@@ -748,14 +753,14 @@ private fun HomeDashboardCard(
                 } else if (action.iconResource != null) {
                     Icon(painterResource(action.iconResource), null, Modifier.size(24.dp), tint = iconInk)
                 } else {
-                    Text(action.glyph.orEmpty(), color = iconInk, fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                    Text(action.glyph.orEmpty(), color = iconInk,
+                        style = MaterialTheme.typography.titleMediumEmphasized, maxLines = 1)
                 }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(copy.text(action.labelKey), color = ink,
                     style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (!compact) Text(copy.text(hint), color = ink.copy(alpha = .82f), style = MaterialTheme.typography.bodyMedium)
             }
         }
@@ -822,7 +827,7 @@ fun PassengerMusicScreen(
         if (state.phoneConnected && state.quickPicks.isNotEmpty()) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(copy.text("One-tap BitChord picks"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    Text(copy.text("One-tap BitChord picks"), style = MaterialTheme.typography.titleLarge)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                         state.quickPicks.forEach { pick ->
                             FilterChip(selected = false, onClick = { actions.onSearchQuickPick(pick) }, label = { Text(pick.label) })
@@ -948,7 +953,7 @@ private fun MusicResultRow(item: PassengerMusicItem, copy: PassengerScreenCopy, 
         Row(modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp).padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Artwork(item.artwork, modifier = Modifier.size(72.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(item.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(item.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(item.subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(item.typeLabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             }
@@ -967,7 +972,8 @@ private fun MusicResultRow(item: PassengerMusicItem, copy: PassengerScreenCopy, 
 @Composable
 private fun Artwork(artwork: ImageBitmap?, modifier: Modifier = Modifier) {
     Surface(
-        modifier = modifier.clip(RoundedCornerShape(16.dp)),
+        modifier = modifier,
+        shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.secondaryContainer,
         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
     ) {
@@ -1028,7 +1034,7 @@ fun PassengerComfortScreen(
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(copy.text("Need a hand?"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                    Text(copy.text("Need a hand?"), style = MaterialTheme.typography.headlineSmall)
                     Text(copy.text("These requests go to your driver right away."), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -1045,7 +1051,7 @@ fun PassengerComfortScreen(
                     ),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 15.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Text(copy.text(request.labelKey), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                        Text(copy.text(request.labelKey), style = MaterialTheme.typography.titleLarge)
                         Text(
                             copy.text(if (state.isSending) "Please wait" else "Tap to send"),
                             style = MaterialTheme.typography.labelLarge,
@@ -1056,7 +1062,7 @@ fun PassengerComfortScreen(
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(copy.text("Ride preferences"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                    Text(copy.text("Ride preferences"), style = MaterialTheme.typography.headlineSmall)
                     Text(copy.text("Choose one option in any section, then send your preferences together."), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -1125,7 +1131,7 @@ fun PassengerInfoScreen(
                     ProfilePortrait(state.profilePhoto, state.driverName)
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(copy.text("You're riding with"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                        Text(state.driverName.ifBlank { copy.text("Your driver") }, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+                        Text(state.driverName.ifBlank { copy.text("Your driver") }, style = MaterialTheme.typography.headlineMedium)
                         Text(state.driverNote.ifBlank { copy.text("Your driver hasn't added profile details yet.") }, style = MaterialTheme.typography.bodyLarge)
                     }
                 }
@@ -1138,7 +1144,7 @@ fun PassengerInfoScreen(
                     state.profileFacts.forEachIndexed { index, fact ->
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                             Text(fact.label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(fact.value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
+                            Text(fact.value, style = MaterialTheme.typography.titleLarge)
                         }
                         if (index != state.profileFacts.lastIndex) HorizontalDivider()
                     }
@@ -1165,7 +1171,7 @@ fun PassengerInfoScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(copy.text(option.label), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(option.value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Text(option.value, style = MaterialTheme.typography.titleMedium)
                             }
                             FilledTonalButton(
                                 onClick = { actions.onShowTipQr(option) },
@@ -1212,11 +1218,13 @@ fun PassengerInfoScreen(
                     HorizontalDivider()
                     Column(Modifier.fillMaxWidth()) {
                         Text(copy.text("Passenger screen brightness") + " · ${display.brightnessPercent.toInt()}%", style = MaterialTheme.typography.titleMedium)
+                        val brightnessValue = display.brightnessPercent.coerceIn(20f, 100f)
+                        val brightnessSlider = rememberSliderState(value = brightnessValue, trackRange = 20f..100f)
+                        brightnessSlider.value = brightnessValue
                         Slider(
-                            value = display.brightnessPercent.coerceIn(0f, 100f),
+                            state = brightnessSlider,
                             onValueChange = actions.onBrightnessChanged,
                             onValueChangeFinished = actions.onBrightnessChangeFinished,
-                            valueRange = 20f..100f,
                             modifier = Modifier.fillMaxWidth().semantics { contentDescription = copy.text("Screen brightness") },
                         )
                     }
@@ -1241,7 +1249,7 @@ private fun ProfilePortrait(photo: ImageBitmap?, driverName: String) {
             Image(photo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         } else {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                Text(driverName.trim().firstOrNull()?.uppercase() ?: "R", style = MaterialTheme.typography.displayMedium, fontWeight = FontWeight.SemiBold)
+                Text(driverName.trim().firstOrNull()?.uppercase() ?: "R", style = MaterialTheme.typography.displayMediumEmphasized)
             }
         }
     }
@@ -1261,7 +1269,7 @@ private fun SettingRow(title: String, value: String, control: @Composable () -> 
 @Composable
 private fun ScreenHeading(title: String, subtitle: String) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(title, style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
+        Text(title, style = MaterialTheme.typography.displaySmall, modifier = Modifier.semantics { heading() })
         Text(subtitle, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -1269,7 +1277,7 @@ private fun ScreenHeading(title: String, subtitle: String) {
 @Composable
 private fun SectionTitle(title: String, subtitle: String) {
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
+        Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
         Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -1279,7 +1287,7 @@ private fun MessageSection(message: String, supporting: String? = null, isError:
     val color = if (isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh
     val contentColor = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
     val statusSemantics = if (announceChanges) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier
-    Surface(modifier = statusSemantics, shape = RoundedCornerShape(18.dp), color = color, contentColor = contentColor) {
+    Surface(modifier = statusSemantics, shape = MaterialTheme.shapes.largeIncreased, color = color, contentColor = contentColor) {
         Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(message, style = MaterialTheme.typography.titleMedium)
             supporting?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
@@ -1291,46 +1299,13 @@ private fun MessageSection(message: String, supporting: String? = null, isError:
 private fun InfoSection(title: String? = null, content: @Composable ColumnScope.() -> Unit) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
         Column(modifier = Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            title?.let { Text(it, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() }) }
+            title?.let { Text(it, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() }) }
             content()
         }
     }
 }
 
 private enum class WeatherForecastMode { HOURLY, WEEKLY }
-
-private data class WeatherSkyPalette(
-    val skyTop: Color,
-    val skyBottom: Color,
-    val tile: Color,
-    val tileInk: Color,
-    val tileMuted: Color,
-    val accent: Color,
-)
-
-@Composable
-private fun weatherSkyPalette(): WeatherSkyPalette {
-    val night = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    return if (night) {
-        WeatherSkyPalette(
-            skyTop = Color(0xFF0D2734),
-            skyBottom = Color(0xFF184454),
-            tile = Color(0xFF1F4657),
-            tileInk = Color(0xFFF2FAFD),
-            tileMuted = Color(0xFFBBD7E3),
-            accent = Color(0xFF8AD9F5),
-        )
-    } else {
-        WeatherSkyPalette(
-            skyTop = Color(0xFF155E7E),
-            skyBottom = Color(0xFF2B87A4),
-            tile = Color(0xFFF4FBFE),
-            tileInk = Color(0xFF103545),
-            tileMuted = Color(0xFF3F6879),
-            accent = Color(0xFF176A93),
-        )
-    }
-}
 
 @Composable
 private fun WeatherForecastList(
@@ -1343,23 +1318,21 @@ private fun WeatherForecastList(
     var mode by rememberSaveable { mutableStateOf(WeatherForecastMode.WEEKLY) }
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         HorizontalDivider()
-        Row(
+        val modes = listOf(
+            WeatherForecastMode.HOURLY to copy.text("Hourly"),
+            WeatherForecastMode.WEEKLY to copy.text("Weekly"),
+        )
+        SingleChoiceSegmentedButtonRow(
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            FilterChip(
-                selected = mode == WeatherForecastMode.HOURLY,
-                onClick = { mode = WeatherForecastMode.HOURLY },
-                label = { Text(copy.text("Hourly")) },
-                modifier = Modifier.heightIn(min = 48.dp),
-            )
-            FilterChip(
-                selected = mode == WeatherForecastMode.WEEKLY,
-                onClick = { mode = WeatherForecastMode.WEEKLY },
-                label = { Text(copy.text("Weekly")) },
-                modifier = Modifier.heightIn(min = 48.dp),
-            )
+            modes.forEachIndexed { index, (option, label) ->
+                SegmentedButton(
+                    selected = mode == option,
+                    onClick = { mode = option },
+                    shape = SegmentedButtonDefaults.itemShape(index = index, count = modes.size),
+                    label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                )
+            }
         }
         if (mode == WeatherForecastMode.HOURLY) {
             if (hourly.isEmpty()) {
@@ -1394,18 +1367,17 @@ private fun WeatherSkyPanel(
     title: String,
     content: @Composable ColumnScope.(WeatherSkyPalette) -> Unit,
 ) {
-    val palette = weatherSkyPalette()
+    val palette = weatherSkyPalette(MaterialTheme.colorScheme.surface.luminance() < 0.5f)
     Column(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+        modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraLarge)
             .background(Brush.verticalGradient(listOf(palette.skyTop, palette.skyBottom)))
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
             title,
-            color = Color.White,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
+            color = palette.skyInk,
+            style = MaterialTheme.typography.titleMediumEmphasized,
             modifier = Modifier.semantics { heading() },
         )
         content(palette)
@@ -1460,10 +1432,10 @@ private fun WeeklyForecastTile(
     }.joinToString(", ")
     Surface(
         modifier = modifier.clearAndSetSemantics { contentDescription = description },
-        shape = RoundedCornerShape(18.dp),
+        shape = MaterialTheme.shapes.largeIncreased,
         color = palette.tile,
         contentColor = palette.tileInk,
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+        border = BorderStroke(1.dp, palette.tileBorder),
     ) {
         Column(
             modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 10.dp),
@@ -1472,8 +1444,7 @@ private fun WeeklyForecastTile(
         ) {
             Text(
                 day.dayLabel,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.labelMediumEmphasized,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
@@ -1481,8 +1452,7 @@ private fun WeeklyForecastTile(
             WeatherGlyphArt(day.glyph, Modifier.size(52.dp))
             Text(
                 day.high,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleLargeEmphasized,
                 maxLines = 1,
             )
             if (day.low.isNotBlank()) {
@@ -1512,8 +1482,7 @@ private fun WeeklyForecastTile(
                     RainDropGlyph(palette.accent, Modifier.size(10.dp))
                     Text(
                         "${day.rainPercent}%",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelSmallEmphasized,
                         color = palette.accent,
                     )
                 }
@@ -1535,10 +1504,10 @@ private fun HourlyForecastStrip(
         val fitAll = maxWidth >= 68.dp * hours.size.toFloat() + gap * (hours.size - 1).coerceAtLeast(0).toFloat()
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
+            shape = MaterialTheme.shapes.largeIncreased,
             color = palette.tile,
             contentColor = palette.tileInk,
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+            border = BorderStroke(1.dp, palette.tileBorder),
         ) {
             if (fitAll) {
                 Row(
@@ -1592,8 +1561,7 @@ private fun HourlyForecastColumn(
         WeatherGlyphArt(hour.glyph, Modifier.size(38.dp))
         Text(
             hour.temperature,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.titleMediumEmphasized,
             maxLines = 1,
         )
         if (hour.rainPercent != null) {
@@ -1604,8 +1572,7 @@ private fun HourlyForecastColumn(
                 RainDropGlyph(palette.accent, Modifier.size(9.dp))
                 Text(
                     "${hour.rainPercent}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.labelSmallEmphasized,
                     color = palette.accent,
                 )
             }
@@ -1636,16 +1603,16 @@ private fun WeatherGlyphArt(glyph: PassengerWeatherGlyph, modifier: Modifier = M
         val w = size.width
         val h = size.height
         val u = minOf(w, h)
-        val cloudOutline = Color(0xFF4F95B8)
-        val cloudFill = Color(0xFFF2FBFE)
-        val cloudShade = Color(0xFFD2EAF6)
-        val rainBlue = Color(0xFF2B8FD3)
-        val snowBlue = Color(0xFF6DB9DF)
-        val sunFill = Color(0xFFFFC83D)
-        val sunRay = Color(0xFFFF9C2E)
-        val sunLight = Color(0xFFFFE59A)
-        val boltFill = Color(0xFFFFC83D)
-        val fogBlue = Color(0xFF7FB4CA)
+        val cloudOutline = WeatherGlyphColors.CloudOutline
+        val cloudFill = WeatherGlyphColors.CloudFill
+        val cloudShade = WeatherGlyphColors.CloudShade
+        val rainBlue = WeatherGlyphColors.RainBlue
+        val snowBlue = WeatherGlyphColors.SnowBlue
+        val sunFill = WeatherGlyphColors.SunFill
+        val sunRay = WeatherGlyphColors.SunRay
+        val sunLight = WeatherGlyphColors.SunLight
+        val boltFill = WeatherGlyphColors.BoltFill
+        val fogBlue = WeatherGlyphColors.FogBlue
 
         fun drawSun(cx: Float, cy: Float, radius: Float) {
             val inner = radius * 1.35f
@@ -1803,12 +1770,12 @@ fun FollowYourRidePanel(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val accent = Color(0xFF123D38)
-    val accentBright = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Color(0xFF63D2C1) else accent
+    val accent = SteadlaneColors.Evergreen
+    val accentBright = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) SteadlaneColors.OnDarkContainer else accent
     Card(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
+        shape = MaterialTheme.shapes.extraLarge,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
         Column(
@@ -1838,8 +1805,7 @@ fun FollowYourRidePanel(
                     Column {
                         Text(
                             copy.text("Follow your ride"),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleMediumEmphasized,
                             color = accentBright,
                         )
                         val detail = buildList {
@@ -1859,7 +1825,6 @@ fun FollowYourRidePanel(
                 Text(
                     copy.text("View") + " →",
                     style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
                     color = accentBright,
                 )
             }
@@ -1907,7 +1872,7 @@ fun SteadlaneRidePathCanvas(
             }
             drawCircle(trackColor, radius = 6.dp.toPx(), center = coords.first())
             drawCircle(lineColor, radius = 8.dp.toPx(), center = coords.last())
-            drawCircle(Color.White, radius = 3.5.dp.toPx(), center = coords.last())
+            drawCircle(SteadlaneColors.OnBrand, radius = 3.5.dp.toPx(), center = coords.last())
         } else {
             val y = h / 2f
             val start = androidx.compose.ui.geometry.Offset(padX, y)
@@ -1919,7 +1884,7 @@ fun SteadlaneRidePathCanvas(
             drawCircle(lineColor, radius = 5.dp.toPx(), center = start)
             drawCircle(trackColor, radius = 5.dp.toPx(), center = end)
             drawCircle(lineColor, radius = 9.dp.toPx(), center = current)
-            drawCircle(Color.White, radius = 4.dp.toPx(), center = current)
+            drawCircle(SteadlaneColors.OnBrand, radius = 4.dp.toPx(), center = current)
         }
     }
 }
@@ -1932,9 +1897,10 @@ fun PassengerSteadlaneScreen(
     activeRide: PassengerSteadlaneRideUi = PassengerSteadlaneRideUi(),
     trackingQrBitmap: ImageBitmap? = null,
 ) {
-    val landscape = LocalConfiguration.current.screenWidthDp >= 560
-    val accent = Color(0xFF123D38)
-    val accentText = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Color(0xFF7FD1C4) else accent
+    val density = LocalDensity.current
+    val landscape = with(density) { LocalWindowInfo.current.containerSize.width.toDp() } >= 560.dp
+    val accent = SteadlaneColors.Evergreen
+    val accentText = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) SteadlaneColors.OnDark else accent
     Surface(
         modifier = modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.surface,
@@ -1965,8 +1931,7 @@ fun PassengerSteadlaneScreen(
                     }
                     Text(
                         if (activeRide.active) copy.text("Follow your ride") else "Steadlane",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.headlineSmallEmphasized,
                         color = accentText,
                     )
                 }
@@ -1981,7 +1946,7 @@ fun PassengerSteadlaneScreen(
                 ) {
                     item {
                         Card(
-                            shape = RoundedCornerShape(22.dp),
+                            shape = MaterialTheme.shapes.extraLarge,
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
                         ) {
                             Column(
@@ -1990,8 +1955,7 @@ fun PassengerSteadlaneScreen(
                             ) {
                                 Text(
                                     activeRide.destination.ifBlank { copy.text("Steadlane ride in progress") },
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.headlineSmallEmphasized,
                                 )
                                 val meta = buildList {
                                     if (activeRide.etaMinutes > 0) add("${copy.text("ETA")} ${activeRide.etaMinutes} min")
@@ -2022,9 +1986,8 @@ fun PassengerSteadlaneScreen(
                     if (trackingQrBitmap != null) {
                         item {
                             Surface(
-                                shape = RoundedCornerShape(22.dp),
-                                color = Color.White,
-                                tonalElevation = 2.dp,
+                                shape = MaterialTheme.shapes.extraLarge,
+                                color = QrCodeSurface,
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(18.dp),
@@ -2040,14 +2003,13 @@ fun PassengerSteadlaneScreen(
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(
                                             copy.text("Share this ride for safety"),
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.titleMediumEmphasized,
                                             color = accent,
                                         )
                                         Text(
                                             copy.text("Scan on your phone to follow this ride or share the link with someone you trust."),
                                             style = MaterialTheme.typography.bodyMedium,
-                                            color = Color(0xFF42544F),
+                                            color = SteadlaneColors.InkOnLightCard,
                                         )
                                     }
                                 }
@@ -2099,8 +2061,7 @@ private fun SteadlaneInfoCopy(
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text(
             copy.text("Enjoyed this ride?"),
-            style = MaterialTheme.typography.displaySmall,
-            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.displaySmallEmphasized,
             modifier = Modifier.semantics { heading() },
         )
         Text(
@@ -2109,21 +2070,19 @@ private fun SteadlaneInfoCopy(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Surface(
-            shape = RoundedCornerShape(16.dp),
+            shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
             Text(
                 copy.text("The driver you already know, for your next trip."),
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
                 color = accentText,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
             )
         }
         Text(
             "steadlane.now",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.titleMediumEmphasized,
             color = accentText,
         )
     }
@@ -2135,9 +2094,8 @@ private fun SteadlaneQrCard(
     accent: Color,
 ) {
     Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = Color.White,
-        tonalElevation = 2.dp,
+        shape = MaterialTheme.shapes.extraLarge,
+        color = QrCodeSurface,
     ) {
         Column(
             modifier = Modifier.padding(20.dp),
@@ -2152,8 +2110,7 @@ private fun SteadlaneQrCard(
             )
             Text(
                 copy.text("Scan to book with Steven"),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMediumEmphasized,
                 color = accent,
             )
         }

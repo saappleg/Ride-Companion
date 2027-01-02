@@ -27,8 +27,8 @@ android {
         minSdk = 26
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 113
-        versionName = "1.0.0-beta.8"
+        versionCode = 114
+        versionName = "1.0.0-beta.9"
     }
 
 
@@ -96,6 +96,8 @@ dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
     implementation("androidx.compose.material3:material3")
+    // Window size classes from currentWindowAdaptiveInfoV2 for adaptive layouts.
+    implementation("androidx.compose.material3.adaptive:adaptive")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
     debugImplementation("androidx.compose.ui:ui-tooling")

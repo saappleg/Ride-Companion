@@ -144,6 +144,21 @@ private fun GameChoiceButton(
     card: GameCard,
     modifier: Modifier = Modifier,
 ) {
+    val containerColor = if (card.featured) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val contentColor = if (card.featured) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val supportColor = if (card.featured) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
     Surface(
         onClick = card.onClick,
         modifier = modifier
@@ -151,9 +166,9 @@ private fun GameChoiceButton(
             .semantics(mergeDescendants = true) {
                 contentDescription = "${card.copy.title}. ${card.copy.description}. ${card.playLabel}"
             },
-        shape = MaterialTheme.shapes.medium,
-        color = if (card.featured) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = MaterialTheme.shapes.largeIncreased,
+        color = containerColor,
+        contentColor = contentColor,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
@@ -164,12 +179,12 @@ private fun GameChoiceButton(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = card.copy.title,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = contentColor,
                     style = MaterialTheme.typography.titleLarge,
                 )
                 Text(
                     text = card.copy.description,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = supportColor,
                     style = MaterialTheme.typography.bodyLarge,
                 )
             }

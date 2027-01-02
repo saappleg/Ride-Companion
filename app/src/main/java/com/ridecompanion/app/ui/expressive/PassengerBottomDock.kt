@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -57,7 +56,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.ridecompanion.app.R
 import java.text.DateFormat
 import java.util.Date
@@ -193,7 +191,7 @@ fun PassengerSideRail(
     }
     Surface(
         modifier = modifier.width(104.dp).fillMaxHeight(),
-        shape = RoundedCornerShape(18.dp),
+        shape = MaterialTheme.shapes.largeIncreased,
         color = DockColors.Bar,
         contentColor = DockColors.Text,
         tonalElevation = 0.dp,
@@ -209,7 +207,7 @@ fun PassengerSideRail(
                 modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
                     contentDescription = "${copy.bluetoothLabel}. $connectionLabel. ${copy.currentTimeLabel} $currentTime"
                 }.padding(top = 2.dp, bottom = 8.dp),
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.medium,
                 color = Color.Transparent,
                 shadowElevation = 0.dp,
             ) {
@@ -240,7 +238,6 @@ fun PassengerSideRail(
                         style = MaterialTheme.typography.titleSmall,
                         maxLines = 1,
                         softWrap = false,
-                        fontSize = 14.sp,
                     )
 
                 }
@@ -346,7 +343,7 @@ private fun DriverSettingsRailButton(
                 contentDescription = label
                 role = Role.Button
             },
-        shape = RoundedCornerShape(12.dp),
+        shape = MaterialTheme.shapes.medium,
         color = Color.Transparent,
         contentColor = if (enabled) DockColors.Muted else DockColors.Border,
         tonalElevation = 0.dp,
@@ -379,7 +376,6 @@ private fun DriverSettingsRailButton(
                 text = label,
                 color = if (enabled) DockColors.Muted else DockColors.Border,
                 style = MaterialTheme.typography.labelSmall,
-                fontSize = 10.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -401,10 +397,9 @@ fun PassengerCompactNavigationBar(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.largeIncreased,
         color = MaterialTheme.colorScheme.surfaceContainer,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        tonalElevation = 2.dp,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 4.dp, vertical = 4.dp),
@@ -425,7 +420,7 @@ fun PassengerCompactNavigationBar(
                             this.selected = selected
                             role = Role.Tab
                         },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = CircleShape,
                     color = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
                     contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                     tonalElevation = 0.dp,
@@ -476,10 +471,9 @@ fun PassengerCompactNowPlayingBar(
         val stacked = maxWidth < 480.dp
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
+            shape = MaterialTheme.shapes.largeIncreased,
             color = MaterialTheme.colorScheme.surfaceContainer,
             contentColor = MaterialTheme.colorScheme.onSurface,
-            tonalElevation = 2.dp,
         ) {
             if (stacked) {
                 Column(
@@ -534,7 +528,7 @@ private fun CompactNowPlayingSummary(
                 contentDescription = "$title. $artist. ${copy.openMediaControlsDescription}"
                 role = Role.Button
             },
-        shape = RoundedCornerShape(14.dp),
+        shape = MaterialTheme.shapes.large,
         color = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onSurface,
         tonalElevation = 0.dp,
@@ -610,7 +604,7 @@ private fun CompactNowPlayingControls(
                     contentDescription = "${copy.karaokeLabel}. ${copy.karaokeHint}"
                     role = Role.Button
                 },
-            shape = RoundedCornerShape(12.dp),
+            shape = MaterialTheme.shapes.medium,
             color = MaterialTheme.colorScheme.secondaryContainer,
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
             tonalElevation = 0.dp,
@@ -652,7 +646,6 @@ fun PassengerMediaSidePanel(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = panelMaxHeight),
-            cornerRadius = 24.dp,
             tint = DockColors.Bar,
         ) {
             Column(
@@ -684,7 +677,7 @@ fun PassengerMediaSidePanel(
                                     contentDescription = "$title. $artist. ${copy.openMediaControlsDescription}"
                                     role = Role.Button
                                 },
-                            shape = RoundedCornerShape(20.dp),
+                            shape = MaterialTheme.shapes.largeIncreased,
                             color = DockColors.Widget,
                             contentColor = DockColors.Text,
                             border = BorderStroke(1.dp, DockColors.Border),
@@ -770,10 +763,10 @@ fun PassengerMediaSidePanel(
                                             contentDescription = "${copy.karaokeLabel}. ${copy.karaokeHint}"
                                             role = Role.Button
                                         },
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = MaterialTheme.shapes.large,
                                     color = DockColors.Selected,
                                     contentColor = DockColors.Text,
-                                    border = BorderStroke(1.dp, DockColors.Border),
+                                    border = BorderStroke(1.dp, DockColors.Accent),
                                     tonalElevation = 0.dp,
                                     shadowElevation = 0.dp,
                                 ) {
@@ -785,7 +778,7 @@ fun PassengerMediaSidePanel(
                                         Text("♫", color = DockColors.Accent, style = MaterialTheme.typography.titleLarge)
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(copy.karaokeLabel, color = DockColors.Text, style = MaterialTheme.typography.titleSmall)
-                                            Text(copy.karaokeHint, color = DockColors.Muted, style = MaterialTheme.typography.bodySmall)
+                                            Text(copy.karaokeHint, color = DockColors.Text, style = MaterialTheme.typography.bodySmall)
                                         }
                                     }
                                 }
@@ -861,13 +854,13 @@ private fun NowPlayingArtwork(artwork: ImageBitmap?, size: Dp) {
             filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium,
             modifier = Modifier
                 .size(size)
-                .clip(RoundedCornerShape(12.dp)),
+                .clip(MaterialTheme.shapes.medium),
         )
     } else {
         Box(
             modifier = Modifier
                 .size(size)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(MaterialTheme.shapes.medium)
                 .background(DockColors.ArtworkPlaceholder),
             contentAlignment = Alignment.Center,
         ) {
@@ -947,8 +940,8 @@ private fun RemoteMusicControlSection(
                     modifier = Modifier
                         .size(128.dp)
                         .semantics { contentDescription = copy.remotePrompt },
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color.White,
+                    shape = MaterialTheme.shapes.medium,
+                    color = QrCodeSurface,
                     contentColor = DockColors.Bar,
                     border = BorderStroke(1.dp, DockColors.Border),
                 ) {
@@ -1013,7 +1006,7 @@ private fun SidePanelControlButton(
                 contentDescription = description
                 role = Role.Button
             },
-        shape = MaterialTheme.shapes.small,
+        shape = MaterialTheme.shapes.medium,
         color = Color.Transparent,
         contentColor = DockColors.Text,
         tonalElevation = 0.dp,
@@ -1030,7 +1023,7 @@ private fun SidePanelControlButton(
             Box(
                 modifier = Modifier
                     .size(26.dp)
-                    .clip(RoundedCornerShape(9.dp))
+                    .clip(MaterialTheme.shapes.small)
                     .background(DockColors.Widget),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1075,7 +1068,7 @@ private fun DockTabButton(
                 role = Role.Tab
             },
         enabled = true,
-        shape = RoundedCornerShape(14.dp),
+        shape = MaterialTheme.shapes.large,
         color = if (selected) DockColors.Selected else Color.Transparent,
         contentColor = textColor,
         tonalElevation = if (selected) 1.dp else 0.dp,
@@ -1124,7 +1117,7 @@ private fun PlaybackButton(
                 role = Role.Button
             },
         enabled = enabled,
-        shape = MaterialTheme.shapes.small,
+        shape = CircleShape,
         color = when {
             prominent && enabled -> DockColors.PlayButton
             prominent -> DockColors.DisabledPlayButton
@@ -1143,19 +1136,4 @@ private fun PlaybackButton(
             )
         }
     }
-}
-
-private object DockColors {
-    val Bar = Color(0xFF090B0C)
-    val Widget = Color(0xFF202426)
-    val ArtworkPlaceholder = Color(0xFF39464B)
-    val Border = Color(0xFF3D494E)
-    val Text = Color(0xFFF4F7F8)
-    val Muted = Color(0xFFB7C1C4)
-    val Accent = Color(0xFFB5E2BE)
-    val Selected = Color(0xFF294133)
-    val Connected = Color(0xFFB5E2BE)
-    val Disconnected = Color(0xFFFFB4A9)
-    val PlayButton = Color(0xFF3B4244)
-    val DisabledPlayButton = Color(0xFF303638)
 }

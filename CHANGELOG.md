@@ -1,5 +1,16 @@
 # Changelog
 
+## Version 1.0.0-beta.9
+
+- Updates the passenger screens and the phone console to follow Material 3 and Material 3 Expressive guidance. The evergreen and warm brand palette stays the same, and dynamic color is not used.
+- Adds the full Material 3 color role set to the light and dark themes, the official expressive corner radius scale (4, 8, 12, 16, 20, 28, 32, and 48 dp), and all 15 emphasized text styles. Screens use the theme tokens instead of fixed colors, corner radii, and font weights.
+- Fixes low-contrast text so it meets WCAG AA: the light Home header gradient, the bottom dock labels, borders, and selected state, the karaoke hint text, and the weather day sky panel.
+- Replaces the Hourly and Weekly chips with a single-choice segmented button, uses the Material 3 primary tab row in the tablet jam dialog, moves the karaoke timing slider to the current Material 3 slider API, and uses window size classes for adaptive layouts.
+- Removes vertical tint elevation from surfaces that use a custom color, and shows the games featured card text with the correct container color.
+- Adds `ThemeContrastTest` unit tests that check the color roles and the feature color tokens against WCAG AA contrast.
+- Physical phone and tablet visual check of the Material 3 update remains pending.
+- Build 114.
+
 ## Version 1.0.0-beta.8
 
 - Redesigns the tablet Home and Info forecast for **Hourly** and **Weekly** modes with a blue sky panel, drawn weather icons, and shorter labels.

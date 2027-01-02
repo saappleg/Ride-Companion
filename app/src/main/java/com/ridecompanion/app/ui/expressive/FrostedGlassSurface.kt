@@ -12,14 +12,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 
@@ -30,11 +29,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 @Composable
 fun FrostedGlassSurface(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 28.dp,
+    shape: Shape = MaterialTheme.shapes.extraLarge,
     tint: Color = MaterialTheme.colorScheme.surface,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(cornerRadius)
     val usesPlatformBlur = supportsPlatformBackdropBlur()
     val fallbackTint = if (usesPlatformBlur) Color.Transparent else tint.copy(alpha = 0.96f)
     val outline = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)

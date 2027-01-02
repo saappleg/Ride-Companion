@@ -279,7 +279,6 @@ fun HolidayEffectsOverlay(
                 text = dismissLabel,
                 color = GreetingText,
                 style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
             )
         }
