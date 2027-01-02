@@ -2590,7 +2590,11 @@ class PixelBridgeService : Service() {
         if (autoLocation && !hasCoordinates && city.isBlank()) return
         val providerFresh = prefs.getString("weather_provider", "") == WeatherClient.PROVIDER_ID
         val hourlyMissing = prefs.getString("weather_hourly", "").orEmpty().isBlank()
-        if (providerFresh && !hourlyMissing && !WeatherClient.shouldAutoRefresh(prefs.getLong("weather_updated_at", 0L))) return
+        if (providerFresh && !hourlyMissing && !WeatherClient.shouldAutoRefresh(
+                prefs.getLong("weather_updated_at", 0L),
+                prefs.getLong("weather_expires_at", 0L),
+            )
+        ) return
         val now = System.currentTimeMillis()
         if (lastWeatherAttemptAtMs > 0L && now >= lastWeatherAttemptAtMs &&
             now - lastWeatherAttemptAtMs < WEATHER_RETRY_DELAY_MS
@@ -2601,15 +2605,16 @@ class PixelBridgeService : Service() {
             weatherExecutor.execute {
                 try {
                     if (destroyed) return@execute
-                    val apiKey = SecureSecretStore.get(this, "open_meteo_api_key").orEmpty().trim()
                     val current = when {
                         autoLocation && hasCoordinates -> WeatherClient.forecastForCoordinates(
                             latitude!!,
                             longitude!!,
                             prefs.getString("weather_location_area", "").orEmpty(),
-                            apiKey,
                         )
-                        city.isNotBlank() -> WeatherClient.forecastForCity(city, apiKey)
+                        city.isNotBlank() -> {
+                            val place = WeatherLocationResolver.geocodeCity(this, city)
+                            WeatherClient.forecastForCoordinates(place.latitude, place.longitude, place.area)
+                        }
                         else -> return@execute
                     }
                     if (destroyed) return@execute
@@ -2627,6 +2632,7 @@ class PixelBridgeService : Service() {
                         .putString("weather_hourly", hourlyJson)
                         .putString("weather_provider", WeatherClient.PROVIDER_ID)
                         .putLong("weather_updated_at", updatedAt)
+                        .putLong("weather_expires_at", current.optLong("expiresAt", 0L))
                         .apply()
                     AutoLog.log(
                         "weather",

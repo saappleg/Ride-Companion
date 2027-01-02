@@ -3,9 +3,11 @@ package com.ridecompanion.app.ui.expressive
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -29,6 +31,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -157,9 +160,10 @@ private val HolidayEffect.family: HolidayFamily
 /**
  * Decorative holiday layer for the passenger tablet.
  *
- * The overlay installs no pointer input and clears its own semantics. Activity forwards
- * taps from dispatchTouchEvent, so passengers can interact with the celebration without
- * blocking anything underneath. [tap] should carry a new [HolidayTap.id] for each gesture.
+ * The canvas has no semantics and does not consume touches. Activity forwards taps from
+ * dispatchTouchEvent, so passengers can trigger particles without blocking anything
+ * underneath. The Clear effect button is the only pointer target and dismisses the overlay
+ * for the rest of the local date. [tap] should carry a new [HolidayTap.id] for each gesture.
  */
 @Composable
 fun HolidayEffectsOverlay(
@@ -168,6 +172,8 @@ fun HolidayEffectsOverlay(
     hint: String,
     tap: HolidayTap?,
     isNightMode: Boolean,
+    dismissLabel: String,
+    onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val frameNanos = remember { mutableLongStateOf(0L) }
@@ -218,10 +224,9 @@ fun HolidayEffectsOverlay(
                 if (size.width > 0 && size.height > 0) {
                     aspectRatio.floatValue = size.width.toFloat() / size.height.toFloat()
                 }
-            }
-            .clearAndSetSemantics { },
+            },
     ) {
-        Canvas(Modifier.fillMaxSize()) {
+        Canvas(Modifier.fillMaxSize().clearAndSetSemantics { }) {
             with(simulation) {
                 render(frameNanos.longValue, isNightMode)
             }
@@ -237,7 +242,7 @@ fun HolidayEffectsOverlay(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(
-                        top = (maxHeight * 0.10f).coerceIn(12.dp, 72.dp),
+                        top = (maxHeight * 0.10f).coerceIn(64.dp, 72.dp),
                         start = 20.dp,
                         end = 20.dp,
                     )
@@ -257,6 +262,26 @@ fun HolidayEffectsOverlay(
                     textAlign = TextAlign.Center,
                 )
             }
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 10.dp, end = 16.dp)
+                .heightIn(min = 48.dp)
+                .background(GreetingSurface, MaterialTheme.shapes.small)
+                .border(1.dp, GreetingAccent.copy(alpha = 0.7f), MaterialTheme.shapes.small)
+                .clickable(role = Role.Button, onClick = onDismiss)
+                .padding(horizontal = 18.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = dismissLabel,
+                color = GreetingText,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
         }
 
         if (hint.isNotBlank() && hintAlpha.floatValue > 0.01f) {

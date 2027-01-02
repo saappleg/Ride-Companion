@@ -8,94 +8,133 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 
 class WeatherForecastTest {
     companion object {
-        private val DAY_CODES = intArrayOf(61, 0, 3, 2, 80, 71, 95)
-        private val DAY_HIGHS = doubleArrayOf(70.4, 65.0, 62.0, 68.0, 66.0, 58.0, 64.0)
-        private val DAY_LOWS = doubleArrayOf(50.6, 48.0, 46.0, 47.0, 49.0, 40.0, 45.0)
+        private val DAY_SYMBOLS = listOf(
+            "rain",
+            "clearsky_day",
+            "cloudy",
+            "partlycloudy_day",
+            "rainshowers_day",
+            "snow",
+            "rainsandthunder",
+        )
+        private val DAY_HIGHS_C = doubleArrayOf(21.0, 18.0, 17.0, 20.0, 19.0, 14.0, 18.0)
+        private val DAY_LOWS_C = doubleArrayOf(10.0, 9.0, 8.0, 8.5, 9.5, 4.0, 7.0)
         private val DAY_RAINS = intArrayOf(40, 0, 10, 5, 30, 20, 60)
+        private val START = Instant.parse("2027-01-02T08:00:00Z")
+        private val NOW = Instant.parse("2027-01-02T08:30:00Z").toEpochMilli()
+        private val UTC = ZoneId.of("UTC")
     }
 
-    private fun openMeteoResponse(
-        days: Int = 7,
-        currentTime: String? = "2027-01-02T20:30",
-        currentTemperature: Any? = 68.2,
+    private fun metResponse(
+        currentSymbol: String = "partlycloudy_day",
+        currentTemperature: Any? = 20.0,
         currentPrecipitation: Any? = 0.0,
-        currentCode: Any? = 2,
+        includeProbability: Boolean = true,
     ): JSONObject {
-        val startDate = LocalDate.of(2027, 1, 2)
-        val dailyTimes = JSONArray()
-        val dailyCodes = JSONArray()
-        val dailyHighs = JSONArray()
-        val dailyLows = JSONArray()
-        val dailyRains = JSONArray()
-        val hourlyTimes = JSONArray()
-        val hourlyTemperatures = JSONArray()
-        val hourlyCodes = JSONArray()
-        val hourlyRains = JSONArray()
-        for (dayIndex in 0 until days) {
-            val date = startDate.plusDays(dayIndex.toLong()).toString()
-            val pattern = dayIndex % 7
-            dailyTimes.put(date)
-            dailyCodes.put(DAY_CODES[pattern])
-            dailyHighs.put(DAY_HIGHS[pattern])
-            dailyLows.put(DAY_LOWS[pattern])
-            dailyRains.put(DAY_RAINS[pattern])
-            for (hour in 0 until 24) {
-                hourlyTimes.put(String.format(Locale.US, "%sT%02d:00", date, hour))
-                hourlyTemperatures.put(65.0)
-                hourlyCodes.put(3)
-                hourlyRains.put(20)
+        val timeseries = JSONArray()
+        val hourlyEnd = START.plusSeconds(30 * 3600L)
+        val end = START.plusSeconds(9 * 86400L)
+        val startDate = START.atZone(UTC).toLocalDate()
+        var cursor = START
+        var index = 0
+        while (cursor.isBefore(end)) {
+            val hourly = cursor.isBefore(hourlyEnd)
+            val zoned = cursor.atZone(UTC)
+            val dayIndex = ChronoUnit.DAYS.between(startDate, zoned.toLocalDate()).toInt()
+            val symbol = when {
+                index == 0 -> currentSymbol
+                dayIndex in DAY_SYMBOLS.indices -> DAY_SYMBOLS[dayIndex]
+                else -> "cloudy"
             }
+            val rain = if (dayIndex in DAY_RAINS.indices) DAY_RAINS[dayIndex] else 0
+            val high = if (dayIndex in DAY_HIGHS_C.indices) DAY_HIGHS_C[dayIndex] else 15.0
+            val low = if (dayIndex in DAY_LOWS_C.indices) DAY_LOWS_C[dayIndex] else 8.0
+
+            val details = JSONObject()
+            if (index == 0) {
+                if (currentTemperature != null) details.put("air_temperature", currentTemperature)
+            } else {
+                details.put("air_temperature", if (zoned.hour in 9..15) high else low)
+            }
+            val data = JSONObject().put(
+                "instant",
+                JSONObject().put("details", details),
+            )
+            if (hourly) {
+                val next1Details = JSONObject()
+                if (index == 0) {
+                    if (currentPrecipitation != null) {
+                        next1Details.put("precipitation_amount", currentPrecipitation)
+                    }
+                } else {
+                    next1Details.put("precipitation_amount", 0.0)
+                }
+                if (includeProbability) next1Details.put("probability_of_precipitation", rain)
+                data.put(
+                    "next_1_hours",
+                    JSONObject()
+                        .put("summary", JSONObject().put("symbol_code", symbol))
+                        .put("details", next1Details),
+                )
+            }
+            val next6Details = JSONObject()
+                .put("air_temperature_max", high)
+                .put("air_temperature_min", low)
+                .put("precipitation_amount", 0.0)
+            if (includeProbability) next6Details.put("probability_of_precipitation", rain)
+            data.put(
+                "next_6_hours",
+                JSONObject()
+                    .put("summary", JSONObject().put("symbol_code", symbol))
+                    .put("details", next6Details),
+            )
+            timeseries.put(JSONObject().put("time", cursor.toString()).put("data", data))
+            cursor = if (hourly) cursor.plusSeconds(3600) else cursor.plusSeconds(6 * 3600)
+            index++
         }
-        val current = JSONObject()
-        if (currentTime != null) current.put("time", currentTime)
-        if (currentTemperature != null) current.put("temperature_2m", currentTemperature)
-        if (currentPrecipitation != null) current.put("precipitation", currentPrecipitation)
-        if (currentCode != null) current.put("weather_code", currentCode)
-        return JSONObject()
-            .put("latitude", 39.1)
-            .put("longitude", -84.5)
-            .put("timezone", "America/New_York")
-            .put("current", current)
-            .put(
-                "hourly",
+        return JSONObject().put(
+            "properties",
+            JSONObject().put(
+                "meta",
                 JSONObject()
-                    .put("time", hourlyTimes)
-                    .put("temperature_2m", hourlyTemperatures)
-                    .put("weather_code", hourlyCodes)
-                    .put("precipitation_probability", hourlyRains),
-            )
-            .put(
-                "daily",
-                JSONObject()
-                    .put("time", dailyTimes)
-                    .put("weather_code", dailyCodes)
-                    .put("temperature_2m_max", dailyHighs)
-                    .put("temperature_2m_min", dailyLows)
-                    .put("precipitation_probability_max", dailyRains),
-            )
+                    .put("updated_at", "2027-01-02T08:20:00Z")
+                    .put("units", JSONObject().put("air_temperature", "celsius")),
+            ).put("timeseries", timeseries),
+        )
     }
+
+    private fun timeseries(response: JSONObject): JSONArray =
+        response.getJSONObject("properties").getJSONArray("timeseries")
 
     @Test
     fun forecastResponseParsesSevenDaysAndNextSevenHours() {
-        val now = 1_800_000_000_000L
-        val result = WeatherClient.parseForecastResponse(openMeteoResponse(), "Cincinnati, Ohio", now)
+        val result = WeatherClient.parseForecastResponse(
+            metResponse(),
+            "Cincinnati, Ohio",
+            NOW,
+            UTC,
+        )
 
         assertEquals("Cincinnati, Ohio", result.getString("area"))
         assertEquals("68°F · Partly cloudy", result.getString("summary"))
         assertEquals("No weather note right now.", result.getString("tip"))
-        assertEquals(now, result.getLong("updatedAt"))
+        assertEquals(NOW, result.getLong("updatedAt"))
+        assertEquals(0L, result.getLong("expiresAt"))
 
         val forecast = result.getJSONArray("forecast")
         assertEquals(7, forecast.length())
         val first = forecast.getJSONObject(0)
         assertEquals("2027-01-02", first.getString("date"))
         assertEquals(70, first.getInt("highF"))
-        assertEquals(51, first.getInt("lowF"))
+        assertEquals(50, first.getInt("lowF"))
         assertEquals("Rain", first.getString("condition"))
         assertEquals(40, first.getInt("rainChance"))
         val last = forecast.getJSONObject(6)
@@ -104,136 +143,137 @@ class WeatherForecastTest {
         assertEquals(45, last.getInt("lowF"))
         assertEquals("Thunderstorms", last.getString("condition"))
         assertEquals(60, last.getInt("rainChance"))
-        assertFalse(first.has("hour"))
 
         val hourly = result.getJSONArray("hourly")
         assertEquals(WeatherClient.FORECAST_HOURS, hourly.length())
         assertEquals(7, hourly.length())
         val firstHour = hourly.getJSONObject(0)
-        assertEquals("21:00", firstHour.getString("time"))
-        assertEquals(65, firstHour.getInt("temperatureF"))
-        assertEquals("Overcast", firstHour.getString("condition"))
-        assertEquals(20, firstHour.getInt("rainChance"))
-        assertEquals("03:00", hourly.getJSONObject(6).getString("time"))
+        assertEquals("09:00", firstHour.getString("time"))
+        assertEquals(70, firstHour.getInt("temperatureF"))
+        assertEquals("Rain", firstHour.getString("condition"))
+        assertEquals(40, firstHour.getInt("rainChance"))
+        assertEquals("15:00", hourly.getJSONObject(6).getString("time"))
+        for (index in 0 until hourly.length()) {
+            val label = hourly.getJSONObject(index).getString("time")
+            assertTrue(label != "08:00")
+        }
     }
 
     @Test
-    fun hourlyForecastUsesOnlyHoursStrictlyAfterCurrentTime() {
-        val response = openMeteoResponse()
-        response.getJSONObject("current").put("time", "2027-01-02T22:00")
-        val exactHour = WeatherClient.parseForecastResponse(response, "Cincinnati", 123L)
-            .getJSONArray("hourly")
-        assertEquals(7, exactHour.length())
-        assertEquals("23:00", exactHour.getJSONObject(0).getString("time"))
-        assertEquals("00:00", exactHour.getJSONObject(1).getString("time"))
-        assertEquals("05:00", exactHour.getJSONObject(6).getString("time"))
+    fun hourlyForecastSkipsSixHourStepsAfterShortRange() {
+        val response = metResponse()
+        val all = timeseries(response)
+        val trimmed = JSONArray()
+        for (index in 0 until all.length()) {
+            val entry = all.getJSONObject(index)
+            if (!entry.getJSONObject("data").has("next_1_hours")) break
+            trimmed.put(entry)
+        }
+        response.getJSONObject("properties").put("timeseries", trimmed)
 
-        response.getJSONObject("current").put("time", "2027-01-02T22:45")
-        val midHour = WeatherClient.parseForecastResponse(response, "Cincinnati", 123L)
-            .getJSONArray("hourly")
-        assertEquals(7, midHour.length())
-        assertEquals("23:00", midHour.getJSONObject(0).getString("time"))
-        assertEquals("05:00", midHour.getJSONObject(6).getString("time"))
-    }
-
-    @Test
-    fun hourlyForecastWithoutCurrentTimeStartsWithFirstSlots() {
-        val response = openMeteoResponse()
-        response.getJSONObject("current").remove("time")
-
-        val hourly = WeatherClient.parseForecastResponse(response, "Cincinnati", 123L)
+        val hourly = WeatherClient.parseForecastResponse(response, "Cincinnati", NOW, UTC)
             .getJSONArray("hourly")
 
         assertEquals(7, hourly.length())
-        assertEquals("00:00", hourly.getJSONObject(0).getString("time"))
-        assertEquals("06:00", hourly.getJSONObject(6).getString("time"))
+        assertEquals("09:00", hourly.getJSONObject(0).getString("time"))
+        assertEquals("15:00", hourly.getJSONObject(6).getString("time"))
     }
 
     @Test
-    fun missingDailyOrHourlyStillReturnsAvailableConditions() {
-        val response = openMeteoResponse()
-        response.remove("daily")
-        response.remove("hourly")
+    fun onlyCurrentEntryStillReturnsCurrentConditions() {
+        val response = metResponse()
+        val all = timeseries(response)
+        val onlyFirst = JSONArray().put(all.getJSONObject(0))
+        response.getJSONObject("properties").put("timeseries", onlyFirst)
 
-        val result = WeatherClient.parseForecastResponse(response, "Cincinnati", 123L)
+        val result = WeatherClient.parseForecastResponse(response, "Cincinnati", NOW, UTC)
 
         assertEquals("68°F · Partly cloudy", result.getString("summary"))
-        assertEquals(0, result.getJSONArray("forecast").length())
         assertEquals(0, result.getJSONArray("hourly").length())
+        assertEquals(1, result.getJSONArray("forecast").length())
+        assertEquals("2027-01-02", result.getJSONArray("forecast").getJSONObject(0).getString("date"))
+    }
 
-        val onlyHourlyMissing = openMeteoResponse()
-        onlyHourlyMissing.remove("hourly")
-        val withForecast = WeatherClient.parseForecastResponse(onlyHourlyMissing, "Cincinnati", 123L)
-        assertEquals(7, withForecast.getJSONArray("forecast").length())
-        assertEquals(0, withForecast.getJSONArray("hourly").length())
+    @Test
+    fun missingHourlyStillReturnsCurrentConditionsAndWeeklyForecast() {
+        val response = metResponse()
+        val all = timeseries(response)
+        for (index in 0 until all.length()) {
+            all.getJSONObject(index).getJSONObject("data").remove("next_1_hours")
+        }
+
+        val result = WeatherClient.parseForecastResponse(response, "Cincinnati", NOW, UTC)
+
+        assertEquals("68°F · Partly cloudy", result.getString("summary"))
+        assertEquals(0, result.getJSONArray("hourly").length())
+        assertEquals(7, result.getJSONArray("forecast").length())
     }
 
     @Test
     fun forecastResponseRequiresCurrentTemperature() {
-        val response = openMeteoResponse(currentTemperature = null)
+        val missing = metResponse(currentTemperature = null)
+        val missingError = assertThrows(IOException::class.java) {
+            WeatherClient.parseForecastResponse(missing, "Cincinnati", NOW, UTC)
+        }
+        assertEquals("Current weather wasn't returned.", missingError.message)
+
+        val textTemperature = metResponse(currentTemperature = "warm")
+        val textError = assertThrows(IOException::class.java) {
+            WeatherClient.parseForecastResponse(textTemperature, "Cincinnati", NOW, UTC)
+        }
+        assertEquals("Current weather wasn't returned.", textError.message)
 
         assertThrows(IOException::class.java) {
-            WeatherClient.parseForecastResponse(response, "Cincinnati", 123L)
-        }
-        val textTemperature = openMeteoResponse(currentTemperature = "warm")
-        val error = assertThrows(IOException::class.java) {
-            WeatherClient.parseForecastResponse(textTemperature, "Cincinnati", 123L)
-        }
-        assertEquals("Current weather wasn't returned.", error.message)
-        assertThrows(IOException::class.java) {
-            WeatherClient.parseForecastResponse(JSONObject(), "Cincinnati", 123L)
+            WeatherClient.parseForecastResponse(JSONObject(), "Cincinnati", NOW, UTC)
         }
     }
 
     @Test
     fun malformedHourlyEntriesAreSkippedWithoutShiftingArrays() {
-        val response = openMeteoResponse()
-        val hourly = response.getJSONObject("hourly")
-        hourly.getJSONArray("temperature_2m").put(21, "warm")
-        hourly.getJSONArray("time").put(22, "not-a-time")
-        hourly.getJSONArray("weather_code").put(23, 150)
-        hourly.getJSONArray("temperature_2m").put(24, 71.6)
-        hourly.getJSONArray("weather_code").put(24, 61)
-        hourly.getJSONArray("precipitation_probability").put(24, 150)
+        val response = metResponse()
+        val all = timeseries(response)
+        all.getJSONObject(2).getJSONObject("data").getJSONObject("instant").getJSONObject("details")
+            .put("air_temperature", "warm")
+        all.getJSONObject(3).getJSONObject("data").remove("next_1_hours")
 
-        val result = WeatherClient.parseForecastResponse(response, "Cincinnati", 123L)
+        val hourly = WeatherClient.parseForecastResponse(response, "Cincinnati", NOW, UTC)
             .getJSONArray("hourly")
 
-        assertEquals(WeatherClient.FORECAST_HOURS, result.length())
-        val first = result.getJSONObject(0)
-        assertEquals("00:00", first.getString("time"))
-        assertEquals(72, first.getInt("temperatureF"))
+        assertEquals(WeatherClient.FORECAST_HOURS, hourly.length())
+        val first = hourly.getJSONObject(0)
+        assertEquals("09:00", first.getString("time"))
+        assertEquals(70, first.getInt("temperatureF"))
         assertEquals("Rain", first.getString("condition"))
-        assertEquals(100, first.getInt("rainChance"))
-        assertEquals("06:00", result.getJSONObject(6).getString("time"))
+        assertEquals("12:00", hourly.getJSONObject(1).getString("time"))
     }
 
     @Test
     fun malformedDailyEntriesAreSkipped() {
-        val response = openMeteoResponse()
-        val daily = response.getJSONObject("daily")
-        daily.getJSONArray("weather_code").put(0, 150)
-        daily.getJSONArray("time").put(1, "")
-        daily.getJSONArray("temperature_2m_max").put(2, "hot")
-        daily.getJSONArray("temperature_2m_min").put(3, JSONObject.NULL)
+        val response = metResponse()
+        val all = timeseries(response)
+        for (index in 0 until all.length()) {
+            val entry = all.getJSONObject(index)
+            if (entry.getString("time").startsWith("2027-01-04")) {
+                entry.getJSONObject("data").getJSONObject("instant").getJSONObject("details")
+                    .remove("air_temperature")
+            }
+        }
 
-        val forecast = WeatherClient.parseForecastResponse(response, "Cincinnati", 123L)
+        val forecast = WeatherClient.parseForecastResponse(response, "Cincinnati", NOW, UTC)
             .getJSONArray("forecast")
 
-        assertEquals(3, forecast.length())
-        assertEquals("2027-01-06", forecast.getJSONObject(0).getString("date"))
-        assertEquals("Rain showers", forecast.getJSONObject(0).getString("condition"))
-        assertEquals(66, forecast.getJSONObject(0).getInt("highF"))
-        assertEquals(49, forecast.getJSONObject(0).getInt("lowF"))
-        assertEquals(30, forecast.getJSONObject(0).getInt("rainChance"))
-        assertEquals("2027-01-08", forecast.getJSONObject(2).getString("date"))
+        assertEquals(6, forecast.length())
+        assertEquals("2027-01-02", forecast.getJSONObject(0).getString("date"))
+        assertEquals("2027-01-03", forecast.getJSONObject(1).getString("date"))
+        assertEquals("2027-01-05", forecast.getJSONObject(2).getString("date"))
+        assertEquals("2027-01-08", forecast.getJSONObject(5).getString("date"))
     }
 
     @Test
     fun forecastAndHourlyAreCappedAtSeven() {
         assertEquals(7, WeatherClient.FORECAST_DAYS)
         assertEquals(7, WeatherClient.FORECAST_HOURS)
-        val result = WeatherClient.parseForecastResponse(openMeteoResponse(days = 10), "Cincinnati", 123L)
+        val result = WeatherClient.parseForecastResponse(metResponse(), "Cincinnati", NOW, UTC)
 
         val forecast = result.getJSONArray("forecast")
         assertEquals(7, forecast.length())
@@ -243,16 +283,37 @@ class WeatherForecastTest {
     }
 
     @Test
-    fun rainChanceIsClampedToZeroThroughHundred() {
-        val response = openMeteoResponse()
-        val daily = response.getJSONObject("daily").getJSONArray("precipitation_probability_max")
-        daily.put(0, 150)
-        daily.put(1, -20)
-        val hourly = response.getJSONObject("hourly").getJSONArray("precipitation_probability")
-        hourly.put(21, 150)
-        hourly.put(22, -20)
+    fun forecastDaysUseLocalTimeZoneDates() {
+        val newYork = ZoneId.of("America/New_York")
+        val result = WeatherClient.parseForecastResponse(metResponse(), "Cincinnati", NOW, newYork)
 
-        val result = WeatherClient.parseForecastResponse(response, "Cincinnati", 123L)
+        val forecast = result.getJSONArray("forecast")
+        assertEquals(7, forecast.length())
+        assertEquals("2027-01-02", forecast.getJSONObject(0).getString("date"))
+        assertEquals("2027-01-08", forecast.getJSONObject(6).getString("date"))
+        val hourly = result.getJSONArray("hourly")
+        assertEquals("04:00", hourly.getJSONObject(0).getString("time"))
+    }
+
+    @Test
+    fun rainChanceIsClampedToZeroThroughHundred() {
+        val response = metResponse()
+        val all = timeseries(response)
+        all.getJSONObject(1).getJSONObject("data").getJSONObject("next_1_hours")
+            .getJSONObject("details").put("probability_of_precipitation", 150)
+        all.getJSONObject(2).getJSONObject("data").getJSONObject("next_1_hours")
+            .getJSONObject("details").put("probability_of_precipitation", -20)
+        for (index in 0 until all.length()) {
+            val entry = all.getJSONObject(index)
+            if (!entry.getString("time").startsWith("2027-01-03")) continue
+            val data = entry.getJSONObject("data")
+            data.optJSONObject("next_1_hours")?.optJSONObject("details")
+                ?.put("probability_of_precipitation", -20)
+            data.optJSONObject("next_6_hours")?.optJSONObject("details")
+                ?.put("probability_of_precipitation", -20)
+        }
+
+        val result = WeatherClient.parseForecastResponse(response, "Cincinnati", NOW, UTC)
 
         assertEquals(100, result.getJSONArray("forecast").getJSONObject(0).getInt("rainChance"))
         assertEquals(0, result.getJSONArray("forecast").getJSONObject(1).getInt("rainChance"))
@@ -261,132 +322,112 @@ class WeatherForecastTest {
     }
 
     @Test
-    fun currentPrecipitationShowsUmbrellaTip() {
-        val response = openMeteoResponse(currentPrecipitation = 0.2, currentCode = 2)
+    fun missingRainProbabilityShowsZero() {
+        val result = WeatherClient.parseForecastResponse(
+            metResponse(includeProbability = false),
+            "Cincinnati",
+            NOW,
+            UTC,
+        )
 
-        val result = WeatherClient.parseForecastResponse(response, "Cincinnati", 123L)
+        assertEquals(0, result.getJSONArray("forecast").getJSONObject(0).getInt("rainChance"))
+        assertEquals(0, result.getJSONArray("hourly").getJSONObject(0).getInt("rainChance"))
+    }
+
+    @Test
+    fun currentPrecipitationShowsUmbrellaTip() {
+        val result = WeatherClient.parseForecastResponse(
+            metResponse(currentPrecipitation = 0.2, currentSymbol = "partlycloudy_day"),
+            "Cincinnati",
+            NOW,
+            UTC,
+        )
 
         assertEquals("68°F · Partly cloudy · Precipitation now", result.getString("summary"))
         assertEquals("Rain is nearby—an umbrella may help.", result.getString("tip"))
     }
 
     @Test
-    fun wmoCodesMapToExistingConditionWords() {
-        val response = openMeteoResponse()
-        val codes = response.getJSONObject("daily").getJSONArray("weather_code")
-        val expectedCodes = intArrayOf(0, 51, 80, 85, 96, 77, 1)
-        expectedCodes.forEachIndexed { index, code -> codes.put(index, code) }
-
-        val forecast = WeatherClient.parseForecastResponse(response, "Cincinnati", 123L)
-            .getJSONArray("forecast")
-
-        val expectedWords = listOf(
-            "Clear",
-            "Drizzle",
-            "Rain showers",
-            "Snow showers",
-            "Thunderstorms",
-            "Snow",
-            "Clear",
+    fun metNorwaySymbolsMapToExistingConditionWords() {
+        val expected = mapOf(
+            "clearsky_day" to "Clear",
+            "fair_night" to "Clear",
+            "partlycloudy_day" to "Partly cloudy",
+            "cloudy" to "Overcast",
+            "fog" to "Foggy",
+            "lightrain" to "Drizzle",
+            "rain" to "Rain",
+            "heavyrain" to "Rain",
+            "rainshowers_day" to "Rain showers",
+            "lightsnowshowers_night" to "Snow showers",
+            "snow" to "Snow",
+            "sleet" to "Sleet",
+            "rainsandthunder" to "Thunderstorms",
+            "unknown_code" to "Current weather",
         )
-        expectedWords.forEachIndexed { index, word ->
-            assertEquals(word, forecast.getJSONObject(index).getString("condition"))
+        for ((symbol, word) in expected) {
+            assertEquals(word, WeatherClient.describeWeatherSymbol(symbol))
         }
     }
 
     @Test
     fun tipsFollowConditionsAndTemperature() {
-        fun tipFor(code: Int, precipitation: Double, temperature: Double): String {
-            val response = openMeteoResponse(
-                currentCode = code,
+        fun tipFor(symbol: String, precipitation: Double, temperatureC: Double): String {
+            val response = metResponse(
+                currentSymbol = symbol,
                 currentPrecipitation = precipitation,
-                currentTemperature = temperature,
+                currentTemperature = temperatureC,
             )
-            return WeatherClient.parseForecastResponse(response, "Cincinnati", 123L).getString("tip")
+            return WeatherClient.parseForecastResponse(response, "Cincinnati", NOW, UTC)
+                .getString("tip")
         }
 
-        assertEquals("Snow is nearby—watch for slippery steps.", tipFor(71, 0.0, 60.0))
-        assertEquals("Icy weather may make steps slippery.", tipFor(66, 0.0, 60.0))
-        assertEquals("Rain is nearby—an umbrella may help.", tipFor(2, 0.2, 60.0))
-        assertEquals("Warm weather—bring water if needed.", tipFor(0, 0.0, 90.0))
-        assertEquals("Cold outside—bring a warm layer.", tipFor(0, 0.0, 20.0))
-        assertEquals("No weather note right now.", tipFor(2, 0.0, 60.0))
+        assertEquals("Snow is nearby—watch for slippery steps.", tipFor("snow", 0.0, 15.6))
+        assertEquals("Icy weather may make steps slippery.", tipFor("sleet", 0.0, 15.6))
+        assertEquals("Rain is nearby—an umbrella may help.", tipFor("partlycloudy_day", 0.2, 15.6))
+        assertEquals("Warm weather—bring water if needed.", tipFor("clearsky_day", 0.0, 32.2))
+        assertEquals("Cold outside—bring a warm layer.", tipFor("clearsky_day", 0.0, -6.7))
+        assertEquals("No weather note right now.", tipFor("partlycloudy_day", 0.0, 15.6))
     }
 
     @Test
     fun areaUsesHintFallbackAndStaysBounded() {
-        val fallback = WeatherClient.parseForecastResponse(openMeteoResponse(), "   ", 123L)
+        val fallback = WeatherClient.parseForecastResponse(metResponse(), "   ", NOW, UTC)
         assertEquals("Current location", fallback.getString("area"))
 
         val longArea = "A".repeat(80)
-        val bounded = WeatherClient.parseForecastResponse(openMeteoResponse(), longArea, 123L)
+        val bounded = WeatherClient.parseForecastResponse(metResponse(), longArea, NOW, UTC)
         assertEquals(48, bounded.getString("area").length)
         assertEquals("A".repeat(48), bounded.getString("area"))
     }
 
     @Test
-    fun geocodingResponseBuildsAreaAndCoordinates() {
-        val response = JSONObject().put(
-            "results",
-            JSONArray().put(
-                JSONObject()
-                    .put("name", "Cincinnati")
-                    .put("admin1", "Ohio")
-                    .put("latitude", 39.1031)
-                    .put("longitude", -84.512),
-            ),
+    fun forecastUrlIsMetNorwayWithFourCoordinateDecimals() {
+        assertEquals(
+            "https://api.met.no/weatherapi/locationforecast/2.0/complete?lat=39.1031&lon=-84.5120",
+            WeatherClient.forecastUrl(39.103149, -84.512049),
         )
-
-        val place = WeatherClient.parseGeocodeResponse(response, "Fallback")
-
-        assertEquals("Cincinnati, Ohio", place.area)
-        assertEquals(39.1031, place.latitude, 0.0001)
-        assertEquals(-84.512, place.longitude, 0.0001)
-
-        val onlyCity = JSONObject().put(
-            "results",
-            JSONArray().put(
-                JSONObject()
-                    .put("name", "Cincinnati")
-                    .put("admin1", "Cincinnati")
-                    .put("latitude", 39.1031)
-                    .put("longitude", -84.512),
-            ),
-        )
-        assertEquals("Cincinnati", WeatherClient.parseGeocodeResponse(onlyCity, "Fallback").area)
-
-        val blankName = JSONObject().put(
-            "results",
-            JSONArray().put(
-                JSONObject()
-                    .put("name", "")
-                    .put("latitude", 39.1031)
-                    .put("longitude", -84.512),
-            ),
-        )
-        assertEquals("Fallback", WeatherClient.parseGeocodeResponse(blankName, "Fallback").area)
     }
 
     @Test
-    fun geocodingRejectsMissingOrInvalidResults() {
-        val missing = assertThrows(IOException::class.java) {
-            WeatherClient.parseGeocodeResponse(JSONObject(), "Cincinnati")
-        }
-        assertEquals("We couldn't find that city. Check the spelling and try again.", missing.message)
-
-        val invalidCoordinates = JSONObject().put(
-            "results",
-            JSONArray().put(
-                JSONObject()
-                    .put("name", "Nowhere")
-                    .put("latitude", 999.0)
-                    .put("longitude", 0.0),
-            ),
+    fun expiresHeaderIsParsedAndExpiredValuesBecomeZero() {
+        val now = Instant.parse("2027-01-02T08:30:00Z").toEpochMilli()
+        assertEquals(
+            Instant.parse("2027-01-02T12:00:00Z").toEpochMilli(),
+            WeatherClient.parseExpiresHeader("Sat, 02 Jan 2027 12:00:00 GMT", now),
         )
-        val invalid = assertThrows(IOException::class.java) {
-            WeatherClient.parseGeocodeResponse(invalidCoordinates, "Nowhere")
-        }
-        assertEquals("We couldn't find that city. Check the spelling and try again.", invalid.message)
+        assertEquals(0L, WeatherClient.parseExpiresHeader("Sat, 02 Jan 2027 08:00:00 GMT", now))
+        assertEquals(0L, WeatherClient.parseExpiresHeader("not a date", now))
+        assertEquals(0L, WeatherClient.parseExpiresHeader(null, now))
+
+        val result = WeatherClient.parseForecastResponse(
+            metResponse(),
+            "Cincinnati",
+            NOW,
+            UTC,
+            expiresAtMillis = 123_456L,
+        )
+        assertEquals(123_456L, result.getLong("expiresAt"))
     }
 
     @Test
@@ -493,27 +534,34 @@ class WeatherForecastTest {
     }
 
     @Test
-    fun shouldAutoRefreshUsesTwentyMinuteInterval() {
+    fun shouldAutoRefreshWaitsForExpiresAndMinimumInterval() {
         val now = 1_800_000_000_000L
-        val interval = WeatherClient.AUTO_REFRESH_INTERVAL_MS
+        val minimum = WeatherClient.MIN_REFRESH_INTERVAL_MS
+        val fallback = WeatherClient.AUTO_REFRESH_INTERVAL_MS
 
-        assertEquals(20 * 60 * 1_000L, interval)
+        assertEquals(30 * 60 * 1_000L, minimum)
+        assertEquals(3 * 60 * 60 * 1_000L, fallback)
         assertEquals(5 * 60 * 1_000L, WeatherClient.RETRY_INTERVAL_MS)
-        assertTrue(WeatherClient.shouldAutoRefresh(0L, now))
-        assertTrue(WeatherClient.shouldAutoRefresh(-1L, now))
-        assertFalse(WeatherClient.shouldAutoRefresh(now - interval + 1L, now))
-        assertTrue(WeatherClient.shouldAutoRefresh(now - interval, now))
-        assertTrue(WeatherClient.shouldAutoRefresh(now - 60 * 60 * 1_000L, now))
-        assertFalse(WeatherClient.shouldAutoRefresh(now + 1L, now))
-        assertTrue(WeatherClient.shouldAutoRefresh(0L, 1_800_000_000_000L))
+
+        assertTrue(WeatherClient.shouldAutoRefresh(0L, 0L, now))
+        assertTrue(WeatherClient.shouldAutoRefresh(-1L, 0L, now))
+        assertFalse(WeatherClient.shouldAutoRefresh(now - minimum + 1L, 0L, now))
+        assertFalse(WeatherClient.shouldAutoRefresh(now - 60 * 60 * 1_000L, 0L, now))
+        assertTrue(WeatherClient.shouldAutoRefresh(now - fallback, 0L, now))
+        assertTrue(WeatherClient.shouldAutoRefresh(now - fallback - 1L, 0L, now))
+        assertFalse(WeatherClient.shouldAutoRefresh(now - minimum + 1L, now + 5_000L, now))
+        assertTrue(WeatherClient.shouldAutoRefresh(now - minimum, now - 1L, now))
+        assertFalse(WeatherClient.shouldAutoRefresh(now - 2 * 60 * 60 * 1_000L, now + 30 * 60 * 1_000L, now))
+        assertTrue(WeatherClient.shouldAutoRefresh(now - 2 * 60 * 60 * 1_000L, now - 1L, now))
+        assertFalse(WeatherClient.shouldAutoRefresh(now + 1L, 0L, now))
     }
 
     @Test
-    fun currentConditionsFreshnessWindowIsOneHour() {
+    fun currentConditionsFreshnessWindowIsSixHours() {
         val now = 1_800_000_000_000L
         val maxAge = WeatherClient.CURRENT_CONDITIONS_MAX_AGE_MS
 
-        assertEquals(60 * 60 * 1_000L, maxAge)
+        assertEquals(6 * 60 * 60 * 1_000L, maxAge)
         assertFalse(WeatherClient.isCurrentConditionsFresh(0L, now))
         assertFalse(WeatherClient.isCurrentConditionsFresh(-1L, now))
         assertTrue(WeatherClient.isCurrentConditionsFresh(now, now))
@@ -524,11 +572,6 @@ class WeatherForecastTest {
 
     @Test
     fun weatherInputsAreValidatedBeforeNetwork() {
-        val cityError = assertThrows(IOException::class.java) {
-            WeatherClient.forecastForCity("   ", "")
-        }
-        assertEquals("Set a weather city in the passenger-facing profile first.", cityError.message)
-
         val coordinatesError = assertThrows(IOException::class.java) {
             WeatherClient.forecastForCoordinates(Double.NaN, 0.0)
         }

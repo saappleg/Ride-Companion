@@ -471,7 +471,7 @@ class MainActivity : ComponentActivity() {
     private val weatherExpiryHandler = Handler(Looper.getMainLooper())
     private val weatherExpiryCheck = Runnable { expirePassengerWeatherIfNeeded() }
     private val weatherPrefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
-        if (!isTablet && key in setOf("weather_area", "weather_summary", "weather_tip", "weather_updated_at", "weather_forecast", "weather_hourly", "weather_provider", "weather_city", "weather_auto_location")) {
+        if (!isTablet && key in setOf("weather_area", "weather_summary", "weather_tip", "weather_updated_at", "weather_expires_at", "weather_forecast", "weather_hourly", "weather_provider", "weather_city", "weather_auto_location")) {
             phoneConsoleState.value = phoneConsoleState.value.copy(weatherStatus = phoneWeatherStatusText(prefs))
         }
     }
@@ -1123,7 +1123,6 @@ class MainActivity : ComponentActivity() {
         holidayEffectView = ComposeView(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
             visibility = if (showHolidayEffect) View.VISIBLE else View.GONE
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 val revision = expressiveRevision.intValue
@@ -1139,6 +1138,8 @@ class MainActivity : ComponentActivity() {
                                 hint = holidayHintState.value,
                                 tap = holidayTapState.value,
                                 isNightMode = PassengerDisplaySettings.isNightMode(this@MainActivity),
+                                dismissLabel = tr("Clear effect"),
+                                onDismiss = { dismissHolidayEffect() },
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -2368,7 +2369,7 @@ class MainActivity : ComponentActivity() {
             conditions = weatherSummaryValue,
             tip = weatherTipValue,
             refreshedLabel = weatherUpdatedLabel(prefs),
-            providerCredit = tr("Weather data by Open-Meteo.com"),
+            providerCredit = tr("Weather data by MET Norway (CC BY 4.0)"),
             disclaimer = tr("Weather information displayed here is provided for general informational purposes only. Forecasts and conditions are probabilistic and may not be accurate for your specific location or time. This data should not be used as the sole basis for decisions involving personal safety, aviation, marine navigation, emergency planning, or other safety-critical activities. Always consult official meteorological services and relevant authorities for decisions where accuracy is critical."),
             hourly = passengerWeatherHours(),
             forecast = passengerWeatherForecast(),
@@ -2570,7 +2571,7 @@ class MainActivity : ComponentActivity() {
             temperature = "",
             tip = tr(weatherTipValue),
             updatedLabel = weatherUpdatedLabel(prefs),
-            providerCredit = tr("Weather data by Open-Meteo.com"),
+            providerCredit = tr("Weather data by MET Norway (CC BY 4.0)"),
             disclaimer = tr("Weather information displayed here is provided for general informational purposes only. Forecasts and conditions are probabilistic and may not be accurate for your specific location or time. This data should not be used as the sole basis for decisions involving personal safety, aviation, marine navigation, emergency planning, or other safety-critical activities. Always consult official meteorological services and relevant authorities for decisions where accuracy is critical."),
             hourly = passengerWeatherHours(),
             forecast = passengerWeatherForecast(),
@@ -3714,7 +3715,7 @@ class MainActivity : ComponentActivity() {
             val summary = text(weatherCardText(), 14f, MUTED).apply { setPadding(0, dp(3), 0, 0) }
             weatherView = summary
             addView(summary)
-            addView(text("Weather data by Open-Meteo.com", 12f, MUTED).apply {
+            addView(text("Weather data by MET Norway (CC BY 4.0)", 12f, MUTED).apply {
                 setPadding(0, dp(4), 0, 0)
             })
             addView(text(
@@ -4377,6 +4378,7 @@ class MainActivity : ComponentActivity() {
             .remove("weather_forecast")
             .remove("weather_hourly")
             .remove("weather_updated_at")
+            .remove("weather_expires_at")
             .remove("weather_provider")
             .apply()
     }
@@ -4693,7 +4695,11 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshHolidayEffect() {
         val today = java.time.LocalDate.now()
-        val effect = HolidayEffects.effectFor(today)
+        val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
+        val dismissedDate = prefs.getString("holiday_effect_dismissed_date", null)
+        val effect = HolidayEffects.effectFor(today)?.takeUnless {
+            HolidayEffects.isDismissedForDate(dismissedDate, today)
+        }
         holidayEffectState.value = effect
         holidayGreetingState.value = effect?.let { HolidayEffects.greeting(it, today) }?.let(::tr)
         holidayHintState.value = when (effect) {
@@ -4709,6 +4715,19 @@ class MainActivity : ComponentActivity() {
         val show = effect != null && isTablet && !phoneTabletPreviewMode
         holidayEffectView?.visibility = if (show) View.VISIBLE else View.GONE
         if (!show) holidayTapState.value = null
+    }
+
+    private fun dismissHolidayEffect() {
+        if (!isTablet || phoneTabletPreviewMode || holidayEffectState.value == null) return
+        val today = java.time.LocalDate.now()
+        getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).edit()
+            .putString("holiday_effect_dismissed_date", today.toString())
+            .apply()
+        holidayEffectState.value = null
+        holidayGreetingState.value = null
+        holidayHintState.value = ""
+        holidayTapState.value = null
+        holidayEffectView?.visibility = View.GONE
     }
 
     private fun recordHolidayTap(x: Float, y: Float) {
@@ -4751,7 +4770,10 @@ class MainActivity : ComponentActivity() {
             phoneConsoleState.value = phoneConsoleState.value.copy(weatherStatus = phoneWeatherStatusText(prefs))
             val weatherDue = prefs.getString("weather_provider", "") != WeatherClient.PROVIDER_ID ||
                 prefs.getString("weather_hourly", "").orEmpty().isBlank() ||
-                WeatherClient.shouldAutoRefresh(prefs.getLong("weather_updated_at", 0L))
+                WeatherClient.shouldAutoRefresh(
+                    prefs.getLong("weather_updated_at", 0L),
+                    prefs.getLong("weather_expires_at", 0L),
+                )
             if (prefs.getBoolean("weather_auto_location", true) && weatherDue &&
                 WeatherLocationResolver.hasLocationPermission(this)
             ) {
@@ -8234,9 +8256,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun migrateLegacySecrets() {
+        // Weather no longer uses an API key; remove any old weather provider secret.
+        SecureSecretStore.remove(this, "open_meteo_api_key")
+        SecureSecretStore.remove(this, "weather_api_key")
         listOf(
-            "open_meteo_api_key",
-            "weather_api_key",
             SteadlaneApiClient.PREF_ACCESS_TOKEN,
             SteadlaneApiClient.PREF_REFRESH_TOKEN,
             SteadlaneApiClient.PREF_SUPABASE_KEY,
@@ -8664,7 +8687,7 @@ class MainActivity : ComponentActivity() {
             DriverProfileSection(
                 key = "weather",
                 title = "Local weather",
-                description = "Weather is shown on the tablet. The phone can use its location automatically with Open-Meteo; no API key is needed for personal use.",
+                description = "Weather is shown on the tablet. The phone uses its location automatically with MET Norway; no API key or paid plan is needed.",
                 fields = listOf(
                     DriverProfileField(
                         key = "weather_city",
@@ -8673,15 +8696,6 @@ class MainActivity : ComponentActivity() {
                         maxChars = 120,
                         multiline = false,
                         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES,
-                    ),
-                    DriverProfileField(
-                        key = "open_meteo_api_key",
-                        label = "Open-Meteo customer API key (optional)",
-                        help = "Only needed for commercial use. The free Open-Meteo API needs no key for non-commercial use. The key stays on this phone.",
-                        maxChars = 256,
-                        multiline = false,
-                        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
-                        includeInSummary = false,
                     ),
                 ),
             ),
@@ -8698,9 +8712,6 @@ class MainActivity : ComponentActivity() {
                     weatherValues += city
                 } else {
                     weatherValues += "Weather city not set"
-                }
-                if (SecureSecretStore.get(this, "open_meteo_api_key").orEmpty().isNotBlank()) {
-                    weatherValues += "Open-Meteo customer key saved on phone"
                 }
                 weatherValues
             } else {
@@ -8796,11 +8807,12 @@ class MainActivity : ComponentActivity() {
                     inputType = if (field.multiline) {
                         field.inputType or InputType.TYPE_TEXT_FLAG_MULTI_LINE
                     } else field.inputType
-                    val initialValue = when {
-                        field.key == "open_meteo_api_key" ->
-                            SecureSecretStore.get(this@MainActivity, field.key).orEmpty()
-                        field.key == "weather_city" && prefs.getBoolean("weather_auto_location", true) -> ""
-                        else -> prefs.getString(field.key, field.defaultValue).orEmpty()
+                    val initialValue = if (
+                        field.key == "weather_city" && prefs.getBoolean("weather_auto_location", true)
+                    ) {
+                        ""
+                    } else {
+                        prefs.getString(field.key, field.defaultValue).orEmpty()
                     }
                     setText(initialValue)
                     hint = field.label
@@ -8854,21 +8866,11 @@ class MainActivity : ComponentActivity() {
                 val previousWeatherAuto = if (section.key == "weather") {
                     prefs.getBoolean("weather_auto_location", true)
                 } else true
-                val previousWeatherKey = if (section.key == "weather") {
-                    SecureSecretStore.get(this@MainActivity, "open_meteo_api_key").orEmpty().trim()
-                } else ""
                 val changes = prefs.edit()
-                var secureSaveFailed = false
                 section.fields.forEach { field ->
                     val value = inputs[field.key]?.text?.toString()?.trim().orEmpty()
                     val storedValue = value.ifBlank { field.defaultValue }
-                    if (field.key == "open_meteo_api_key") {
-                        if (!SecureSecretStore.put(this@MainActivity, field.key, storedValue)) {
-                            secureSaveFailed = true
-                        }
-                    } else {
-                        changes.putString(field.key, storedValue)
-                    }
+                    changes.putString(field.key, storedValue)
                 }
                 if (section.key == "weather") {
                     val newCity = inputs["weather_city"]?.text?.toString()?.trim().orEmpty()
@@ -8883,11 +8885,10 @@ class MainActivity : ComponentActivity() {
                 }
                 changes.apply()
                 summaries[section.key]?.text = sectionSummary(section)
-                if (section.key == "weather" && !secureSaveFailed) {
+                if (section.key == "weather") {
                     val cityChanged = prefs.getString("weather_city", "").orEmpty().trim() != previousWeatherCity
                     val autoChanged = prefs.getBoolean("weather_auto_location", true) != previousWeatherAuto
-                    val keyChanged = SecureSecretStore.get(this@MainActivity, "open_meteo_api_key").orEmpty().trim() != previousWeatherKey
-                    if (cityChanged || autoChanged || keyChanged) {
+                    if (cityChanged || autoChanged) {
                         clearStoredWeather(prefs)
                         weatherAreaValue = ""
                         weatherSummaryValue = ""
@@ -8901,13 +8902,7 @@ class MainActivity : ComponentActivity() {
                     }
                     refreshLocalWeather()
                 }
-                Toast.makeText(
-                    this,
-                    if (secureSaveFailed) {
-                        "Couldn't save the weather key securely. Try again."
-                    } else "${section.title} saved.",
-                    Toast.LENGTH_SHORT,
-                ).show()
+                Toast.makeText(this, "${section.title} saved.", Toast.LENGTH_SHORT).show()
             }
 
             val editor: android.app.AlertDialog
@@ -8992,7 +8987,7 @@ class MainActivity : ComponentActivity() {
         }
         val dialog = passengerDialogBuilder()
             .setTitle("Passenger profile settings")
-            .setMessage("Choose a section to update. Longer profile fields allow up to 1,000 characters. Any weather key you add stays on this phone.")
+            .setMessage("Choose a section to update. Longer profile fields allow up to 1,000 characters.")
             .setView(dashboardScroll)
             .setNegativeButton("Done", null)
             .create()
@@ -9211,7 +9206,15 @@ class MainActivity : ComponentActivity() {
     private fun refreshLocalWeather(requestLocationPermission: Boolean = true) {
         if (localWeatherRefreshInFlight) return
         val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
-        val apiKey = SecureSecretStore.get(this, "open_meteo_api_key").orEmpty().trim()
+        val providerFresh = prefs.getString("weather_provider", "") == WeatherClient.PROVIDER_ID
+        val storedUpdatedAt = prefs.getLong("weather_updated_at", 0L)
+        val storedExpiresAt = prefs.getLong("weather_expires_at", 0L)
+        if (providerFresh && !WeatherClient.shouldAutoRefresh(storedUpdatedAt, storedExpiresAt)) {
+            phoneConsoleState.value = phoneConsoleState.value.copy(
+                weatherStatus = "${phoneWeatherStatusText(prefs)} · Up to date",
+            )
+            return
+        }
         val autoLocation = prefs.getBoolean("weather_auto_location", true)
         val city = prefs.getString("weather_city", "").orEmpty().trim()
         if (!autoLocation && city.isBlank()) {
@@ -9262,15 +9265,16 @@ class MainActivity : ComponentActivity() {
                                 coordinates.latitude,
                                 coordinates.longitude,
                                 areaHint,
-                                apiKey,
                             )
                         } else if (city.isNotBlank()) {
-                            WeatherClient.forecastForCity(city, apiKey)
+                            val place = WeatherLocationResolver.geocodeCity(this@MainActivity, city)
+                            WeatherClient.forecastForCoordinates(place.latitude, place.longitude, place.area)
                         } else {
                             throw java.io.IOException("Location isn't available. Turn on Location and try again, or enter a city in the weather profile.")
                         }
                     } else {
-                        WeatherClient.forecastForCity(city, apiKey)
+                        val place = WeatherLocationResolver.geocodeCity(this@MainActivity, city)
+                        WeatherClient.forecastForCoordinates(place.latitude, place.longitude, place.area)
                     }
                     val area = current.optString("area")
                     val summary = current.optString("summary")
@@ -9288,6 +9292,7 @@ class MainActivity : ComponentActivity() {
                         .putString("weather_hourly", hourlyJson)
                         .putString("weather_provider", WeatherClient.PROVIDER_ID)
                         .putLong("weather_updated_at", updatedAt)
+                        .putLong("weather_expires_at", current.optLong("expiresAt", 0L))
                         .apply()
                     runOnUiThread {
                         weatherAreaValue = area

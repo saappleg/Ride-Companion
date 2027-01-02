@@ -6,8 +6,16 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.time.Instant
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.zip.GZIPInputStream
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 data class WeatherForecastDay(
@@ -32,62 +40,51 @@ internal data class GeocodedPlace(
 )
 
 object WeatherClient {
-    const val PROVIDER_ID = "open_meteo"
-
-    fun forecastForCity(city: String, apiKey: String = ""): JSONObject {
-        val cleanCity = city.trim()
-        if (cleanCity.isBlank()) throw IOException("Set a weather city in the passenger-facing profile first.")
-        val cleanKey = apiKey.trim()
-        val place = geocodeCity(cleanCity, cleanKey)
-        val response = getJson(forecastUrl(place.latitude, place.longitude, cleanKey))
-        return parseForecastResponse(response, place.area, System.currentTimeMillis())
-    }
+    const val PROVIDER_ID = "met_no"
 
     fun forecastForCoordinates(
         latitude: Double,
         longitude: Double,
         area: String = "",
-        apiKey: String = "",
     ): JSONObject {
         validateCoordinates(latitude, longitude)
-        val cleanKey = apiKey.trim()
-        val response = getJson(forecastUrl(latitude, longitude, cleanKey))
+        val response = getJson(forecastUrl(latitude, longitude))
         val cleanArea = area.trim().ifBlank { "Current location" }
-        return parseForecastResponse(response, cleanArea, System.currentTimeMillis())
+        return parseForecastResponse(
+            response = response.body,
+            area = cleanArea,
+            nowMillis = System.currentTimeMillis(),
+            zoneId = ZoneId.systemDefault(),
+            expiresAtMillis = response.expiresAtMillis,
+        )
     }
 
-    internal fun parseGeocodeResponse(response: JSONObject, fallbackCity: String): GeocodedPlace {
-        val first = response.optJSONArray("results")?.optJSONObject(0)
-            ?: throw IOException("We couldn't find that city. Check the spelling and try again.")
-        val latitude = first.optDouble("latitude", Double.NaN)
-        val longitude = first.optDouble("longitude", Double.NaN)
-        if (!isValidCoordinates(latitude, longitude)) {
-            throw IOException("We couldn't find that city. Check the spelling and try again.")
+    internal fun forecastUrl(latitude: Double, longitude: Double): String =
+        String.format(Locale.US, "%s?lat=%.4f&lon=%.4f", FORECAST_URL, latitude, longitude)
+
+    internal fun parseForecastResponse(
+        response: JSONObject,
+        area: String,
+        nowMillis: Long,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        expiresAtMillis: Long = 0L,
+    ): JSONObject {
+        val timeseries = response.optJSONObject("properties")?.optJSONArray("timeseries")
+            ?: throw IOException("Current weather wasn't returned.")
+        val current = timeseries.optJSONObject(0)?.let(::parseEntry)
+            ?: throw IOException("Current weather wasn't returned.")
+        val entries = mutableListOf(current)
+        for (index in 1 until timeseries.length()) {
+            timeseries.optJSONObject(index)?.let(::parseEntry)?.let(entries::add)
         }
-        val name = first.stringOrBlank("name")
-        val admin1 = first.stringOrBlank("admin1")
-        val area = listOf(name, admin1)
-            .filter(String::isNotBlank)
-            .distinct()
-            .joinToString(", ")
-            .ifBlank { fallbackCity.trim() }
-        return GeocodedPlace(area = area, latitude = latitude, longitude = longitude)
-    }
 
-    internal fun parseForecastResponse(response: JSONObject, area: String, nowMillis: Long): JSONObject {
-        val current = response.optJSONObject("current") ?: throw IOException("Current weather wasn't returned.")
-        val temperature = current.optDouble("temperature_2m", Double.NaN)
-        if (!temperature.isFinite()) throw IOException("Current weather wasn't returned.")
-
-        val conditionCode = current.optInt("weather_code", -1).takeIf { it in 0..99 } ?: -1
-        val precipitation = current.optDouble("precipitation", 0.0)
-            .takeIf { it.isFinite() }
-            ?.coerceAtLeast(0.0)
-            ?: 0.0
-        val condition = describeWeather(conditionCode)
-        val summary = "${temperature.toInt()}°F · $condition" +
+        val temperatureF = celsiusToF(current.temperatureC)
+        val symbol = current.symbolCode()
+        val precipitation = current.precipitationAmount()
+        val condition = describeWeatherSymbol(symbol)
+        val summary = "${temperatureF.roundToInt()}°F · $condition" +
             if (precipitation > 0.0) " · Precipitation now" else ""
-        val tip = weatherTip(conditionCode, precipitation, temperature)
+        val tip = weatherTip(symbol, precipitation, temperatureF)
         val cleanArea = area.trim().ifBlank { "Current location" }.take(48)
 
         return JSONObject()
@@ -95,8 +92,9 @@ object WeatherClient {
             .put("summary", summary.take(60))
             .put("tip", tip)
             .put("updatedAt", nowMillis)
-            .put("forecast", readApiForecast(response))
-            .put("hourly", readApiHourly(response))
+            .put("expiresAt", expiresAtMillis.coerceAtLeast(0L))
+            .put("forecast", readApiForecast(entries, nowMillis, zoneId))
+            .put("hourly", readApiHourly(entries, zoneId))
     }
 
     fun encodeForecast(raw: JSONArray?): String {
@@ -145,14 +143,36 @@ object WeatherClient {
         return hours
     }
 
-    fun shouldAutoRefresh(updatedAtMillis: Long, nowMillis: Long = System.currentTimeMillis()): Boolean {
-        if (updatedAtMillis <= 0L) return true
-        val ageMillis = nowMillis - updatedAtMillis
-        if (ageMillis < 0L) return false
-        return ageMillis >= AUTO_REFRESH_INTERVAL_MS
+    /**
+     * MET Norway asks clients to wait for the response's Expires time before repeating
+     * the same request, with at least 30 minutes for Nordic locations and 3 hours for
+     * the rest of the world. If no Expires time is stored, use the 3-hour fallback.
+     */
+    fun refreshDueAt(updatedAtMillis: Long, expiresAtMillis: Long): Long {
+        if (updatedAtMillis <= 0L) return 0L
+        val minimum = updatedAtMillis + MIN_REFRESH_INTERVAL_MS
+        val providerExpiry = if (expiresAtMillis > updatedAtMillis) {
+            expiresAtMillis
+        } else {
+            updatedAtMillis + AUTO_REFRESH_INTERVAL_MS
+        }
+        return maxOf(minimum, providerExpiry)
     }
 
-    fun isCurrentConditionsFresh(updatedAtMillis: Long, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    fun shouldAutoRefresh(
+        updatedAtMillis: Long,
+        expiresAtMillis: Long = 0L,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (updatedAtMillis <= 0L) return true
+        if (nowMillis < updatedAtMillis) return false
+        return nowMillis >= refreshDueAt(updatedAtMillis, expiresAtMillis)
+    }
+
+    fun isCurrentConditionsFresh(
+        updatedAtMillis: Long,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): Boolean {
         val ageMillis = nowMillis - updatedAtMillis
         return updatedAtMillis > 0L && ageMillis >= 0L && ageMillis < CURRENT_CONDITIONS_MAX_AGE_MS
     }
@@ -167,100 +187,128 @@ object WeatherClient {
         }
     }
 
-    private fun geocodeCity(city: String, apiKey: String): GeocodedPlace {
-        val host = if (apiKey.isBlank()) FREE_GEOCODING_URL else CUSTOMER_GEOCODING_URL
-        val params = buildList {
-            add("name=${encode(city)}")
-            add("count=1")
-            add("language=en")
-            add("format=json")
-            if (apiKey.isNotBlank()) add("apikey=${encode(apiKey)}")
+    internal fun describeWeatherSymbol(raw: String): String {
+        val code = normalizedSymbol(raw)
+        return when {
+            code.startsWith("clearsky") || code.startsWith("fair") -> "Clear"
+            code.startsWith("partlycloudy") -> "Partly cloudy"
+            code == "cloudy" -> "Overcast"
+            code.startsWith("fog") -> "Foggy"
+            code.contains("thunder") -> "Thunderstorms"
+            code.contains("sleet") -> "Sleet"
+            code.contains("snow") && code.contains("showers") -> "Snow showers"
+            code.contains("snow") -> "Snow"
+            code == "lightrain" || code == "lightrainshowers" -> "Drizzle"
+            code.contains("rain") && code.contains("showers") -> "Rain showers"
+            code.contains("rain") -> "Rain"
+            else -> "Current weather"
         }
-        return parseGeocodeResponse(getJson("$host?${params.joinToString("&")}"), city)
     }
 
-    private fun forecastUrl(latitude: Double, longitude: Double, apiKey: String): String {
-        val host = if (apiKey.isBlank()) FREE_FORECAST_URL else CUSTOMER_FORECAST_URL
-        val params = buildList {
-            add("latitude=$latitude")
-            add("longitude=$longitude")
-            add("current=temperature_2m,precipitation,weather_code")
-            add("hourly=temperature_2m,weather_code,precipitation_probability")
-            add("daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max")
-            add("timezone=auto")
-            add("forecast_days=$FORECAST_DAYS")
-            add("temperature_unit=fahrenheit")
-            add("precipitation_unit=inch")
-            if (apiKey.isNotBlank()) add("apikey=${encode(apiKey)}")
-        }
-        return "$host?${params.joinToString("&")}"
+    internal fun parseExpiresHeader(value: String?, nowMillis: Long): Long {
+        val text = value?.trim().orEmpty()
+        if (text.isBlank()) return 0L
+        val parsed = runCatching {
+            ZonedDateTime.parse(text, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+        }.getOrNull() ?: return 0L
+        return parsed.takeIf { it > nowMillis } ?: 0L
     }
 
-    private fun encode(value: String): String =
-        URLEncoder.encode(value, StandardCharsets.UTF_8.name())
-
-    private fun readApiForecast(response: JSONObject): JSONArray {
+    private fun readApiHourly(entries: List<ForecastEntry>, zoneId: ZoneId): JSONArray {
         val result = JSONArray()
-        val daily = response.optJSONObject("daily") ?: return result
-        val times = daily.optJSONArray("time") ?: return result
-        val codes = daily.optJSONArray("weather_code")
-        val highs = daily.optJSONArray("temperature_2m_max")
-        val lows = daily.optJSONArray("temperature_2m_min")
-        val rains = daily.optJSONArray("precipitation_probability_max")
-        for (index in 0 until times.length()) {
-            if (result.length() >= FORECAST_DAYS) break
-            val date = times.stringAt(index) ?: continue
-            val code = codes.intAt(index)?.takeIf { it in 0..99 } ?: continue
-            val high = highs.finiteDoubleAt(index) ?: continue
-            val low = lows.finiteDoubleAt(index) ?: continue
-            val rain = rains.finiteDoubleAt(index)?.roundToInt()?.coerceIn(0, 100) ?: 0
-            result.put(
-                forecastDayToJson(
-                    WeatherForecastDay(
-                        date = date,
-                        highF = high.roundToInt(),
-                        lowF = low.roundToInt(),
-                        condition = describeWeather(code),
-                        rainChance = rain,
-                    ),
-                ),
-            )
-        }
-        return result
-    }
-
-    private fun readApiHourly(response: JSONObject): JSONArray {
-        val result = JSONArray()
-        val hourly = response.optJSONObject("hourly") ?: return result
-        val times = hourly.optJSONArray("time") ?: return result
-        val temperatures = hourly.optJSONArray("temperature_2m")
-        val codes = hourly.optJSONArray("weather_code")
-        val rains = hourly.optJSONArray("precipitation_probability")
-        val currentTime = response.optJSONObject("current")?.stringOrBlank("time").orEmpty().take(16)
-        for (index in 0 until times.length()) {
+        val timeFormat = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
+        for (entry in entries.drop(1)) {
             if (result.length() >= FORECAST_HOURS) break
-            val rawTime = times.stringAt(index) ?: continue
-            val slotMinute = rawTime.take(16)
-            if (currentTime.isNotBlank()) {
-                if (slotMinute.length < 16 || slotMinute <= currentTime) continue
-            }
-            val label = rawTime.substringAfter('T', "").take(5)
-            if (!isValidHourLabel(label)) continue
-            val temperature = temperatures.finiteDoubleAt(index) ?: continue
-            val code = codes.intAt(index)?.takeIf { it in 0..99 } ?: continue
-            val rain = rains.finiteDoubleAt(index)?.roundToInt()?.coerceIn(0, 100) ?: 0
+            val next1 = entry.next1 ?: continue
+            val symbol = next1.symbolCode()
+            if (symbol.isBlank()) continue
+            val probability = next1.probability()
+                ?: entry.precipitationProbability()
+                ?: 0.0
+            val label = timeFormat.format(entry.time.atZone(zoneId))
             result.put(
                 forecastHourToJson(
                     WeatherForecastHour(
                         time = label,
-                        temperatureF = temperature.roundToInt(),
-                        condition = describeWeather(code),
-                        rainChance = rain,
+                        temperatureF = celsiusToF(entry.temperatureC).roundToInt(),
+                        condition = describeWeatherSymbol(symbol),
+                        rainChance = probability.roundToInt().coerceIn(0, 100),
                     ),
                 ),
             )
         }
         return result
+    }
+
+    private fun readApiForecast(
+        entries: List<ForecastEntry>,
+        nowMillis: Long,
+        zoneId: ZoneId,
+    ): JSONArray {
+        val result = JSONArray()
+        val today = Instant.ofEpochMilli(nowMillis).atZone(zoneId).toLocalDate()
+        val lastDate = today.plusDays((FORECAST_DAYS - 1).toLong())
+        val days = LinkedHashMap<LocalDate, DayAccumulator>()
+        for (entry in entries) {
+            val zoned = entry.time.atZone(zoneId)
+            val date = zoned.toLocalDate()
+            if (date < today || date > lastDate) continue
+            val accumulator = days.getOrPut(date) { DayAccumulator() }
+            accumulator.considerTemperature(entry.temperatureC)
+            val period = entry.next6?.optJSONObject("details")
+            period?.finiteDouble("air_temperature_max")?.let(accumulator::considerTemperature)
+            period?.finiteDouble("air_temperature_min")?.let(accumulator::considerTemperature)
+            val symbol = entry.symbolCode()
+            if (symbol.isNotBlank()) {
+                val minutes = zoned.hour * 60 + zoned.minute
+                val distanceFromNoon = abs(minutes - 12 * 60)
+                if (accumulator.representativeSymbol == null ||
+                    distanceFromNoon < accumulator.representativeDistance
+                ) {
+                    accumulator.representativeSymbol = symbol
+                    accumulator.representativeDistance = distanceFromNoon
+                }
+            }
+            entry.precipitationProbability()?.let(accumulator::considerRain)
+        }
+        for ((date, accumulator) in days) {
+            if (result.length() >= FORECAST_DAYS) break
+            val low = accumulator.lowC ?: continue
+            val high = accumulator.highC ?: continue
+            result.put(
+                forecastDayToJson(
+                    WeatherForecastDay(
+                        date = date.toString(),
+                        highF = celsiusToF(high).roundToInt(),
+                        lowF = celsiusToF(low).roundToInt(),
+                        condition = describeWeatherSymbol(accumulator.representativeSymbol.orEmpty()),
+                        rainChance = accumulator.rainChance.roundToInt().coerceIn(0, 100),
+                    ),
+                ),
+            )
+        }
+        return result
+    }
+
+    private fun parseEntry(item: JSONObject): ForecastEntry? {
+        val time = parseInstant(item.stringOrBlank("time")) ?: return null
+        val data = item.optJSONObject("data") ?: return null
+        val details = data.optJSONObject("instant")?.optJSONObject("details") ?: return null
+        val temperature = details.optDouble("air_temperature", Double.NaN)
+        if (!temperature.isFinite()) return null
+        return ForecastEntry(
+            time = time,
+            temperatureC = temperature,
+            next1 = data.optJSONObject("next_1_hours"),
+            next6 = data.optJSONObject("next_6_hours"),
+            next12 = data.optJSONObject("next_12_hours"),
+        )
+    }
+
+    private fun parseInstant(value: String): Instant? {
+        if (value.isBlank()) return null
+        return runCatching { Instant.parse(value) }.getOrNull()
+            ?: runCatching { OffsetDateTime.parse(value).toInstant() }.getOrNull()
     }
 
     private fun readStoredForecastHour(item: JSONObject?): WeatherForecastHour? {
@@ -312,77 +360,83 @@ object WeatherClient {
         .put("condition", day.condition)
         .put("rainChance", day.rainChance)
 
-    private fun getJson(address: String): JSONObject {
+    private fun getJson(address: String): ForecastHttpResponse {
         val connection = (URL(address).openConnection() as HttpURLConnection).apply {
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
             requestMethod = "GET"
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "RideCompanion/1.0")
+            setRequestProperty("Accept-Encoding", "gzip")
+            setRequestProperty("User-Agent", USER_AGENT)
         }
         try {
             val status = connection.responseCode
-            val responseStream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val responseText = responseStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (responseText.isBlank()) {
-                val message = if (status in 200..299) {
-                    "Open-Meteo returned an empty response."
-                } else {
-                    "Weather service returned error $status."
-                }
-                throw IOException(message)
-            }
-            val response = try {
+            val encoding = connection.contentEncoding.orEmpty()
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val responseText = stream?.let { raw ->
+                val decoded = if (encoding.equals("gzip", true)) GZIPInputStream(raw) else raw
+                decoded.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+            }.orEmpty()
+            if (status !in 200..299) throw metNoError(status)
+            if (responseText.isBlank()) throw IOException("MET Norway returned an empty response.")
+            val body = try {
                 JSONObject(responseText)
             } catch (_: JSONException) {
-                val message = if (status in 200..299) {
-                    "Open-Meteo returned an invalid response."
-                } else {
-                    "Weather service returned error $status."
-                }
-                throw IOException(message)
+                throw IOException("MET Norway returned an invalid response.")
             }
-            if (status !in 200..299) throw openMeteoError(status, response)
-            return response
+            val expiresAtMillis = parseExpiresHeader(
+                connection.getHeaderField("Expires"),
+                System.currentTimeMillis(),
+            )
+            return ForecastHttpResponse(body, expiresAtMillis)
         } finally {
             connection.disconnect()
         }
     }
 
-    private fun openMeteoError(status: Int, response: JSONObject): IOException {
-        val reason = response.stringOrBlank("reason")
-        val message = when {
-            status == 401 || status == 403 ->
-                "The Open-Meteo customer API key wasn't accepted. Check the key in the phone profile."
-            status == 429 -> "The weather service is busy right now. Try again in a few minutes."
-            reason.isNotBlank() -> "Weather service: $reason"
+    private fun metNoError(status: Int): IOException = IOException(
+        when (status) {
+            403 -> "The weather service refused the request. Try again later."
+            404 -> "Weather data isn't available for this location."
+            429 -> "The weather service is busy right now. Try again in a few minutes."
             else -> "Weather service returned error $status."
+        },
+    )
+
+    private fun weatherTip(symbol: String, precipitation: Double, temperatureF: Double): String {
+        val code = normalizedSymbol(symbol)
+        return when {
+            code.contains("snow") -> "Snow is nearby—watch for slippery steps."
+            code.contains("sleet") -> "Icy weather may make steps slippery."
+            precipitation > 0.0 -> "Rain is nearby—an umbrella may help."
+            temperatureF >= 85 -> "Warm weather—bring water if needed."
+            temperatureF <= 35 -> "Cold outside—bring a warm layer."
+            else -> "No weather note right now."
         }
-        return IOException(message)
     }
 
-    private fun weatherTip(code: Int, precipitation: Double, temperature: Double): String = when {
-        code in SNOW_CODES -> "Snow is nearby—watch for slippery steps."
-        code in ICE_CODES -> "Icy weather may make steps slippery."
-        precipitation > 0.0 -> "Rain is nearby—an umbrella may help."
-        temperature >= 85 -> "Warm weather—bring water if needed."
-        temperature <= 35 -> "Cold outside—bring a warm layer."
-        else -> "No weather note right now."
+    private fun normalizedSymbol(symbol: String): String {
+        val code = symbol.trim().lowercase(Locale.US)
+        return code.removeSuffix("_day").removeSuffix("_night").removeSuffix("_polartwilight")
     }
 
-    private fun describeWeather(code: Int) = when (code) {
-        0, 1 -> "Clear"
-        2 -> "Partly cloudy"
-        3 -> "Overcast"
-        45, 48 -> "Foggy"
-        51, 53, 55, 56, 57 -> "Drizzle"
-        61, 63, 65, 66, 67 -> "Rain"
-        71, 73, 75, 77 -> "Snow"
-        80, 81, 82 -> "Rain showers"
-        85, 86 -> "Snow showers"
-        95, 96, 99 -> "Thunderstorms"
-        else -> "Current weather"
+    private fun celsiusToF(celsius: Double): Double = celsius * 9.0 / 5.0 + 32.0
+
+    private fun JSONObject.stringOrBlank(name: String): String {
+        val value = opt(name) ?: return ""
+        if (value == JSONObject.NULL) return ""
+        return value.toString().trim()
     }
+
+    private fun JSONObject.finiteDouble(name: String): Double? =
+        optDouble(name, Double.NaN).takeIf { it.isFinite() }
+
+    private fun JSONObject.symbolCode(): String =
+        optJSONObject("summary")?.stringOrBlank("symbol_code").orEmpty()
+
+    private fun JSONObject.probability(): Double? =
+        optJSONObject("details")?.finiteDouble("probability_of_precipitation")
+            ?.coerceIn(0.0, 100.0)
 
     private fun isValidHourLabel(label: String): Boolean {
         if (!HOUR_LABEL_PATTERN.matches(label)) return false
@@ -391,42 +445,79 @@ object WeatherClient {
         return hour in 0..23 && minute in 0..59
     }
 
-    private fun JSONObject.stringOrBlank(name: String): String {
-        val value = opt(name) ?: return ""
-        if (value == JSONObject.NULL) return ""
-        return value.toString().trim()
+    private data class ForecastHttpResponse(
+        val body: JSONObject,
+        val expiresAtMillis: Long,
+    )
+
+    private data class ForecastEntry(
+        val time: Instant,
+        val temperatureC: Double,
+        val next1: JSONObject?,
+        val next6: JSONObject?,
+        val next12: JSONObject?,
+    ) {
+        fun symbolCode(): String {
+            val one = next1?.optJSONObject("summary")?.optString("symbol_code")?.trim().orEmpty()
+            if (one.isNotBlank()) return one
+            val six = next6?.optJSONObject("summary")?.optString("symbol_code")?.trim().orEmpty()
+            if (six.isNotBlank()) return six
+            return next12?.optJSONObject("summary")?.optString("symbol_code")?.trim().orEmpty()
+        }
+
+        fun precipitationAmount(): Double {
+            val one = next1?.optJSONObject("details")
+                ?.optDouble("precipitation_amount", Double.NaN)
+                ?.takeIf { it.isFinite() }
+            if (one != null) return one.coerceAtLeast(0.0)
+            val six = next6?.optJSONObject("details")
+                ?.optDouble("precipitation_amount", Double.NaN)
+                ?.takeIf { it.isFinite() }
+            return six?.coerceAtLeast(0.0) ?: 0.0
+        }
+
+        fun precipitationProbability(): Double? {
+            fun read(block: JSONObject?): Double? {
+                val value = block?.optJSONObject("details")
+                    ?.optDouble("probability_of_precipitation", Double.NaN)
+                return if (value != null && value.isFinite()) value.coerceIn(0.0, 100.0) else null
+            }
+            return read(next1) ?: read(next6) ?: read(next12)
+        }
     }
 
-    private fun JSONArray?.stringAt(index: Int): String? {
-        if (this == null || index < 0 || index >= length() || isNull(index)) return null
-        return optString(index).trim().takeIf(String::isNotBlank)
+    private class DayAccumulator {
+        var highC: Double? = null
+        var lowC: Double? = null
+        var representativeSymbol: String? = null
+        var representativeDistance: Int = Int.MAX_VALUE
+        var rainChance: Double = 0.0
+
+        fun considerTemperature(value: Double) {
+            if (!value.isFinite()) return
+            val currentHigh = highC
+            val currentLow = lowC
+            highC = if (currentHigh == null) value else maxOf(currentHigh, value)
+            lowC = if (currentLow == null) value else minOf(currentLow, value)
+        }
+
+        fun considerRain(value: Double) {
+            if (!value.isFinite()) return
+            rainChance = maxOf(rainChance, value.coerceIn(0.0, 100.0))
+        }
     }
 
-    private fun JSONArray?.finiteDoubleAt(index: Int): Double? {
-        if (this == null || index < 0 || index >= length() || isNull(index)) return null
-        val value = optDouble(index, Double.NaN)
-        return value.takeIf { it.isFinite() }
-    }
-
-    private fun JSONArray?.intAt(index: Int): Int? {
-        if (this == null || index < 0 || index >= length() || isNull(index)) return null
-        return optInt(index, -1).takeIf { it >= 0 }
-    }
-
-    private val SNOW_CODES = setOf(71, 73, 75, 77, 85, 86)
-    private val ICE_CODES = setOf(56, 57, 66, 67, 96, 99)
-
-    const val CURRENT_CONDITIONS_MAX_AGE_MS = 60 * 60 * 1_000L
-    const val AUTO_REFRESH_INTERVAL_MS = 20 * 60 * 1_000L
+    const val CURRENT_CONDITIONS_MAX_AGE_MS = 6 * 60 * 60 * 1_000L
+    const val AUTO_REFRESH_INTERVAL_MS = 3 * 60 * 60 * 1_000L
+    const val MIN_REFRESH_INTERVAL_MS = 30 * 60 * 1_000L
     const val RETRY_INTERVAL_MS = 5 * 60 * 1_000L
-    /** Open-Meteo returns up to 7 forecast days with hourly data on the free API. */
+    /** MET Norway provides about nine days of forecast data; the app shows today plus six days. */
     const val FORECAST_DAYS = 7
     const val FORECAST_HOURS = 7
     private val HOUR_LABEL_PATTERN = Regex("^\\d{2}:\\d{2}$")
-    private const val FREE_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
-    private const val CUSTOMER_FORECAST_URL = "https://customer-api.open-meteo.com/v1/forecast"
-    private const val FREE_GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
-    private const val CUSTOMER_GEOCODING_URL = "https://customer-geocoding-api.open-meteo.com/v1/search"
+    private const val FORECAST_URL = "https://api.met.no/weatherapi/locationforecast/2.0/complete"
+    private val USER_AGENT =
+        "RideCompanion/${BuildConfig.VERSION_NAME} github.com/saappleg/Ride-Companion"
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val READ_TIMEOUT_MS = 8_000
 }

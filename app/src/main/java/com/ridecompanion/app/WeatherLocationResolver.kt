@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.CancellationSignal
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
+import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -109,6 +110,30 @@ object WeatherLocationResolver {
             }.getOrNull()
         }.filter { it.isValidForWeather() }
             .maxByOrNull { it.elapsedRealtimeNanos }
+    }
+
+    /** Finds a city by name with Android's built-in geocoder. Call from a background thread only. */
+    internal fun geocodeCity(context: Context, city: String): GeocodedPlace {
+        val query = city.trim()
+        if (query.isBlank()) {
+            throw IOException("Set a weather city in the passenger-facing profile first.")
+        }
+        val place = runCatching {
+            if (!Geocoder.isPresent()) return@runCatching null
+            val geocoder = Geocoder(context, Locale.getDefault())
+            @Suppress("DEPRECATION")
+            val addresses: List<Address>? = geocoder.getFromLocationName(query, 1)
+            val address = addresses?.firstOrNull() ?: return@runCatching null
+            val latitude = address.latitude
+            val longitude = address.longitude
+            if (!isValidCoordinates(latitude, longitude)) return@runCatching null
+            GeocodedPlace(
+                area = readableAreaName(address).ifBlank { query },
+                latitude = latitude,
+                longitude = longitude,
+            )
+        }.getOrNull()
+        return place ?: throw IOException("We couldn't find that city. Check the spelling and try again.")
     }
 
     fun resolveAreaName(context: Context, coordinates: WeatherCoordinates): String {

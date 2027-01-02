@@ -1,7 +1,9 @@
 package com.ridecompanion.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 
@@ -104,6 +106,18 @@ class HolidayEffectsTest {
         assertNull(HolidayEffects.greeting(HolidayEffect.EARTH_DAY, LocalDate.of(2027, 4, 22)))
         assertNull(HolidayEffects.greeting(HolidayEffect.HALLOWEEN, LocalDate.of(2027, 10, 31)))
         assertNull(HolidayEffects.greeting(HolidayEffect.THANKSGIVING, LocalDate.of(2027, 11, 25)))
+    }
+
+    @Test
+    fun dismissedHolidayStaysHiddenForSameDateOnly() {
+        val today = LocalDate.of(2027, 1, 2)
+        assertFalse(HolidayEffects.isDismissedForDate(null, today))
+        assertFalse(HolidayEffects.isDismissedForDate("", today))
+        assertFalse(HolidayEffects.isDismissedForDate("   ", today))
+        assertTrue(HolidayEffects.isDismissedForDate("2027-01-02", today))
+        assertTrue(HolidayEffects.isDismissedForDate(" 2027-01-02 ", today))
+        assertFalse(HolidayEffects.isDismissedForDate("2027-01-01", today))
+        assertFalse(HolidayEffects.isDismissedForDate("2026-12-31", LocalDate.of(2027, 1, 1)))
     }
 
     @Test

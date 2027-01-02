@@ -58,4 +58,8 @@ object HolidayEffects {
         } else {
             null
         }
+
+    /** A cleared holiday effect stays hidden until the local date changes. */
+    fun isDismissedForDate(dismissedDate: String?, date: LocalDate): Boolean =
+        !dismissedDate.isNullOrBlank() && dismissedDate.trim() == date.toString()
 }

@@ -1,5 +1,14 @@
 # Changelog
 
+## Version 1.0.0-beta.7
+
+- Switches tablet weather to MET Norway Locationforecast, which is free to use for any purpose, including paid apps and ads, under CC BY 4.0 and needs no API key. Shows current conditions, the next 7 hourly readings, and a 7-day forecast. The tablet Home and Info weather cards keep the **Daily / Weekly** switch: **Daily** shows the next 7 hours and **Weekly** shows the next 7 days. The phone uses its approximate location automatically (with an optional city override in the profile), and city lookup uses Android's built-in geocoder. Automatic updates wait for the provider's cache window (at least 30 minutes, with a 3-hour fallback), **Refresh local weather** checks for new weather after that window, and current conditions expire after 6 hours. The weather card credits **Weather data by MET Norway (CC BY 4.0)**.
+- Removes the weather API key field and old `open_meteo_api_key` and `weather_api_key` secrets on upgrade.
+- Adds a **Clear effect** button at the top right of each seasonal tablet effect. It hides the greeting, hint, and particles for the rest of that local date.
+- Expands the physical-device checklist at `qa/1.0-phone-tablet-acceptance.md` with weather and automatic location, Daily/Weekly forecast, and holiday theme plus **Clear effect** checks.
+- Physical phone and tablet verification of these changes remains pending.
+- Build 112.
+
 ## Version 1.0.0-beta.6
 
 - Defers automatic update install prompts during an active ride and opens the ready update after the next-passenger reset completes. Manual install requests still open immediately.

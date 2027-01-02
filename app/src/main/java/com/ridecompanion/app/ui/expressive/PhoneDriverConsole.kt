@@ -712,7 +712,7 @@ private fun ColumnScope.ProfilePage(
 
     ConsoleSection(
         title = copy.text("Local weather"),
-        description = copy.text("Weather uses this phone's location automatically while the bridge is on. Refresh now to update the passenger tablet immediately."),
+        description = copy.text("Weather uses this phone's location automatically while the bridge is on. Refresh checks for new weather after the update window."),
     ) {
         StatusWell(
             label = copy.text("Weather status"),
@@ -726,7 +726,7 @@ private fun ColumnScope.ProfilePage(
             Text(copy.text("Refresh local weather"))
         }
         Text(
-            copy.text("Forecast and current conditions update in the background with Open-Meteo."),
+            copy.text("Forecast and current conditions update in the background with MET Norway."),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
