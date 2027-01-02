@@ -30,6 +30,14 @@ class AutoLogTest {
     }
 
     @Test
+    fun latestAutoLogTextKeepsNewestCompleteLines() {
+        val text = "old line\nnew line one\nnew line two\n"
+        assertEquals("new line one\nnew line two\n", latestAutoLogText(text, 30))
+        assertEquals("new line two\n", latestAutoLogText("old line\nnew line two\n", 14))
+        assertEquals("short\n", latestAutoLogText("short\n", 30))
+    }
+
+    @Test
     fun endRunWritesTheSummaryOnlyWhenLinesRepeated() {
         val quiet = AutoLogRuns()
         quiet.add(1_000L, "ui", "refresh")

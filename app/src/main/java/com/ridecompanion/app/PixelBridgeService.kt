@@ -331,6 +331,10 @@ class PixelBridgeService : Service() {
             if (change.sendState) internet.sendPayloadBytes(state)
             if (cover != null) internet.sendPayloadBytes(cover)
         }
+        AutoLog.log(
+            "player",
+            "send track=${change.track} rev=${change.revision} state=${change.sendState} cover=${change.sendCover} ble=${subscribers.size} net=${internet?.isTabletConnected() == true}",
+        )
     }
     private var playbackArtworkCacheKey: String? = null
     private var playbackArtworkCache: String? = null
@@ -458,6 +462,8 @@ class PixelBridgeService : Service() {
     override fun onCreate() {
         super.onCreate()
         CrashLog.install(this)
+        AutoLog.install(this)
+        AutoLog.log("app", "phone service start ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})")
         ensurePairingCode()
         getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(passengerInfoPrefsListener)
         createNotificationChannel()
@@ -845,11 +851,13 @@ class PixelBridgeService : Service() {
         if (automatic && !prefs.getBoolean("auto_reset_enabled", false)) return
         pendingNameConfirmation = null
         if (pendingTabletResetId != null) {
+            AutoLog.log("reset", "request skipped: already waiting id=${pendingTabletResetId?.take(8)}")
             if (automatic) prefs.edit().putBoolean("auto_reset_pending", true).apply()
             publishPixelDriverStatus("A tablet reset is already waiting for confirmation.")
             return
         }
         if (!hasConnectedTablet()) {
+            AutoLog.log("reset", "request skipped: no tablet connected automatic=$automatic")
             if (automatic) {
                 prefs.edit().putBoolean("auto_reset_pending", true).apply()
                 publishPixelDriverStatus("Ride end detected while tablet was offline. Confirm the rider exited, then tap Next passenger after reconnecting.")
@@ -859,6 +867,7 @@ class PixelBridgeService : Service() {
             return
         }
         val commandId = System.currentTimeMillis().toString()
+        AutoLog.log("reset", "send id=${commandId.take(8)} automatic=$automatic ble=${subscribers.size} net=${internetBridge?.isTabletConnected() == true}")
         pendingTabletResetId = commandId
         pendingTabletResetAutomatic = automatic
         pendingTabletResetNameRevision = prefs.getLong(PREF_RIDER_NAME_REVISION, 0L)
@@ -889,6 +898,7 @@ class PixelBridgeService : Service() {
         val resetNameRevision = pendingTabletResetNameRevision
         pendingTabletResetNameRevision = null
         val succeeded = command.optBoolean("succeeded")
+        AutoLog.log("reset", "result id=${command.optString("commandId").take(8)} succeeded=$succeeded automatic=$wasAutomatic")
         if (succeeded) {
             val prefs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
             val riderNameChangedDuringReset = resetNameRevision != null &&
@@ -1218,10 +1228,19 @@ class PixelBridgeService : Service() {
 
     private fun handleInternetTabletConnection(connected: Boolean) {
         if (destroyed) return
+        AutoLog.log("net", "tablet online=$connected ble=${subscribers.size} karaoke=${karaokeSubscribers.size}")
         updateTabletConnectionNotification()
         if (!connected) {
             removeKaraokeSubscriber(InternetBridgeProtocol.SUBSCRIBER_ID)
             return
+        }
+        // The tablet prefers the internet link. Stop sending karaoke over a
+        // Bluetooth standby subscription; the tablet subscribes over the active link.
+        val standbySubscribers = karaokeSubscribers.filter { it != InternetBridgeProtocol.SUBSCRIBER_ID }
+        if (standbySubscribers.isNotEmpty()) {
+            karaokeSubscribers.removeAll(standbySubscribers.toSet())
+            AutoLog.log("karaoke", "cleared ${standbySubscribers.size} Bluetooth standby subscriber(s)")
+            updateKaraokeClockTicker()
         }
         refreshTabletPlayback()
         sendInternetPassengerInfo()
@@ -1250,6 +1269,7 @@ class PixelBridgeService : Service() {
         try {
             val command = JSONObject(raw)
             action = command.optString("action")
+            AutoLog.log("cmd", "$action via ${if (fromInternet) "net" else "ble"} auth=$authorizedSender")
             if (action in PLAYBACK_ACTIONS) {
                 playbackSelectionGeneration++
                 cancelPendingPlaybackSelection("The music request was replaced by a newer playback command.")
@@ -1277,12 +1297,19 @@ class PixelBridgeService : Service() {
                     command.optString("requestId"),
                     command.optString("id"),
                 )
-                "refreshPlayback" -> if (authorizedSender) refreshTabletPlayback()
-                "refreshKaraoke" -> if (authorizedSender && subscriberId in karaokeSubscribers) {
-                    karaokeWindowReplay.reset()
-                    val browser = libraryBrowser
-                    if (isBitChordBrowserPlaybackReady(browser)) publishKaraokePosition(checkNotNull(browser))
-                    else publishKaraokeUnavailable("disconnected")
+                "refreshPlayback" -> if (authorizedSender) {
+                    AutoLog.log("player", "refresh requested via ${if (fromInternet) "net" else "ble"}")
+                    refreshTabletPlayback()
+                }
+                "refreshKaraoke" -> if (authorizedSender) {
+                    val subscribed = subscriberId in karaokeSubscribers
+                    AutoLog.log("karaoke", "refresh requested via ${if (fromInternet) "net" else "ble"} subscribed=$subscribed")
+                    if (subscribed) {
+                        karaokeWindowReplay.reset()
+                        val browser = libraryBrowser
+                        if (isBitChordBrowserPlaybackReady(browser)) publishKaraokePosition(checkNotNull(browser))
+                        else publishKaraokeUnavailable("disconnected")
+                    }
                 }
                 "queueItem" -> addSearchResultToQueue(
                     wireId = command.optString("id", ""),
@@ -1290,9 +1317,13 @@ class PixelBridgeService : Service() {
                 )
                 "karaokeSubscribe" -> {
                     val enabled = command.optBoolean("enabled")
-                    if (!authorizedSender) return
+                    if (!authorizedSender) {
+                        AutoLog.log("karaoke", "subscribe ignored: unauthorized via ${if (fromInternet) "net" else "ble"}")
+                        return
+                    }
                     if (enabled) {
                         karaokeSubscribers.add(subscriberId)
+                        AutoLog.log("karaoke", "subscribe=true via ${if (fromInternet) "net" else "ble"} total=${karaokeSubscribers.size}")
                         failedKaraokeIdentity = null
                         karaokeWindowReplay.reset()
                         if (!isBitChordBrowserPlaybackReady(libraryBrowser)) {
@@ -1607,7 +1638,9 @@ class PixelBridgeService : Service() {
             .put("title", title.take(160))
             .put("artist", artist.take(120))
             .put("isPlaying", browser.isPlaying)
-            .put("positionMs", browser.currentPosition.coerceAtLeast(0L))
+            // Do not include the changing playback position here. Position belongs
+            // in karaokeClock; including it made every position callback resend the
+            // player state and refresh the tablet cover and karaoke display.
             .put("playbackError", browser.playerError != null)
         sendPlayback(
             json,
@@ -1641,6 +1674,7 @@ class PixelBridgeService : Service() {
         karaokeTimelineIdentity = identity
         karaokeTimelineTrack = track
         karaokeWindowReplay.reset()
+        AutoLog.log("karaoke", "lyrics request track=$track")
         val command = SessionCommand(BridgeProtocol.ACTION_BITCHORD_GET_RIDE_COMPANION_LYRICS, Bundle.EMPTY)
         if (!isAuthorizedBitChordBrowser(browser) || !browser.availableSessionCommands.contains(command)) {
             failKaraokeRequest(identity, "unavailable")
@@ -1685,21 +1719,25 @@ class PixelBridgeService : Service() {
                 karaokeTimelineTrack = track
                 failedKaraokeIdentity = null
                 karaokeWindowReplay.reset()
+                AutoLog.log("karaoke", "lyrics ready track=$track lines=${lines.length()}")
                 publishKaraokePosition(browser)
             }, { error ->
                 if (generation != karaokeRequestGeneration || pendingKaraokeIdentity != identity) return@listen
                 Log.w(TAG, "BitChord didn't provide timed lyrics to Ride Companion", error)
+                AutoLog.log("karaoke", "lyrics error track=${playbackSync.track} ${error.javaClass.simpleName}")
                 pendingKaraokeIdentity = null
                 failKaraokeRequest(identity, "unavailable")
             })
         } catch (error: Exception) {
             Log.w(TAG, "Couldn't request timed lyrics from BitChord", error)
+            AutoLog.log("karaoke", "lyrics request failed track=${playbackSync.track} ${error.javaClass.simpleName}")
             pendingKaraokeIdentity = null
             failKaraokeRequest(identity, "unavailable")
         }
     }
 
     private fun failKaraokeRequest(identity: String, status: String) {
+        AutoLog.log("karaoke", "lyrics unavailable track=${playbackSync.track} status=$status")
         failedKaraokeIdentity = identity
         failedKaraokeAtMs = android.os.SystemClock.elapsedRealtime()
         karaokeTimeline = null
@@ -1709,6 +1747,12 @@ class PixelBridgeService : Service() {
     }
 
     private fun publishKaraokeUnavailable(status: String) {
+        AutoLog.logThrottled(
+            "karaoke-unavailable",
+            "karaoke",
+            "send unavailable track=${playbackSync.track} status=$status",
+            3_000L,
+        )
         val json = JSONObject()
             .put("kind", "karaoke")
             .put("track", playbackSync.track)
@@ -1737,7 +1781,10 @@ class PixelBridgeService : Service() {
         val syncAdjustmentMs = getSharedPreferences(BridgeProtocol.PREFS, MODE_PRIVATE)
             .getInt(BridgeProtocol.KARAOKE_SYNC_ADJUSTMENT_MS, 0)
             .coerceIn(-1_500, 1_500)
+        val bleTargets = subscribers.count { it.address in karaokeSubscribers }
+        val netTarget = InternetBridgeProtocol.SUBSCRIBER_ID in karaokeSubscribers
         if (karaokeWindowReplay.shouldSend(lineIndex, now)) {
+            val window = createKaraokeWindow(lines, lineIndex)
             val snapshot = JSONObject()
                 .put("kind", "karaoke")
                 .put("track", playbackSync.track)
@@ -1747,10 +1794,18 @@ class PixelBridgeService : Service() {
                 .put("isPlaying", browser.isPlaying)
                 .put("playbackSpeed", browser.playbackParameters.speed.toDouble())
                 .put("syncAdjustmentMs", syncAdjustmentMs)
-                .put("lines", createKaraokeWindow(lines, lineIndex))
+                .put("lines", window)
+            AutoLog.log(
+                "karaoke",
+                "send window track=${playbackSync.track} line=$lineIndex lines=${window.length()} chars=${snapshot.toString().length} ble=$bleTargets net=$netTarget",
+            )
             sendKaraokePayload(snapshot)
             karaokeWindowReplay.recordSent(lineIndex, now)
         }
+        AutoLog.log(
+            "karaoke",
+            "send clock track=${playbackSync.track} line=$lineIndex playing=${browser.isPlaying} ble=$bleTargets net=$netTarget",
+        )
         sendKaraokePayload(
             JSONObject()
                 .put("kind", "karaokeClock")
@@ -1844,6 +1899,7 @@ class PixelBridgeService : Service() {
 
     private fun removeKaraokeSubscriber(address: String) {
         karaokeSubscribers.remove(address)
+        AutoLog.log("karaoke", "subscriber removed; remaining=${karaokeSubscribers.size}")
         if (karaokeSubscribers.isEmpty()) {
             // Invalidate a Media3 request that could otherwise finish while
             // no tablet is subscribed and leave a stale pending marker behind.

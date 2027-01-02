@@ -13,6 +13,7 @@ private const val CRASH_LOG_FILE = "crash-log.txt"
 private const val TABLET_CRASH_LOG_FILE = "tablet-crash-log.txt"
 private const val TABLET_AUTO_LOG_FILE = "tablet-auto-log.txt"
 private const val CRASH_LOG_MAX_CHARS = 16_000
+private const val TABLET_LOG_MAX_CHARS = 24_000
 private const val CRASH_LOG_MAX_ENTRY_CHARS = 6_000
 
 /**
@@ -109,14 +110,19 @@ internal object CrashLog {
  * A full sync replaces the saved log. A shortened Bluetooth copy is added as a new
  * entry when its text is not saved yet, and is ignored when it is already there.
  */
-internal fun pickTabletLogUpdate(existing: String, incoming: String, complete: Boolean): String? {
-    val trimmed = incoming.trim().take(CRASH_LOG_MAX_CHARS)
+internal fun pickTabletLogUpdate(
+    existing: String,
+    incoming: String,
+    complete: Boolean,
+    maxChars: Int = TABLET_LOG_MAX_CHARS,
+): String? {
+    val trimmed = incoming.trim().take(maxChars)
     if (trimmed.isEmpty()) return null
     val saved = existing.trim()
     if (complete) return trimmed.takeIf { it != saved }
     if (saved.contains(trimmed)) return null
     if (saved.isEmpty()) return trimmed
-    return (saved + "\n" + trimmed).takeLast(CRASH_LOG_MAX_CHARS)
+    return (saved + "\n" + trimmed).takeLast(maxChars)
 }
 
 private fun formatCrashEntry(message: String, error: Throwable?): String {

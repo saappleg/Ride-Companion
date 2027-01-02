@@ -200,6 +200,9 @@ class MainActivity : ComponentActivity() {
     private var lastSyncedTabletCrashLog: String? = null
     private var lastSyncedTabletAutoLog: String? = null
     private var lastAutoLogSyncAttemptAtMs = 0L
+    private var lastPlaybackUiKey = ""
+    private var expressiveScreenLogWindowAtMs = 0L
+    private var expressiveScreenRefreshCount = 0
     private var phoneMusicQrLink = ""
     private var phoneMusicQrBitmap: android.graphics.Bitmap? = null
     private var phoneMusicQrImage: androidx.compose.ui.graphics.ImageBitmap? = null
@@ -559,10 +562,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashLog.install(this)
-        if (isTablet) {
-            AutoLog.install(applicationContext)
-            AutoLog.log("app", "tablet start ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})")
-        }
+        AutoLog.install(applicationContext)
+        AutoLog.log(
+            "app",
+            "${if (isTablet) "tablet" else "phone app"} start ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+        )
         if (isTablet && loadAdUris().isNotEmpty()) auditSelectedAdMedia()
         onBackPressedDispatcher.addCallback(this, phoneTabletPreviewBackCallback)
         onBackPressedDispatcher.addCallback(this, karaokeBackCallback)
@@ -731,6 +735,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun buildPassengerScreen(): View {
+        lastPlaybackUiKey = ""
         tabPages.clear()
         tabPageBuilders.clear()
         tabItems.clear()
@@ -1564,7 +1569,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateExpressiveScreens() {
-        AutoLog.log("ui", "updateExpressiveScreens")
+        val now = SystemClock.elapsedRealtime()
+        expressiveScreenRefreshCount++
+        if (expressiveScreenLogWindowAtMs == 0L || now - expressiveScreenLogWindowAtMs >= UI_REFRESH_LOG_INTERVAL_MS) {
+            val countLabel = if (expressiveScreenRefreshCount > 1) " x$expressiveScreenRefreshCount" else ""
+            AutoLog.log("ui", "updateExpressiveScreens$countLabel")
+            expressiveScreenLogWindowAtMs = now
+            expressiveScreenRefreshCount = 0
+        }
         expressiveRevision.intValue++
         schedulePassengerMusicRemoteState()
     }
@@ -2814,10 +2826,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateTrackArtwork(encoded: String) {
-        if (encoded == currentTrackArtwork) {
-            AutoLog.log("art", "same ${encoded.length} chars")
-            return
-        }
+        if (encoded == currentTrackArtwork) return
         AutoLog.log("art", if (encoded.isBlank()) "clear" else "load ${encoded.length} chars")
         currentTrackArtwork = encoded
         val generation = ++trackArtworkGeneration
@@ -4926,6 +4935,7 @@ class MainActivity : ComponentActivity() {
     private fun renderPlayerState(raw: String) {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
+            try {
             val data = try { JSONObject(raw) } catch (_: Exception) { return@runOnUiThread }
             if (isTablet) {
                 AutoLog.log("got", AutoLog.payloadSummary(data))
@@ -4934,14 +4944,30 @@ class MainActivity : ComponentActivity() {
             val bleGeneration = data.optLong("bleGeneration", -1L)
             if (bleGeneration >= 0L) {
                 if (bleGeneration < lastBleConnectionGeneration) {
-                    AutoLog.log("got", "stale generation $bleGeneration (at $lastBleConnectionGeneration)")
+                    AutoLog.logThrottled(
+                        "stale-generation",
+                        "got",
+                        "stale generation $bleGeneration (at $lastBleConnectionGeneration)",
+                    )
                     return@runOnUiThread
                 }
                 if (bleGeneration > lastBleConnectionGeneration) {
                     val wasConnectedGeneration = lastBleConnectionGeneration >= 0L
+                    AutoLog.log("got", "generation $bleGeneration (was $lastBleConnectionGeneration)")
                     lastBleConnectionGeneration = bleGeneration
                     playbackCursor.reset()
                     karaokeSnapshot = KaraokeSnapshot()
+                    if (karaokeMode) {
+                        // The active transport changed. The phone keeps a separate
+                        // karaoke subscriber per link, so subscribe again on the new one.
+                        karaokeSubscribed = false
+                        val playerPayload = data.optString("kind") == "player"
+                        val linkConnected = if (playerPayload) data.optBoolean("connected") else playerConnected
+                        if (linkConnected) {
+                            AutoLog.log("tablet", "link changed; resubscribing karaoke over the active link")
+                            sendKaraokeSubscription(true)
+                        }
+                    }
                     if (wasConnectedGeneration && pendingMusicSelectionTitle != null) {
                         finishMusicSelection("The phone reconnected before confirming that song. Please try again.")
                     }
@@ -4959,12 +4985,12 @@ class MainActivity : ComponentActivity() {
                             lastArtworkRecoveryAtMs = now
                             AutoLog.log("tablet", "send refreshPlayback")
                             tabletBleClient?.send(BridgeProtocol.command("refreshPlayback"))
-                        } else AutoLog.log("tablet", "refreshPlayback throttled")
+                        } else AutoLog.logThrottled("playback-recovery-throttled", "tablet", "refreshPlayback throttled")
                         "karaoke" -> if (karaokeMode && karaokeSubscribed && now - lastKaraokeRecoveryAtMs >= 5_000L) {
                             lastKaraokeRecoveryAtMs = now
                             AutoLog.log("tablet", "send refreshKaraoke")
                             tabletBleClient?.send(BridgeProtocol.command("refreshKaraoke"))
-                        } else AutoLog.log("tablet", "refreshKaraoke throttled")
+                        } else AutoLog.logThrottled("karaoke-recovery-throttled", "tablet", "refreshKaraoke throttled")
                     }
                 }
                 "musicPicks" -> if (isTablet) renderMusicPicks(data)
@@ -5145,13 +5171,35 @@ class MainActivity : ComponentActivity() {
                     if (accepted) updateTrackArtwork(data.optString("artwork"))
                 }
                 "karaoke" -> {
-                    val snapshot = KaraokeLyrics.parseSegment(data, SystemClock.elapsedRealtime()) ?: return@runOnUiThread
-                    if (!isTablet || !karaokeMode || !playbackCursor.acceptsCover(snapshot.track)) return@runOnUiThread
+                    val snapshot = KaraokeLyrics.parseSegment(data, SystemClock.elapsedRealtime())
+                    if (snapshot == null) {
+                        AutoLog.logThrottled("karaoke-invalid", "karaoke", "window ignored: invalid payload")
+                        return@runOnUiThread
+                    }
+                    if (!isTablet || !karaokeMode || !playbackCursor.acceptsCover(snapshot.track)) {
+                        AutoLog.logThrottled(
+                            "karaoke-window-ignored",
+                            "karaoke",
+                            "window ignored mode=$karaokeMode track=${snapshot.track} current=${playbackCursor.currentTrackId()}",
+                        )
+                        return@runOnUiThread
+                    }
                     karaokeSnapshot = snapshot
+                    AutoLog.log(
+                        "karaoke",
+                        "window applied track=${snapshot.track} available=${snapshot.available} line=${snapshot.activeLineIndex} lines=${snapshot.lines.size}",
+                    )
                 }
                 "karaokeClock" -> {
                     val track = data.optLong("track", -1L)
-                    if (!isTablet || !karaokeMode || !playbackCursor.acceptsCover(track)) return@runOnUiThread
+                    if (!isTablet || !karaokeMode || !playbackCursor.acceptsCover(track)) {
+                        AutoLog.logThrottled(
+                            "karaoke-clock-ignored",
+                            "karaoke",
+                            "clock ignored mode=$karaokeMode track=$track current=${playbackCursor.currentTrackId()}",
+                        )
+                        return@runOnUiThread
+                    }
                     karaokeSnapshot = karaokeSnapshot.copy(
                         track = track,
                         activeLineIndex = data.optInt("lineIndex", karaokeSnapshot.activeLineIndex),
@@ -5176,6 +5224,11 @@ class MainActivity : ComponentActivity() {
                     // Validate a versioned playback snapshot before touching link status,
                     // persisted health, artwork, or the current passenger-visible state.
                     if (versioned && !playbackCursor.accept(track, revision)) {
+                        AutoLog.logThrottled(
+                            "player-snapshot-ignored",
+                            "player",
+                            "ignored stale snapshot track=$track rev=$revision currentTrack=${playbackCursor.currentTrackId()} currentRev=${playbackCursor.currentRevision()}",
+                        )
                         return@runOnUiThread
                     }
 
@@ -5250,6 +5303,11 @@ class MainActivity : ComponentActivity() {
                     renderPlaybackUi()
                 }
             }
+            } catch (error: Exception) {
+                Log.e(TAG, "Couldn't handle a tablet bridge payload", error)
+                AutoLog.log("error", "payload failed: ${error.javaClass.simpleName}: ${error.message}")
+                if (isTablet) CrashLog.record(this, "Couldn't handle a tablet bridge payload", error)
+            }
         }
     }
 
@@ -5286,7 +5344,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateConnection(connected: Boolean) {
-        AutoLog.log("tablet", "updateConnection $connected (was $playerConnected)")
+        if (connected != playerConnected) {
+            AutoLog.log("tablet", "updateConnection $connected (was $playerConnected)")
+        }
         playerConnected = connected
         connectionLabel?.text = tr(
             if (!connected) "PHONE NOT CONNECTED"
@@ -5327,13 +5387,7 @@ class MainActivity : ComponentActivity() {
     private fun renderPlaybackUi() {
         val title = tr(currentTrackTitle)
         val artist = tr(currentTrackArtist)
-        dockTrackTitle?.text = title
-        dockTrackArtist?.text = artist
-        mediaPopupTitle?.text = title
-        mediaPopupArtist?.text = artist
-        trackTitle?.text = title
-        trackArtist?.text = artist
-        transportStatus?.text = tr(when {
+        val statusText = tr(when {
             pendingMusicSelectionTitle != null -> "${tr("Starting")} ${pendingMusicSelectionTitle}…"
             !playerConnected -> "Please ask your driver if it stays unavailable."
             !musicAvailable -> "Music controls are temporarily unavailable"
@@ -5341,8 +5395,34 @@ class MainActivity : ComponentActivity() {
             currentTrackPlaying -> "Playing through Android Auto"
             else -> "Playback paused"
         })
-        mediaPopupIssue?.visibility = if (playerConnected && musicAvailable && currentTrackPlaybackError) View.VISIBLE else View.GONE
         val playIcon = if (currentTrackPlaying) R.drawable.ic_pause else R.drawable.ic_play_arrow
+        val controlsEnabled = playerConnected && musicAvailable
+        // Rebuilding every Compose screen on each identical playback snapshot caused
+        // the tablet cover and karaoke display to refresh continuously during playback.
+        val uiKey = listOf(
+            title,
+            artist,
+            statusText,
+            playIcon.toString(),
+            controlsEnabled.toString(),
+            playerConnected.toString(),
+            musicAvailable.toString(),
+            currentTrackPlaybackError.toString(),
+            pendingMusicSelectionTitle.orEmpty(),
+            currentLanguageCode(),
+            connectionLabel?.let { System.identityHashCode(it).toString() }.orEmpty(),
+            dockPlayButton?.let { System.identityHashCode(it).toString() }.orEmpty(),
+        ).joinToString("\u001f")
+        if (uiKey == lastPlaybackUiKey) return
+        lastPlaybackUiKey = uiKey
+        dockTrackTitle?.text = title
+        dockTrackArtist?.text = artist
+        mediaPopupTitle?.text = title
+        mediaPopupArtist?.text = artist
+        trackTitle?.text = title
+        trackArtist?.text = artist
+        transportStatus?.text = statusText
+        mediaPopupIssue?.visibility = if (playerConnected && musicAvailable && currentTrackPlaybackError) View.VISIBLE else View.GONE
         dockPlayButton?.setImageResource(playIcon)
         dockPlayButton?.contentDescription = tr(if (currentTrackPlaying) "Pause music" else "Play music")
         mediaPopupPlayButton?.setImageResource(playIcon)
@@ -5350,7 +5430,6 @@ class MainActivity : ComponentActivity() {
         playButton?.setImageResource(playIcon)
         playButton?.contentDescription = tr(if (currentTrackPlaying) "Pause music" else "Play music")
         playControlLabel?.text = tr(if (currentTrackPlaying) "Pause" else "Play")
-        val controlsEnabled = playerConnected && musicAvailable
         transportButtons.forEach {
             it.isEnabled = controlsEnabled
             it.alpha = if (controlsEnabled) 1f else 0.4f
@@ -6909,6 +6988,15 @@ class MainActivity : ComponentActivity() {
         }
         updatesCard.addView(updateActionButton, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(10) })
         setting(tr("App updates"), android.R.drawable.stat_sys_download, updatesCard)
+        val logsCard = panel()
+        logsCard.addView(sectionHeading(
+            tr("Device logs"),
+            tr("Share this tablet's saved crash log and activity log without the phone link."),
+        ))
+        logsCard.addView(secondaryButton(tr("Share tablet logs")) {
+            shareTabletLogs()
+        }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(10) })
+        setting(tr("Device logs"), android.R.drawable.ic_menu_send, logsCard)
         content.addView(secondaryButton("Change driver PIN") {
             developerPanelDialog?.dismiss()
             showDeveloperPinSetup()
@@ -7810,16 +7898,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun shareCrashLog() {
+        AutoLog.flush()
         val phoneLog = CrashLog.read(this)
+        val phoneAutoLog = AutoLog.snapshot()
         val tabletLog = CrashLog.readTablet(this)
         val tabletAutoLog = CrashLog.readTabletAutoLog(this)
-        if (phoneLog.isBlank() && tabletLog.isBlank() && tabletAutoLog.isBlank()) {
+        if (phoneLog.isBlank() && phoneAutoLog.isBlank() && tabletLog.isBlank() && tabletAutoLog.isBlank()) {
             updateCrashLogUi()
             return
         }
         val body = buildString {
             append("Ride Companion ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})\n")
             if (phoneLog.isNotBlank()) append("\n=== Phone crash log ===\n").append(phoneLog.trim()).append('\n')
+            if (phoneAutoLog.isNotBlank()) append("\n=== Phone activity log ===\n").append(phoneAutoLog.trim()).append('\n')
             if (tabletLog.isNotBlank()) append("\n=== Tablet crash log (synced to this phone) ===\n").append(tabletLog.trim()).append('\n')
             if (tabletAutoLog.isNotBlank()) append("\n=== Tablet activity log (synced to this phone) ===\n").append(tabletAutoLog.trim()).append('\n')
         }
@@ -7834,6 +7925,32 @@ class MainActivity : ComponentActivity() {
             phoneConsoleState.value = phoneConsoleState.value.copy(
                 crashLogStatus = "Android couldn't open the share sheet. Try again.",
             )
+        }
+    }
+
+    /** Shares this tablet's own logs when the phone link is not available. */
+    private fun shareTabletLogs() {
+        AutoLog.flush()
+        val crashLog = CrashLog.read(this).trim()
+        val autoLog = AutoLog.snapshot().trim()
+        if (crashLog.isBlank() && autoLog.isBlank()) {
+            Toast.makeText(this, tr("No tablet logs are saved yet."), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val body = buildString {
+            append("Ride Companion ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) tablet logs\n")
+            if (crashLog.isNotBlank()) append("\n=== Tablet crash log ===\n").append(crashLog).append('\n')
+            if (autoLog.isNotBlank()) append("\n=== Tablet activity log ===\n").append(autoLog).append('\n')
+        }
+        val share = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Ride Companion tablet logs")
+            putExtra(Intent.EXTRA_TEXT, body)
+        }
+        try {
+            startActivity(Intent.createChooser(share, tr("Share tablet logs")))
+        } catch (_: Exception) {
+            Toast.makeText(this, tr("Android couldn't open the share sheet. Try again."), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -7856,7 +7973,11 @@ class MainActivity : ComponentActivity() {
         val log = AutoLog.snapshot()
         if (log.isBlank() || log == lastSyncedTabletAutoLog) return
         lastAutoLogSyncAttemptAtMs = now
-        if (tabletBleClient?.sendAutoLog(log) == true) lastSyncedTabletAutoLog = log
+        if (tabletBleClient?.sendAutoLog(log) == true) {
+            lastSyncedTabletAutoLog = log
+        } else {
+            AutoLog.logThrottled("autolog-sync-failed", "log", "sync failed (${log.length} chars)", 30_000L)
+        }
     }
 
     private fun openLiveUpdateSettings() {
@@ -8871,6 +8992,7 @@ class MainActivity : ComponentActivity() {
         private const val REMOTE_ARTWORK_MAX_EDGE_PX = 112
         private const val REMOTE_ARTWORK_JPEG_QUALITY = 68
         private const val REMOTE_STATE_DEBOUNCE_MS = 220L
+        private const val UI_REFRESH_LOG_INTERVAL_MS = 5_000L
         private const val AUTO_LOG_SYNC_INTERVAL_MS = 15_000L
         private const val MAX_PENDING_CATALOG_ARTWORK_TASKS = 128
         private const val MAX_AD_MEDIA_ITEMS = 60

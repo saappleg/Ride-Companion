@@ -12,10 +12,10 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
-internal const val AUTO_LOG_MAX_CHARS = 12_000
+internal const val AUTO_LOG_MAX_CHARS = 24_000
 private const val AUTO_LOG_FILE = "auto-log.txt"
 private const val AUTO_LOG_TAG = "RideCompanionAutoLog"
-private const val AUTO_LOG_TRIM_AT_BYTES = 32_000
+private const val AUTO_LOG_TRIM_AT_BYTES = 128_000
 private const val AUTO_LOG_MAX_PENDING_LINES = 512
 private const val AUTO_LOG_MAX_MESSAGE_CHARS = 240
 private const val AUTO_LOG_IDLE_FLUSH_MS = 1_000L
@@ -23,6 +23,14 @@ private const val AUTO_LOG_BATCH_FLUSH_CHARS = 4_000
 
 private val autoLogClock: ThreadLocal<SimpleDateFormat> = ThreadLocal.withInitial {
     SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
+}
+
+/** Returns the newest part of a log, starting on a full line when the text was shortened. */
+internal fun latestAutoLogText(text: String, maxChars: Int = AUTO_LOG_MAX_CHARS): String {
+    if (text.length <= maxChars) return text
+    val kept = text.takeLast(maxChars)
+    val start = kept.indexOf('\n')
+    return if (start >= 0 && start + 1 < kept.length) kept.substring(start + 1) else kept
 }
 
 /** One line of the tablet activity log: local time, source, and message. */
@@ -82,6 +90,8 @@ internal object AutoLog {
     @Volatile private var queue: ArrayBlockingQueue<Entry>? = null
     @Volatile private var worker: Thread? = null
     private val droppedLines = AtomicInteger()
+    private val throttleLock = Any()
+    private val throttleLastAtMs = mutableMapOf<String, Long>()
 
     /** Starts the writer once per process. Safe to call from every entry point. */
     fun install(context: Context) {
@@ -105,13 +115,27 @@ internal object AutoLog {
         if (!pending.offer(Entry(System.currentTimeMillis(), source, clean))) droppedLines.incrementAndGet()
     }
 
+    /** Adds a line at most once per interval for a repeated condition key. */
+    fun logThrottled(key: String, source: String, message: String, minIntervalMs: Long = 5_000L) {
+        val now = System.currentTimeMillis()
+        val allowed = synchronized(throttleLock) {
+            val last = throttleLastAtMs[key]
+            if (last == null || now < last || now - last >= minIntervalMs) {
+                if (throttleLastAtMs.size > 128) throttleLastAtMs.clear()
+                throttleLastAtMs[key] = now
+                true
+            } else false
+        }
+        if (allowed) log(source, message)
+    }
+
     /** Returns the newest log text for the phone sync. */
     fun snapshot(): String {
         val context = appContext ?: return ""
         return try {
             synchronized(writeLock) {
                 val file = File(context.filesDir, AUTO_LOG_FILE)
-                if (file.isFile) file.readText().take(AUTO_LOG_MAX_CHARS) else ""
+                if (file.isFile) latestAutoLogText(file.readText()) else ""
             }
         } catch (_: Exception) {
             ""
@@ -148,12 +172,21 @@ internal object AutoLog {
                 }
                 "error" -> append(" \"").append(data.optString("message").take(120)).append('"')
                 "playerArtwork" -> append(" track=").append(data.optLong("track"))
-                "karaoke" -> append(" track=").append(data.optLong("track")).append(" lines=").append(data.optJSONArray("lines")?.length() ?: 0)
-                "karaokeClock" -> append(" track=").append(data.optLong("track")).append(" line=").append(data.optInt("lineIndex"))
+                    .append(" chars=").append(data.optString("artwork").length)
+                "karaoke" -> append(" track=").append(data.optLong("track"))
+                    .append(" available=").append(data.optBoolean("available"))
+                    .append(" line=").append(data.optInt("lineIndex"))
+                    .append(" lines=").append(data.optJSONArray("lines")?.length() ?: 0)
+                "karaokeClock" -> append(" track=").append(data.optLong("track"))
+                    .append(" line=").append(data.optInt("lineIndex"))
+                    .append(" playing=").append(data.optBoolean("isPlaying"))
                 "transferRecoveryNeeded" -> append(" kind=").append(data.optString("transferKind"))
                 "fragment" -> append(" kind=").append(data.optString("transferKind"))
                     .append(' ').append(data.optInt("part", -1) + 1).append('/').append(data.optInt("parts", -1))
-                "driverCommand", "command" -> append(" action=").append(data.optString("action"))
+                "driverCommand", "command" -> {
+                    append(" action=").append(data.optString("action"))
+                    if (data.has("commandId")) append(" id=").append(data.optString("commandId").take(8))
+                }
                 else -> {
                     val type = data.optString("type")
                     if (type.isNotBlank() && type != kind) append(" type=").append(type)
@@ -203,9 +236,7 @@ internal object AutoLog {
                 val file = File(context.filesDir, AUTO_LOG_FILE)
                 FileOutputStream(file, true).use { it.write(text.toByteArray(Charsets.UTF_8)) }
                 if (file.length() > AUTO_LOG_TRIM_AT_BYTES) {
-                    val kept = file.readText().takeLast(AUTO_LOG_MAX_CHARS)
-                    val start = kept.indexOf('\n')
-                    file.writeText(if (start >= 0) kept.substring(start + 1) else kept)
+                    file.writeText(latestAutoLogText(file.readText(), AUTO_LOG_MAX_CHARS))
                 }
             } catch (error: Exception) {
                 Log.w(AUTO_LOG_TAG, "Couldn't write the tablet activity log", error)

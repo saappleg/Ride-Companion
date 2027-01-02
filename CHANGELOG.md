@@ -1,5 +1,16 @@
 # Changelog
 
+## Version 1.0.0-beta.4
+
+- Fixes the tablet music cover and karaoke display refreshing during playback. The phone now sends a player update only when the song, title, artist, play state, or error changes; playback position travels in the smaller karaoke clock update. The tablet also skips redundant UI redraws when the visible player state did not change.
+- Keeps karaoke working after the tablet switches between Bluetooth and the internet link. The tablet subscribes again on the active link, and the phone drops unused Bluetooth karaoke subscriptions while the internet link is active.
+- Widens the tablet activity log to the newest 24,000 characters and keeps complete lines, so the newest events survive when the log is shared. Noisy repeated lines are collapsed or rate-limited.
+- Adds a phone activity log to **Connect → Crash log → Share crash log**. It records bridge commands, player sends, karaoke subscriptions, lyric requests and results, karaoke clock and window sends, internet tablet presence, and next-passenger reset requests and results.
+- Adds **Driver setup → Device logs → Share tablet logs** so the tablet crash log and activity log can be shared directly when the phone link is down.
+- Adds tablet diagnostics for karaoke windows and clocks that are applied or ignored, link generation changes, and payload details. A tablet bridge payload error is now recorded in the crash log instead of closing the app.
+- Physical phone and tablet verification of the refresh fix, karaoke link switch, and new logs remains pending.
+- Build 109.
+
 ## Version 1.0.0-beta.3
 
 - Adds an **App updates** section to the phone's driver console Overview tab. It shows the update status (checking, downloading, ready, up to date, or failed) and has a **Check for update** / **Install update** button, the same as the tablet's Driver setup. The button is disabled while a check or download runs.

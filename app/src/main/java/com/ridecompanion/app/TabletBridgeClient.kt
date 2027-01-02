@@ -193,6 +193,11 @@ class TabletBridgeClient(
             connected = true,
             message = "Phone connected over the internet. Bluetooth stays ready as backup.",
         )
+        // Ask for a fresh playback snapshot on the new link so a dropped first
+        // payload at the switch cannot leave the tablet without song state.
+        if (send(BridgeProtocol.command("refreshPlayback"))) {
+            AutoLog.log("bridge", "refresh requested after switching to internet")
+        }
     }
 
     private fun handleInternetLost() {
@@ -236,6 +241,6 @@ class TabletBridgeClient(
         const val TAG = "RideCompanionTabletBridge"
         const val CRASH_LOG_SYNC_MAX_CHARS = 6_000
         const val CRASH_LOG_BLE_NOTICE_CHARS = 180
-        const val AUTO_LOG_SYNC_MAX_CHARS = 12_000
+        const val AUTO_LOG_SYNC_MAX_CHARS = 24_000
     }
 }
